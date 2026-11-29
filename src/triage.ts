@@ -214,8 +214,9 @@ const commentBody = (output: TriageOutput, evidence: Evidence, commit: string, g
 const requestId = (ticket: Task, step: string, versioned = true) => stableRequestId(`t3-factory-triage:${ticket.id}:${versioned ? ticket.version : 'promotion'}:${step}`);
 const union = (...lists: string[][]) => [...new Set(lists.flat())];
 
+const kanvilCode = (error: unknown, code: string) => error instanceof Error && 'code' in error && error.code === code;
 // Kanvil's 409 when another write moved the ticket's version after it was read.
-const versionConflict = (error: unknown) => error instanceof Error && 'code' in error && error.code === 'version_conflict';
+const versionConflict = (error: unknown) => kanvilCode(error, 'version_conflict');
 /**
  * Writes `changes(ticket)` at the ticket's version. When someone wrote the ticket meanwhile, refetches it and writes
  * the same intent once more on the fresh ticket, so its labels merge with the edit. Writes nothing when the ticket
@@ -270,6 +271,8 @@ export async function triageTicket(c: Config, store: Store, kanvil: TriageKanvil
     let state: Awaited<ReturnType<typeof apply>>;
     try { state = await apply(target, kanvil, ticket, plan); }
     catch (error) {
+      // A request ID reused with another body: a different plan already triaged this version, so this one is dropped.
+      if (kanvilCode(error, 'idempotency_conflict')) { store.set(planKey, ''); return undefined; }
       plan.attempts = (plan.attempts ?? 0) + 1;
       if (plan.attempts < APPLY_ATTEMPTS) { store.set(planKey, JSON.stringify(plan)); throw error; }
       store.set(planKey, '');
@@ -559,13 +562,15 @@ export async function triagePass(c: Config, store: Store, kanvil: TriageKanvil, 
         if ('blocked' in admission) { record(index, ticket, target, { ticket: ticket.key, outcome: 'waiting', reason: admission.blocked, admission: true }); break; }
         if (options.signal?.aborted) { admission.settled?.(); break; }
         const work = (async () => {
-          if (followUp && !awaitingPromotion(await kanvil.task(ticket.id, ticket.projectId), target.inbox)) return;
+          // The pass read may be stale: another pass may have triaged or promoted the report since. Run only on what the fresh ticket still needs.
+          const fresh = await kanvil.task(ticket.id, ticket.projectId);
+          if (!(needsTriage(ticket, target.inbox) ? needsTriage : awaitingPromotion)(fresh, target.inbox)) return;
           options.signal?.throwIfAborted();
-          started(ticket);
+          started(fresh);
           // An earlier report's write in this pass leaves the projections unsettled, and a run on them is skipped without a result.
           // Settle them here; a read that fails leaves the run to wait as before.
           await Promise.all([kanvil.tasks(target.inbox.kanvilId, undefined, true), kanvil.tasks(target.project.kanvilId, undefined, true)]).catch(() => {});
-          return triageTicket(c, store, kanvil, target, ticket, { ...options, model: admission.model ?? options.model }, !!followUp);
+          return triageTicket(c, store, kanvil, target, fresh, { ...options, model: admission.model ?? options.model }, !!followUp);
         })()
           .catch(error => ({ ticket: ticket.key, outcome: 'error', reason: safeError(error) }))
           .then(result => record(index, ticket, target, result))
