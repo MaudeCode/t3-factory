@@ -118,7 +118,11 @@ function fixture(t: TestContext) {
   const values = new Map<string, string>(), journal: { kind: string; text: string; data?: Record<string, unknown> }[] = [];
   const store = { get: (key: string) => values.get(key) ?? null, set: (key: string, value: string) => { values.set(key, value); }, record: (kind: string, text: string, data?: Record<string, unknown>) => { journal.push({ kind, text, data }); } };
   const [tal, oth] = inboxes(c);
-  const run = (ticket = report, timeoutMs?: number, into = tal) => triageTicket(c, store, kanvil, into, ticket, { command: join(bin, 'claude'), timeoutMs });
+  const run = async (ticket = report, timeoutMs?: number, into = tal) => {
+    const result = await triageTicket(c, store, kanvil, into, ticket, { command: join(bin, 'claude'), timeoutMs });
+    assert.ok(result, 'the run returns a result');
+    return result;
+  };
   return { dir, c, kanvil, store, journal, log, report, inbox, target, projects, tal, oth, mode, calls, run, commit, bin, created, setCurrent: (value: boolean) => { current = value; } };
 }
 const writes = <T extends { name: string }>(log: T[]) => log.filter(entry => !['tasks', 'cachedTickets'].includes(entry.name));
@@ -172,9 +176,9 @@ test('a pass reads projections first; the run itself makes no Kanvil reads and a
   t.after(() => { for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value; });
   const results = await triagePass(f.c, f.store, f.kanvil, { command: join(f.bin, 'claude') });
   assert.deepEqual(results, [{ ticket: 'TALIN-5', outcome: 'triaged', verdict: 'actionable', duplicateOf: null }]);
-  // Four reads open the pass and two settle the report's projections before its run.
-  assert.deepEqual(f.log.slice(0, 6).map(e => e.name), ['tasks', 'tasks', 'tasks', 'tasks', 'tasks', 'tasks']);
-  assert.deepEqual(f.log.slice(6).map(e => e.name), ['cachedTickets', 'cachedTickets', 'addComment', 'updateTicket']);
+  // Four reads open the pass; the report is read fresh and two reads settle its projections before its run.
+  assert.deepEqual(f.log.slice(0, 7).map(e => e.name), ['tasks', 'tasks', 'tasks', 'tasks', 'task', 'tasks', 'tasks']);
+  assert.deepEqual(f.log.slice(7).map(e => e.name), ['cachedTickets', 'cachedTickets', 'addComment', 'updateTicket']);
 
   const [call] = f.calls();
   // The exact sandbox flags, cwd and environment.
@@ -201,7 +205,7 @@ test('a pass reads projections first; the run itself makes no Kanvil reads and a
   assert.match(call.files['report.md'], /It crashes on launch/);
 
   // Allowlisted fields only, plus one quoted comment with code-rendered evidence.
-  const [comment, update] = writes(f.log);
+  const [comment] = named(f, 'addComment'), [update] = named(f, 'updateTicket');
   assert.deepEqual(update.args.slice(0, 3), ['TALIN', f.report.id, f.report.version]);
   assert.deepEqual(update.args[3], { kind: 'bug', difficulty: 'med', priority: 'high', labels: ['intake', 'bug', 'med', 'app', 'triaged', 'verdict:actionable', 'validation:plausible'], scopes: ['app'] });
   assert.deepEqual(comment.args.slice(0, 2), ['TALIN', f.report.id]);
@@ -1294,7 +1298,7 @@ test("the intake's own hold does not stop promotion; any other hold does", async
 
 // Version conflicts ------------------------------------------------------------
 // Kanvil's 409: someone wrote the inbox ticket while triage ran, so the run's version is stale.
-const conflict = () => Object.assign(new Error('Kanvil request failed (HTTP 409, version_conflict)'), { status: 409, code: 'version_conflict' });
+const conflict = (code = 'version_conflict') => Object.assign(new Error(`Kanvil request failed (HTTP 409, ${code})`), { status: 409, code });
 /** The next `count` inbox updates find the ticket edited by `edit` since it was read, and fail with a 409 (or `error`). */
 const conflictOn = (f: ReturnType<typeof fixture>, key: string, edit: (t: Task) => Partial<Task>, count = 1, error: () => Error = conflict) => {
   const update = f.kanvil.updateTicket;
@@ -1413,4 +1417,41 @@ test('a promotion outcome is not written onto a report whose text changed meanwh
   assert.deepEqual(result, { ticket: 'TALIN-5', outcome: 'waiting', reason: 'report changed during triage' });
   assert.ok(!labelsOf(current(f, 'TALIN-5')).includes('promotion-blocked'));
   assert.equal(f.store.get(`triageOutput:${f.report.id}`), '', 'the old output is dropped, so the report is triaged again');
+});
+
+// Stale pass reads ---------------------------------------------------------------
+// A pass that starts straight after another pass's writes can read the inbox before it shows them.
+const staleInbox = (f: ReturnType<typeof fixture>, stale: Task[]) => {
+  const tasks = f.kanvil.tasks;
+  f.kanvil.tasks = async (...args) => { const live = await tasks(...args); return args[0] === 'TALIN' ? stale : live; };
+};
+
+test('a report triaged since the pass read it starts no second run', async t => {
+  const f = fixture(t), stale = [...f.projects.TALIN];
+  await pass(f);
+  staleInbox(f, stale);
+  assert.deepEqual(await pass(f), []);
+  assert.equal(f.calls().length, 1, 'no second model run');
+  assert.equal(f.journal.length, 1, 'only the first triage is recorded');
+});
+
+test('a report promoted since the pass read it as awaiting promotion starts no run', async t => {
+  const f = fixture(t);
+  f.mode({ stdout: reply(promotable()), review: safe });
+  await pass(f);
+  const stale = [...f.projects.TALIN];
+  assert.equal((await pass(f))[0].outcome, 'promoted');
+  staleInbox(f, stale);
+  assert.deepEqual(await pass(f), []);
+  assert.equal(f.calls().length, 2, 'only the triage and the safety review ran');
+  assert.equal(f.journal.length, 2);
+});
+
+test('an apply refused for a reused request ID drops its plan and labels nothing', async t => {
+  const f = fixture(t);
+  f.kanvil.addComment = async (...args) => { f.log.push({ name: 'addComment', args }); throw conflict('idempotency_conflict'); };
+  const result = await triageTicket(f.c, f.store, f.kanvil, f.tal, f.report, { command: join(f.bin, 'claude') }).catch(error => ({ outcome: 'error', reason: String(error) }));
+  assert.equal(result, undefined);
+  assert.equal(f.store.get(`triagePlan:${f.report.id}`), '', 'the next pass has no plan to replay');
+  assert.equal(named(f, 'updateTicket').length, 0, 'no triage-failed label');
 });
