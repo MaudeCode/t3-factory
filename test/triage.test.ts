@@ -1426,13 +1426,14 @@ const staleInbox = (f: ReturnType<typeof fixture>, stale: Task[]) => {
   f.kanvil.tasks = async (...args) => { const live = await tasks(...args); return args[0] === 'TALIN' ? stale : live; };
 };
 
-test('a report triaged since the pass read it starts no second run', async t => {
+test('a report triaged since the pass read it goes on to promotion, not a second triage', async t => {
   const f = fixture(t), stale = [...f.projects.TALIN];
+  f.mode({ stdout: reply(promotable()), review: safe });
   await pass(f);
   staleInbox(f, stale);
-  assert.deepEqual(await pass(f), []);
-  assert.equal(f.calls().length, 1, 'no second model run');
-  assert.equal(f.journal.length, 1, 'only the first triage is recorded');
+  assert.deepEqual((await pass(f)).map(r => r.outcome), ['promoted']);
+  assert.equal(f.calls().length, 2, 'the triage and the safety review ran, no second triage');
+  assert.equal(named(f, 'createTicket').length, 1);
 });
 
 test('a report promoted since the pass read it as awaiting promotion starts no run', async t => {
@@ -1445,6 +1446,16 @@ test('a report promoted since the pass read it as awaiting promotion starts no r
   assert.deepEqual(await pass(f), []);
   assert.equal(f.calls().length, 2, 'only the triage and the safety review ran');
   assert.equal(f.journal.length, 2);
+});
+
+test('reports triaged since the pass read promote one at a time, so the daily limit holds', async t => {
+  const f = fixture(t);
+  f.mode({ stdout: reply(promotable()), review: safe });
+  const reports = seed(f, 'TALIN', 2);
+  staleInbox(f, reports.map(r => ({ ...r, labels: [{ name: 'intake' }] })));
+  const results = await pass(f, { now: () => Date.parse('2026-02-01T00:00:00Z') }, withLimits(f, 1));
+  assert.deepEqual(results.map(r => r.outcome), ['promoted', 'promotion-queued']);
+  assert.equal(named(f, 'createTicket').length, 1);
 });
 
 test('an apply refused for a reused request ID drops its plan and labels nothing', async t => {
