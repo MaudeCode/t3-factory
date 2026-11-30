@@ -1448,6 +1448,16 @@ test('a report promoted since the pass read it as awaiting promotion starts no r
   assert.equal(f.journal.length, 2);
 });
 
+test('reports triaged since the pass read promote one at a time, so the daily limit holds', async t => {
+  const f = fixture(t);
+  f.mode({ stdout: reply(promotable()), review: safe });
+  const reports = seed(f, 'TALIN', 2);
+  staleInbox(f, reports.map(r => ({ ...r, labels: [{ name: 'intake' }] })));
+  const results = await pass(f, { now: () => Date.parse('2026-02-01T00:00:00Z') }, withLimits(f, 1));
+  assert.deepEqual(results.map(r => r.outcome), ['promoted', 'promotion-queued']);
+  assert.equal(named(f, 'createTicket').length, 1);
+});
+
 test('an apply refused for a reused request ID drops its plan and labels nothing', async t => {
   const f = fixture(t);
   f.kanvil.addComment = async (...args) => { f.log.push({ name: 'addComment', args }); throw conflict('idempotency_conflict'); };

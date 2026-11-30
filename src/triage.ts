@@ -542,6 +542,9 @@ export async function triagePass(c: Config, store: Store, kanvil: TriageKanvil, 
     .toSorted((a, b) => oldestFirst(a.ticket, b.ticket));
   const results: (Result | undefined)[] = [], pending = new Set<Promise<void>>(), running = new Map<string, Task>();
   let failure: { error: unknown } | undefined;
+  // Promotions run one at a time: each reads the inbox's daily count before its create and writes it after.
+  let promoting: Promise<unknown> = Promise.resolve();
+  const promote = (...args: Parameters<typeof promoteTicket>) => { const run = promoting.then(() => promoteTicket(...args)); promoting = run.catch(() => {}); return run; };
   const publish = () => options.onRun?.([...running.values()]);
   const started = (ticket: Task) => { running.set(ticket.id, ticket); publish(); };
   const settled = (ticket: Task) => { running.delete(ticket.id); publish(); };
@@ -556,7 +559,7 @@ export async function triagePass(c: Config, store: Store, kanvil: TriageKanvil, 
       if (options.signal?.aborted) break;
       let result: Result | undefined;
       if (saved && !followUp) {
-        try { result = await promoteTicket(store, kanvil, target, ticket, saved, { ...options, budget: () => options.budget?.(pending.size) ?? Promise.resolve({}), onRun: () => started(ticket) }); }
+        try { result = await promote(store, kanvil, target, ticket, saved, { ...options, budget: () => options.budget?.(pending.size) ?? Promise.resolve({}), onRun: () => started(ticket) }); }
         catch (error) { result = { ticket: ticket.key, outcome: 'error', reason: safeError(error) }; }
         finally { settled(ticket); }
         if (!result) continue;
@@ -573,7 +576,7 @@ export async function triagePass(c: Config, store: Store, kanvil: TriageKanvil, 
           if (!next) return;
           options.signal?.throwIfAborted();
           started(fresh);
-          if (next.saved && !next.followUp) return promoteTicket(store, kanvil, target, fresh, next.saved, { ...options, budget: async () => ({ model: admission.model }), onRun: () => {} });
+          if (next.saved && !next.followUp) return promote(store, kanvil, target, fresh, next.saved, { ...options, budget: async () => ({ model: admission.model }), onRun: () => {} });
           // An earlier report's write in this pass leaves the projections unsettled, and a run on them is skipped without a result.
           // Settle them here; a read that fails leaves the run to wait as before.
           await Promise.all([kanvil.tasks(target.inbox.kanvilId, undefined, true), kanvil.tasks(target.project.kanvilId, undefined, true)]).catch(() => {});
