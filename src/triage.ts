@@ -530,8 +530,15 @@ export async function triagePass(c: Config, store: Store, kanvil: TriageKanvil, 
   const read = await Promise.all(all.map(async target => ({ target, tickets: (await Promise.all([kanvil.tasks(target.inbox.kanvilId, undefined, true), kanvil.tasks(target.project.kanvilId, undefined, true)]))[0] })));
   options.onRun?.([]);
   if (!c.triage || !c.triage.enabled && !options.force) return [];
-  const queue = read.flatMap(({ target, tickets }) => tickets.flatMap(ticket =>
-    needsTriage(ticket, target.inbox) ? [{ target, ticket, saved: null }] : awaitingPromotion(ticket, target.inbox) ? [{ target, ticket, saved: savedTriage(store, ticket) }] : []))
+  // What a report needs next: a first triage (no saved output), promotion of its saved output, or a source follow-up run on it.
+  const stage = (ticket: Task, inbox: Inbox['inbox']) => {
+    const saved = needsTriage(ticket, inbox) ? null : awaitingPromotion(ticket, inbox) ? savedTriage(store, ticket) : undefined;
+    if (saved === undefined) return undefined;
+    const followUp = !!saved && !stillApproved(store, ticket, saved) && !saved.validationReviewed && saved.output.verdict === 'actionable' && saved.output.kind === 'bug'
+      && saved.output.validation === 'plausible' && !saved.output.injectionSuspected && !saved.output.duplicateOf && saved.evidence.length > 0;
+    return { saved, followUp };
+  };
+  const queue = read.flatMap(({ target, tickets }) => tickets.flatMap(ticket => { const next = stage(ticket, target.inbox); return next ? [{ target, ticket, ...next }] : []; }))
     .toSorted((a, b) => oldestFirst(a.ticket, b.ticket));
   const results: (Result | undefined)[] = [], pending = new Set<Promise<void>>(), running = new Map<string, Task>();
   let failure: { error: unknown } | undefined;
@@ -543,13 +550,11 @@ export async function triagePass(c: Config, store: Store, kanvil: TriageKanvil, 
     if (result && result.outcome !== 'waiting') store.record?.('triage', outcomeText(result), { ...result, ticketId: ticket.id, inboxId: ticket.projectId, projectId: target.project.kanvilId, project: target.project.name });
   };
   try {
-    for (const [index, { target, ticket, saved }] of queue.entries()) {
+    for (const [index, { target, ticket, saved, followUp }] of queue.entries()) {
       if (pending.size >= c.triage.concurrency) await Promise.race(pending);
       if (failure) break;
       if (options.signal?.aborted) break;
       let result: Result | undefined;
-      const followUp = saved && !stillApproved(store, ticket, saved) && !saved.validationReviewed && saved.output.verdict === 'actionable' && saved.output.kind === 'bug'
-        && saved.output.validation === 'plausible' && !saved.output.injectionSuspected && !saved.output.duplicateOf && saved.evidence.length > 0;
       if (saved && !followUp) {
         try { result = await promoteTicket(store, kanvil, target, ticket, saved, { ...options, budget: () => options.budget?.(pending.size) ?? Promise.resolve({}), onRun: () => started(ticket) }); }
         catch (error) { result = { ticket: ticket.key, outcome: 'error', reason: safeError(error) }; }
@@ -562,15 +567,17 @@ export async function triagePass(c: Config, store: Store, kanvil: TriageKanvil, 
         if ('blocked' in admission) { record(index, ticket, target, { ticket: ticket.key, outcome: 'waiting', reason: admission.blocked, admission: true }); break; }
         if (options.signal?.aborted) { admission.settled?.(); break; }
         const work = (async () => {
-          // The pass read may be stale: another pass may have triaged or promoted the report since. Run only on what the fresh ticket still needs.
-          const fresh = await kanvil.task(ticket.id, ticket.projectId);
-          if (!(needsTriage(ticket, target.inbox) ? needsTriage : awaitingPromotion)(fresh, target.inbox)) return;
+          // The pass read may be stale: another pass may have triaged or promoted the report since. The fresh ticket decides the run,
+          // so a report triaged since the read is promoted on this admission, which keeps a forced pass going past the reserve.
+          const fresh = await kanvil.task(ticket.id, ticket.projectId), next = stage(fresh, target.inbox);
+          if (!next) return;
           options.signal?.throwIfAborted();
           started(fresh);
+          if (next.saved && !next.followUp) return promoteTicket(store, kanvil, target, fresh, next.saved, { ...options, budget: async () => ({ model: admission.model }), onRun: () => {} });
           // An earlier report's write in this pass leaves the projections unsettled, and a run on them is skipped without a result.
           // Settle them here; a read that fails leaves the run to wait as before.
           await Promise.all([kanvil.tasks(target.inbox.kanvilId, undefined, true), kanvil.tasks(target.project.kanvilId, undefined, true)]).catch(() => {});
-          return triageTicket(c, store, kanvil, target, fresh, { ...options, model: admission.model ?? options.model }, !!followUp);
+          return triageTicket(c, store, kanvil, target, fresh, { ...options, model: admission.model ?? options.model }, next.followUp);
         })()
           .catch(error => ({ ticket: ticket.key, outcome: 'error', reason: safeError(error) }))
           .then(result => record(index, ticket, target, result))
