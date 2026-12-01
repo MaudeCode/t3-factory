@@ -247,21 +247,32 @@ export async function pendingRepairs(c: Config, store: Store, jobs: RepairJobs, 
   }));
   return pending.filter((row): row is PendingReview => !!row);
 }
-async function readMergedPullRequest(project: Project, url: string) {
-  const u = new URL(url), number = u.pathname.split('/').at(-1);
-  if (u.origin !== 'https://github.com' || !number || !/^\d+$/.test(number) || u.pathname.toLowerCase() !== `/${project.githubRepo.toLowerCase()}/pull/${number}`) {
-    throw new Error('Completion report PR belongs to the wrong repository');
-  }
+function pullRequestRef(url: string) {
+  const parsed = new URL(url);
+  if (parsed.origin !== 'https://github.com' || parsed.username || parsed.password) return;
+  const match = /^\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/i.exec(parsed.pathname);
+  if (match) return { repo: match[1].toLowerCase(), number: match[2] };
+}
+async function readMergedPullRequest(project: Project, ref: ReturnType<typeof pullRequestRef>, allowSupporting = false) {
+  const primary = ref?.repo === project.githubRepo.toLowerCase();
+  if (!ref) throw new Error('Completion report PR is not a GitHub pull request URL');
+  if (!primary && !allowSupporting) throw new Error('Completion report PR belongs to the wrong repository');
   const pr = z.object({
     state: z.enum(['OPEN', 'CLOSED', 'MERGED']), baseRefName: z.string(), headRefName: z.string().min(1).optional(),
     mergeCommit: z.object({ oid: z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/) }).nullable(),
-  }).parse(await gh(['pr', 'view', number, '--repo', project.githubRepo, '--json', 'state,baseRefName,headRefName,mergeCommit']));
-  if (pr.state !== 'MERGED' || !pr.mergeCommit) throw new Error('Completion report PR is not merged');
-  if (pr.baseRefName !== project.baseBranch) throw new Error('Completed PR targets the wrong release branch');
+  }).parse(await gh(['pr', 'view', ref.number, '--repo', primary ? project.githubRepo : ref.repo, '--json', 'state,baseRefName,headRefName,mergeCommit']));
+  if (pr.state !== 'MERGED' || !pr.mergeCommit) {
+    throw new Error(`Completion report PR is not merged${primary ? '' : `: ${ref.repo}#${ref.number}`}`);
+  }
+  if (primary && pr.baseRefName !== project.baseBranch) throw new Error('Completed PR targets the wrong release branch');
   return { headBranch: pr.headRefName, mergeCommit: pr.mergeCommit.oid };
 }
-async function verifyMerged(project: Project, urls: string[]) {
-  for (const url of urls) await readMergedPullRequest(project, url);
+async function verifyMerged(project: Project, urls: string[], allowSupporting = false) {
+  const refs = urls.map(pullRequestRef);
+  if (allowSupporting && !refs.some(ref => ref?.repo === project.githubRepo.toLowerCase())) {
+    throw new Error(`Completion report must include a PR in ${project.githubRepo}`);
+  }
+  for (const ref of refs) await readMergedPullRequest(project, ref, allowSupporting);
 }
 async function released(project: Project, head: string, release = `refs/remotes/origin/${project.baseBranch}`, signal?: AbortSignal): Promise<boolean> {
   const repo = project.repoPath;
@@ -328,7 +339,7 @@ async function verifyClosedWithoutDelivery(project: Project, task: Task, job: Jo
   if (!branch || !await branchTip(project, branch)) throw new Error('Workspace head cannot be verified; inspect the work in T3 or report awaiting-human');
   let supersession: { head: string; tip: string } | undefined;
   if (supersededBy) {
-    const pr = await readMergedPullRequest(project, supersededBy);
+    const pr = await readMergedPullRequest(project, pullRequestRef(supersededBy));
     if (!pr.headBranch || pr.headBranch === branch) throw new Error('Superseding PR must come from a different branch');
     const head = pr.mergeCommit, tip = await remoteReleaseTip(project);
     if (!await git(project.repoPath, ['merge-base', '--is-ancestor', head, tip]).then(() => true, () => false)) {
@@ -373,7 +384,7 @@ export async function verifyCompletionReport(c: Config, kanvil: Kanvil, job: Job
     if (!report.prUrls.length) await verifyClosedWithoutDelivery(project, task, job, t, job.kind === 'reconcile', report.supersededBy);
     else {
       if (!ticketClosed(project, task, true)) throw new Error('Ticket not yet verified Done in Kanvil');
-      await verifyMerged(project, report.prUrls);
+      await verifyMerged(project, report.prUrls, true);
     }
   } else {
     // A repair's pull requests are verified merged like a ticket's; it may also end without one.
@@ -873,8 +884,7 @@ async function historicalArtifacts(project: Project, history: Job[], threads: Th
       continue;
     }
     for (const url of job.prUrls) {
-      const u = new URL(url), prefix = `/${project.githubRepo}/pull/`;
-      if (u.origin !== 'https://github.com' || !u.pathname.startsWith(prefix) || !/^\d+$/.test(u.pathname.slice(prefix.length))) continue;
+      if (pullRequestRef(url)?.repo !== project.githubRepo.toLowerCase()) continue;
       const pr = await mergedPullRequest(project, url, store, persist);
       if (pr.state !== 'MERGED') continue;
       // Agents may push the Factory branch under another name; the local branch tip then identifies the delivered PR.
