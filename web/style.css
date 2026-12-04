@@ -363,6 +363,19 @@ h2 .help {
 .field .hint {
   margin-top: var(--space-1);
 }
+.field > .field-error {
+  margin: var(--space-1) 0 0;
+  color: var(--attention);
+}
+/* A token secret, shown once: the whole value in one line beside its copy button. */
+.token-secret {
+  display: flex;
+  gap: var(--space-2);
+}
+.token-secret input {
+  flex: 1;
+  min-width: 0;
+}
 .check {
   display: inline-flex;
   align-items: center;

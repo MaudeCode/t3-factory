@@ -9,9 +9,10 @@ import { callControl, dispatchOptions, type ControlCommand } from './control.ts'
 import { dispatchProviderSchema, overridableLimits, type Config } from './config.ts';
 import { readStatus } from './scheduler.ts';
 import { Store } from './store.ts';
+import type { Permission } from './tokens.ts';
 
 const id = z.string().regex(/^[\w-]{1,64}$/);
-type Tool = { description: string; input: z.ZodObject; command?: (input: any) => ControlCommand; read?: (c: Config) => unknown };
+type Tool = { permission: Permission; description: string; input: z.ZodObject; command?: (input: any) => ControlCommand; read?: (c: Config) => unknown };
 // Status fields an agent needs to pick a run, plan or report; the rest of the status feeds the web page.
 const statusFields = ['enabled', 'concurrency', 'work', 'decision', 'upNext', 'plans', 'jobs', 'recent'] as const;
 const dispatchDescription = 'Queue factory work now: one ticket (optionally with its dependency chain), an Epic plan, or an upstream review. Omit all targets to let the factory pick the next ticket.';
@@ -25,6 +26,7 @@ const agentDispatchInput = z.object({
 
 export const tools: Record<string, Tool> = {
   factory_status: {
+    permission: 'read',
     description: 'Factory state: whether dispatch is enabled, concurrency, the current decision, up next, Epic plans, and runs (jobs) and recent runs.',
     input: z.object({}).strict(),
     read: c => {
@@ -33,11 +35,13 @@ export const tools: Record<string, Tool> = {
     },
   },
   get_ticket: {
+    permission: 'read',
     description: 'Read a ticket in a configured project as the factory sees it, including readiness and its runs. Inbox reports are not readable here.',
     input: z.object({ key: z.string().regex(/^[A-Za-z0-9]{1,32}-\d{1,9}$/) }).strict(),
     command: ({ key }) => ({ type: 'ticket', key: key.toUpperCase(), agent: true }),
   },
   dispatch: {
+    permission: 'dispatch',
     description: dispatchDescription + ' Without overrideLimits, model or provider, normal limits apply, including the quota reserve and idle time, and the model is chosen automatically from presets marked automatic. overrideLimits, model and provider start it as the owner would from the CLI. They are refused inside a factory run worktree.',
     input: agentDispatchInput.extend({
       overrideLimits: z.union([z.literal(true), z.array(z.enum(overridableLimits)).min(1)]).optional().describe('true for every limit, or the limits to lift for this dispatch and its chain or plan. Not available to factory runs'),
@@ -56,21 +60,25 @@ export const tools: Record<string, Tool> = {
     },
   },
   stop_run: {
+    permission: 'stop',
     description: 'Stop a running factory run by its job ID.',
     input: z.object({ jobId: id }).strict(),
     command: ({ jobId }) => ({ type: 'job-stop', jobId }),
   },
   dismiss_run: {
+    permission: 'dismiss',
     description: 'Dismiss a run whose T3 thread was deleted. resetTicket returns its ticket to the ready queue.',
     input: z.object({ jobId: id, resetTicket: z.boolean().default(false) }).strict(),
     command: ({ jobId, resetTicket }) => ({ type: 'job-dismiss', jobId, resetTicket }),
   },
   cancel_plan: {
+    permission: 'plans',
     description: 'Cancel an active Epic plan. Runs already started continue.',
     input: z.object({ planId: id }).strict(),
     command: ({ planId }) => ({ type: 'plan-cancel', planId }),
   },
   order_plans: {
+    permission: 'plans',
     description: 'Set the order active Epic plans are worked in.',
     input: z.object({ planIds: z.array(id).min(1).max(200) }).strict(),
     command: ({ planIds }) => ({ type: 'plan-order', planIds }),
@@ -104,7 +112,8 @@ async function callTool(stateDir: string, tool: Tool, args: unknown, config: () 
 }
 
 // One JSON-RPC message in, its response out (undefined for notifications).
-export async function handleMcp(stateDir: string, message: McpMessage, config: () => Config, transport: 'stdio' | 'http' | 'http-modern' = 'stdio') {
+// `granted` limits an HTTP token to its permissions; the local stdio server has them all.
+export async function handleMcp(stateDir: string, message: McpMessage, config: () => Config, transport: 'stdio' | 'http' | 'http-modern' = 'stdio', granted?: readonly Permission[]) {
   const available: Record<string, Tool> = transport === 'stdio' ? tools : httpTools;
   const modern = transport === 'http-modern';
   const reply = (result: object) => ({ jsonrpc: '2.0', id: message.id, result: modern ? { resultType: 'complete', ...result } : result });
@@ -120,8 +129,11 @@ export async function handleMcp(stateDir: string, message: McpMessage, config: (
   if (message.method === 'tools/list') return reply({ tools: Object.entries(available).map(([name, tool]) => ({ name, description: tool.description, inputSchema: z.toJSONSchema(tool.input, { io: 'input' }) })) });
   if (message.method === 'tools/call') {
     const name = message.params?.name;
-    if (typeof name === 'string' && Object.hasOwn(available, name))
+    if (typeof name === 'string' && Object.hasOwn(available, name)) {
+      const { permission } = available[name];
+      if (granted && !granted.includes(permission)) return reply(text({ message: `This token lacks the ${permission} permission needed for ${name}` }, true));
       return reply(await callTool(stateDir, available[name], message.params?.arguments, config));
+    }
     const error = `Unknown tool: ${name}`;
     return modern ? rpcError(message.id, -32602, error) : reply(text({ message: error }, true));
   }
@@ -136,7 +148,7 @@ const httpMessage = z.object({
 });
 
 // Streamable HTTP allows one JSON response per POST. Factory tools have no server-initiated messages or sessions.
-export async function handleHttpMcp(stateDir: string, headers: IncomingHttpHeaders, body: string, config: () => Config) {
+export async function handleHttpMcp(stateDir: string, headers: IncomingHttpHeaders, body: string, config: () => Config, granted: readonly Permission[]) {
   let payload: unknown;
   try { payload = JSON.parse(body); }
   catch { return { status: 400, body: rpcError(null, -32700, 'Parse error') }; }
@@ -157,7 +169,7 @@ export async function handleHttpMcp(stateDir: string, headers: IncomingHttpHeade
         (message.method === 'tools/call' && (typeof toolName !== 'string' || toolName !== message.params?.name)))
       return { status: 400, body: rpcError(message.id, -32020, 'MCP request headers must match the message') };
   }
-  const response = await handleMcp(stateDir, message, config, modern ? 'http-modern' : 'http');
+  const response = await handleMcp(stateDir, message, config, modern ? 'http-modern' : 'http', granted);
   if (!response) return { status: 202 };
   return { status: modern && 'error' in response && response.error.code === -32601 ? 404 : 200, body: response };
 }

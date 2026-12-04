@@ -4,7 +4,7 @@ import "../../web/lib/theme.js";
 import * as store from "../../web/lib/store.js";
 import { navigate } from "../../web/lib/router.js";
 import { App } from "../../web/views/App.js";
-import { checkTimesFollowClock } from "./search.js";
+import { checkTimesFollowClock, until } from "./search.js";
 
 const root = document.querySelector("#root");
 const pause = (ms = 80) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -26,7 +26,23 @@ const state = () => ({ config: saved, status: { jobs: [], journal: [], triageEna
     following: { id: 813, status: "in_progress", conclusion: "", url: "https://github.com/example/app/actions/runs/813" },
     lastRepair: { jobId: "r1", state: "complete", runId: 807, endedAt: new Date(Date.now() - 20 * 60_000).toISOString(), repaired: ["test (ubuntu-latest)"], unrepaired: ["deploy"] },
     cooldownEndsAt: new Date(Date.now() + 40 * 60_000).toISOString() }] } });
+// The token API as the server answers it: a secret only on create and regenerate, field errors, 204 on revoke.
+let tokens, tokenCalls, made = 0;
+const secretFor = () => `t3f_${String(++made).padStart(43, "x")}`;
+function tokenServer(url, init = {}) {
+  const method = init.method ?? "GET", body = init.body && JSON.parse(init.body), [, id, regenerate] = url.match(/^\/api\/tokens(?:\/([\w-]+)(\/regenerate)?)?$/);
+  tokenCalls.push({ method, url, body });
+  const view = ({ secret, ...token }) => token, find = () => tokens.find((t) => t.id === id);
+  const invalid = () => body.name.trim() === "" ? { name: "Enter a name" } : tokens.some((t) => t.name === body.name.trim() && t.id !== id) ? { name: "Another token has this name" } : null;
+  if (!id && method === "GET") return Response.json(tokens.map(view));
+  if ((!id && method === "POST") || method === "PUT") { const fields = invalid(); if (fields) return Response.json({ message: Object.values(fields).join("; "), fields }, { status: 400 }); }
+  if (!id && method === "POST") { const token = { id: `tok-${made + 1}`, name: body.name.trim(), permissions: body.permissions, createdAt: new Date(Date.now() - 60_000).toISOString(), lastUsedAt: null, secret: secretFor() }; tokens.push(token); return Response.json({ token: view(token), secret: token.secret }, { status: 201 }); }
+  if (method === "PUT") { Object.assign(find(), { name: body.name.trim(), permissions: body.permissions }); return Response.json({ token: view(find()) }); }
+  if (regenerate) { find().secret = secretFor(); return Response.json({ token: view(find()), secret: find().secret }); }
+  if (method === "DELETE") { tokens = tokens.filter((t) => t.id !== id); return new Response(null, { status: 204 }); }
+}
 window.fetch = async (url, init) => {
+  if (url.startsWith("/api/tokens")) return tokenServer(url, init);
   if (url === "/api/config" && init?.method === "POST") { const input = JSON.parse(init.body); writes.push(input); saved = structuredClone(input.config); return Response.json({ ok: true }); }
   if (url === "/api/sources") return Response.json({ t3: [], kanvil: { projects: [], columns: {}, labels: ["app", "web"] } });
   if (url === "/api/history") return Response.json([]);
@@ -35,7 +51,7 @@ window.fetch = async (url, init) => {
 };
 async function show(path = "/settings") {
   render(null, root);
-  saved = structuredClone(initial); writes = [];
+  saved = structuredClone(initial); writes = []; tokens = []; tokenCalls = [];
   store.history.value = null; store.selectedProject.value = 0;
   store.providers.value = [{ instanceId: "codex", driver: "codex", status: "ready", models: [{ slug: "example", name: "Example" }] }];
   store.applyState(state(), true);
@@ -59,7 +75,7 @@ async function run() {
     await show(old);
     assert(here() === now && main().querySelector("h1").textContent.includes("Settings") && tab(name).getAttribute("aria-checked") === "true", `${old} opens the ${name} tab at ${now}: ${here()}`);
   }
-  assert(tabs().map((t) => t.textContent).join() === "Projects,Models,Limits,Sources,Repair", "five tabs");
+  assert(tabs().map((t) => t.textContent).join() === "Projects,Models,Limits,Sources,Repair,Tokens", "six tabs");
   // Navigation: work first, then upkeep, Settings last.
   const names = [...root.querySelectorAll(".side nav a span")].map((el) => el.textContent.trim());
   if (names.length) assert(names.join() === "Now,Queue,Runs,Sources,Log,Storage,Settings", `the sidebar reads work, then upkeep: ${names}`);
@@ -124,5 +140,63 @@ async function runRepair() {
   assert(document.documentElement.scrollWidth <= innerWidth, "the Repair tab fits the viewport");
   return { passed: true, viewport: [innerWidth, innerHeight] };
 }
-window.settingsTests = { show, run, runRepair };
+// Tokens tab: create a token and copy its secret once, a field error, edit, regenerate and revoke.
+// Each step waits on what it changes on the page, never on time.
+async function tokensTab() {
+  let copied;
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (text) => { copied = text; } } });
+  await show("/settings/tokens");
+  assert(tab("Tokens")?.getAttribute("aria-checked") === "true" && /No tokens/.test(main().textContent), "the Tokens tab has its address and an empty list");
+  const dialog = () => [...document.querySelectorAll("dialog[open]")].at(-1);
+  const button = (label) => [...(dialog()?.querySelectorAll("button") ?? [])].find((b) => b.textContent.trim() === label || b.getAttribute("aria-label") === label);
+  const chip = (name) => [...(dialog()?.querySelectorAll('[aria-label="Permissions"] button') ?? [])].find((b) => b.textContent === name);
+  const row = () => main().querySelector(".release");
+  const write = () => tokenCalls.findLast((c) => c.method !== "GET");
+  const secretShown = () => dialog()?.querySelector('input[aria-label="Token secret"]');
+  const press = async (el, what, settled) => { assert(el && !el.disabled, `${what} can be pressed`); el.click(); await until(settled, `after ${what}`); };
+  const name = async (value) => { const input = dialog().querySelector(".field input"); input.value = value; input.dispatchEvent(new Event("input", { bubbles: true })); await until(() => button("Create token")?.disabled === false || button("Save")?.disabled === false, "the name is taken"); };
+  const toggle = (label) => press(chip(label), label, ((before) => () => chip(label).getAttribute("aria-pressed") !== before)(chip(label)?.getAttribute("aria-pressed")));
+  const create = () => press(main().querySelector('.page-head button[aria-label="Create token"]'), "Create token", () => dialog()?.querySelector(".field input"));
+  await create();
+  await name("laptop");
+  await toggle("Read"); await toggle("Dispatch");
+  await press(button("Create token"), "the dialog's Create token", secretShown);
+  const first = tokens[0].secret;
+  assert(write().method === "POST" && JSON.stringify(write().body) === JSON.stringify({ name: "laptop", permissions: ["read", "dispatch"] }), `create sends the name and permissions: ${JSON.stringify(write())}`);
+  assert(secretShown().value === first && secretShown().readOnly, "the new secret is shown");
+  await press(button("Copy token"), "Copy token", () => copied);
+  assert(copied === first, "Copy puts the secret on the clipboard");
+  await press(button("Done"), "Done", () => !secretShown() && row());
+  assert(!document.body.innerHTML.includes(first), "closing removes the secret from the page");
+  assert(/laptop/.test(row().textContent) && /Read, Dispatch/.test(row().textContent) && /never/.test(row().textContent), `the row shows the name, permissions and last use: ${row().textContent}`);
+  // A duplicate name is a field error under Name.
+  await create();
+  await name("laptop");
+  await press(button("Create token"), "the dialog's Create token", () => dialog().querySelector(".field-error"));
+  assert(dialog().querySelector(".field-error").textContent === "Another token has this name" && tokens.length === 1, "a duplicate name shows its field error");
+  await press(button("Cancel"), "Cancel", () => !dialog());
+  // Edit replaces the name and permissions.
+  await press(main().querySelector('button[aria-label="Edit laptop"]'), "Edit laptop", () => dialog()?.querySelector(".field input"));
+  assert(dialog().querySelector(".field input").value === "laptop" && chip("Read").getAttribute("aria-pressed") === "true" && chip("Stop runs").getAttribute("aria-pressed") === "false", "Edit opens with the token's name and permissions");
+  await name("work laptop");
+  await toggle("Dispatch"); await toggle("Stop runs");
+  await press(button("Save"), "Save", () => !dialog() && /work laptop/.test(row().textContent));
+  assert(write().method === "PUT" && JSON.stringify(write().body) === JSON.stringify({ name: "work laptop", permissions: ["read", "stop"] }), `edit sends the new name and permissions: ${JSON.stringify(write())}`);
+  assert(/Read, Stop runs/.test(row().textContent) && !secretShown(), "the row shows the edit and no secret");
+  // Regenerate asks first, then shows the new secret once.
+  await press(main().querySelector('button[aria-label="Regenerate work laptop"]'), "Regenerate", () => /Regenerate work laptop\?/.test(dialog()?.textContent));
+  assert(tokens[0].secret === first, "Regenerate asks before it acts");
+  await press(button("Regenerate"), "the confirmation's Regenerate", secretShown);
+  const second = tokens[0].secret;
+  assert(second !== first && secretShown().value === second, "the regenerated secret is shown");
+  await press(button("Done"), "Done", () => !dialog());
+  // Revoke asks first, then the row leaves.
+  await press(main().querySelector('button[aria-label="Revoke work laptop"]'), "Revoke", () => /Revoke work laptop\?/.test(dialog()?.textContent));
+  assert(tokens.length === 1, "Revoke asks before it acts");
+  await press(button("Revoke"), "the confirmation's Revoke", () => !row());
+  assert(write().method === "DELETE" && /No tokens/.test(main().textContent), "a revoked token leaves the list");
+  assert(document.documentElement.scrollWidth <= innerWidth, "the Tokens tab fits the viewport");
+  return { passed: true, viewport: [innerWidth, innerHeight] };
+}
+window.settingsTests = { show, run, runRepair, tokens: tokensTab };
 await show();

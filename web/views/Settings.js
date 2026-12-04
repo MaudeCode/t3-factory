@@ -1,4 +1,4 @@
-// Everything that is configured rather than operated: projects, models, limits, and the sources' own settings.
+// Everything that is configured rather than operated: projects, models, limits, the sources' own settings, and API tokens.
 // One tab each, in the address. Edits are bound to the config and survive a change of tab until saved or discarded.
 import { html } from "../lib/h.js";
 import { config, statusSection, milestoneFeeds } from "../lib/store.js";
@@ -10,8 +10,9 @@ import { Models } from "./Models.js";
 import { Capacity } from "./Capacity.js";
 import { TriageSettings } from "./Triage.js";
 import { Repair } from "./Repair.js";
+import { Tokens } from "./Tokens.js";
 
-const TABS = [["projects", "Projects"], ["models", "Models"], ["limits", "Limits"], ["sources", "Sources"], ["repair", "Repair"]];
+const TABS = [["projects", "Projects"], ["models", "Models"], ["limits", "Limits"], ["sources", "Sources"], ["repair", "Repair"], ["tokens", "Tokens"]];
 const minutes = (m) => span(m * 60);
 
 // What each source reads and how often: the prompt files, intervals and promotion limits, in one place.
@@ -50,6 +51,6 @@ function SourceSettings({ lead }) {
 
 export function Settings({ id: tab = "projects" } = {}) {
   const lead = html`<${Segmented} label="Settings" value=${tab} onChange=${(v) => navigate(`/settings/${v}`)} options=${TABS} />`;
-  const View = { projects: Projects, models: Models, limits: Capacity, sources: SourceSettings, repair: Repair }[tab] ?? Projects;
+  const View = { projects: Projects, models: Models, limits: Capacity, sources: SourceSettings, repair: Repair, tokens: Tokens }[tab] ?? Projects;
   return html`<${View} lead=${lead} />`;
 }

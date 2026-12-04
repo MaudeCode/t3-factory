@@ -10,6 +10,7 @@ export const api = Object.assign(
           ...options.headers,
         },
       });
+      if (response.status === 204) return null;
       const data = await response.json().catch(() => null);
       if (response.ok && data !== null) return data;
       if (
@@ -27,6 +28,7 @@ export const api = Object.assign(
             : `Factory request failed (HTTP ${response.status}).`),
       );
       error.status = response.status;
+      error.fields = data?.fields;
       throw error;
     }
   },
