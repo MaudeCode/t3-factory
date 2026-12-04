@@ -1,3 +1,4 @@
+import { projectRuns, v2Thread } from './v2-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -5,10 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { reconcile } from '../src/scheduler.ts';
 import { Store, type Job } from '../src/store.ts';
-import type { T3 } from '../src/clients.ts';
+import type { T3 } from '../src/t3/clients.ts';
 import type { Tracker } from '../src/tracker.ts';
 import type { Config } from '../src/config.ts';
-import { v2Thread } from './v2-fixture.ts';
 
 const primary = 'https://github.com/fixture/app/pull/1';
 const supporting = 'https://github.com/fixture/infra/pull/1';
@@ -55,7 +55,7 @@ esac
     store.save(job);
     const kanvil = { task: async () => ({ status: 'done' }) } as unknown as Tracker;
     const thread = v2Thread({ id: job.threadId, status: 'completed' });
-    await reconcile(config, store, {} as T3, kanvil, [thread], false, false);
+    await reconcile(config, store, {} as T3, kanvil, projectRuns([thread]), false, false);
     const saved = store.job(job.id)!;
     const rejected = 'error' in scenario;
     assert.deepEqual([saved.state, saved.reason, saved.prUrls], [rejected ? 'waiting' : 'complete', rejected ? scenario.error : reason, scenario.urls]);

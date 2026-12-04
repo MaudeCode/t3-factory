@@ -139,9 +139,9 @@ async function run() {
 async function projects() {
   render(null, root);
   await pause();
-  applyState({ config: { tracker: { kind: "kanvil", url: "https://tracker.example", workspaceId: "fixture" }, projects: [{ name: "Existing", t3Id: "taken-t3", trackerProjectId: "taken-kanvil", readyStatuses: [], doneStatuses: [], priorityLabels: [] }], discovery: {} }, status: { jobs: [] } }, true);
+  applyState({ config: { tracker: { kind: "kanvil", url: "https://tracker.example", workspaceId: "fixture" }, projects: [{ name: "Existing", runtimeProjectId: "taken-t3", trackerProjectId: "taken-kanvil", readyStatuses: [], doneStatuses: [], priorityLabels: [] }], discovery: {} }, status: { jobs: [] } }, true);
   sources.value = {
-    t3: [{ id: "taken-t3", title: "Existing", workspaceRoot: "/example/existing" }, ...choices.map(([id, title]) => ({ id, title, workspaceRoot: `/example/${id}` }))],
+    runtime: [{ id: "taken-t3", title: "Existing", workspaceRoot: "/example/existing" }, ...choices.map(([id, title]) => ({ id, title, workspaceRoot: `/example/${id}` }))],
     tracker: { name: "Kanvil", projects: [{ id: "taken-kanvil", name: "Existing", slug: "OLD" }, ...choices.map(([id, name]) => ({ id: `k-${id}`, name, slug: id.toUpperCase() }))], columns: {}, labels: [] },
   };
   render(html`<${Projects} />`, root);
@@ -171,7 +171,7 @@ async function runProjects() {
   await pause();
   assert(config.value.projects.length === 2, "Add project appends exactly once");
   const added = config.value.projects[1];
-  assert(added.t3Id === "p50" && added.trackerProjectId === "k-p50" && added.repoPath === "/example/p50", "Add project keeps both selected catalog values");
+  assert(added.runtimeProjectId === "p50" && added.trackerProjectId === "k-p50" && added.repoPath === "/example/p50", "Add project keeps both selected catalog values");
   return { passed: true, viewport: [innerWidth, innerHeight], added };
 }
 

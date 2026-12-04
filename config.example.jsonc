@@ -15,7 +15,8 @@
   "monitoringTimeoutMinutes": 30,
   "runtimeMode": "auto",
   "stateDir": "/absolute/path/to/factory-state",
-  "t3": {
+  "runtime": {
+    "kind": "t3",
     "url": "http://127.0.0.1:3773",
     "credentialFile": "/absolute/path/to/t3-session.json",
     // Non-Factory autonomous workflows that should not block personal idle.
@@ -88,7 +89,7 @@
       "enabled": true,
       "key": "APP",
       "trackerProjectId": "YOUR_TRACKER_PROJECT_ID",
-      "t3Id": "YOUR_T3_PROJECT_ID",
+      "runtimeProjectId": "YOUR_T3_PROJECT_ID",
       "repoPath": "/absolute/path/to/repository",
       "githubRepo": "OWNER/REPOSITORY",
       "baseBranch": "main",

@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig } from '../src/config.ts';
-import { T3 } from '../src/clients.ts';
+import { T3 } from '../src/t3/clients.ts';
 import { FactoryService } from '../src/service.ts';
 
 test('idle scheduler does not schedule tracker inventory polling', async t => {

@@ -1,6 +1,8 @@
 // Synthetic T3 orchestration protocol v2 shell data. No live thread or user data.
 import { z } from 'zod';
-import type { Thread } from '../src/policy.ts';
+import { T3 } from '../src/t3/clients.ts';
+export { projectRuns } from '../src/t3/run.ts';
+import type { Thread } from '../src/t3/run.ts';
 
 export function v2Thread(overrides: Record<string, unknown> = {}): Thread {
   const at = '2026-01-01T00:00:00.000Z';
@@ -40,4 +42,9 @@ export function v2Projection(thread: Thread, extra: Record<string, unknown> = {}
     thread: { ...thread, pullRequests: thread.pendingBackgroundTasks.filter(t => t.kind === 'monitor').map((_, i) => ({ host: 'github.com', repository: 'fixture/repo', number: i + 1, source: 'explicit', watch: {} })) },
     runs: [], providerThreads: [], turnItems: [], subagents: [], messages: [], runtimeRequests: [], ...extra,
   };
+}
+
+// Exercise the adapter with synthetic wire reads and RPC responses.
+export function mockT3(overrides: Record<string, unknown>): T3 {
+  return Object.assign(new T3({ url: 'http://localhost', credentialFile: '/unused' }), overrides);
 }

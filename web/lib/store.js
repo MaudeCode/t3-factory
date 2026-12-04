@@ -75,6 +75,10 @@ export const providers = signal([]);
 // The driver behind a provider instance, from T3's catalog once loaded; an instance named after its driver needs no catalog.
 export const instanceDriver = (instanceId) => providers.value.find((p) => p.instanceId === instanceId)?.driver ?? (instanceId === "codex" ? "codex" : "claudeAgent");
 export const sources = signal(null); // T3 projects, tracker projects with columns, and labels; loaded on demand
+// Runtime labels arrive with the state, independently of the on-demand project catalog.
+const runtimeLabels = signal({ name: "T3 Code", shortName: "T3" });
+export const runtimeName = () => runtimeLabels.value.name;
+export const runtimeShortName = () => runtimeLabels.value.shortName;
 // The tracker's display name from its catalog; before that loads, the configured kind, capitalized.
 export const trackerName = () => sources.value?.tracker.name ?? config.value.tracker.kind.replace(/^./, (c) => c.toUpperCase());
 export const live = signal({ enabled: false, schedule: {}, queue: true, upstream: false, repair: false, triage: false, concurrency: { claude: 1, codex: 1 } });
@@ -157,6 +161,7 @@ export function applyState(data, reset = false) {
     writeStatus(data.status, data.delta);
     if (data.now) serverOffset = Date.parse(data.now) - Date.now();
     if (!data.delta || Object.hasOwn(data, "version")) version.value = data.version ?? "";
+    if (data.runtimeName && data.runtimeShortName) runtimeLabels.value = { name: data.runtimeName, shortName: data.runtimeShortName };
     if (data.config) {
       // Follow the server's config unless there are local edits; those keep their baseline so a save still detects outside changes.
       if (!config.value || reset || !dirty.value) {
@@ -393,18 +398,18 @@ export const actions = {
   ensureSources: () => {
     if (!sources.value) loadSources().catch((e) => message(e.message, true));
   },
-  // A project starts from what T3 and the tracker already know about it; everything stays editable.
-  addProject: (t3, picked) => {
+  // A project starts from what the runtime and the tracker already know about it; everything stays editable.
+  addProject: (runtime, picked) => {
     update((c) =>
       c.projects.push({
-        name: t3?.title ?? picked?.name ?? "New project",
+        name: runtime?.title ?? picked?.name ?? "New project",
         enabled: false,
         key: picked?.slug ?? "",
         trackerProjectId: picked?.id ?? "",
         ...(picked?.workspaceId ? { trackerWorkspaceId: picked.workspaceId } : {}),
-        t3Id: t3?.id ?? "",
-        repoPath: t3?.workspaceRoot ?? "",
-        githubRepo: picked?.githubRepo ?? repoFromPath(t3?.workspaceRoot),
+        runtimeProjectId: runtime?.id ?? "",
+        repoPath: runtime?.workspaceRoot ?? "",
+        githubRepo: picked?.githubRepo ?? repoFromPath(runtime?.workspaceRoot),
         baseBranch: "main",
         ...statusesFor(picked?.id),
         priorityLabels: [],
@@ -417,9 +422,9 @@ export const actions = {
     selectedProject.value = Math.max(0, index - 1);
     update((c) => c.projects.splice(index, 1));
   },
-  linkT3: (index, id) => {
-    const t3 = sources.value?.t3.find((p) => p.id === id);
-    update((c) => Object.assign(c.projects[index], { t3Id: id, repoPath: t3?.workspaceRoot ?? c.projects[index].repoPath }));
+  linkRuntime: (index, id) => {
+    const runtime = sources.value?.runtime.find((p) => p.id === id);
+    update((c) => Object.assign(c.projects[index], { runtimeProjectId: id, repoPath: runtime?.workspaceRoot ?? c.projects[index].repoPath }));
   },
   linkTracker: (index, id) => {
     const picked = sources.value?.tracker.projects.find((p) => p.id === id);

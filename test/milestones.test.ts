@@ -1,3 +1,4 @@
+import { projectRuns, v2Thread } from './v2-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, request, type Server } from 'node:http';
@@ -8,13 +9,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig } from '../src/config.ts';
 import { Store, type Job } from '../src/store.ts';
-import { milestoneHooks, hookPath } from '../src/milestones.ts';
-import { milestoneGrant } from '../src/milestone-grant.ts';
+import { milestoneHooks, hookPath } from '../src/t3/milestones.ts';
+import { milestoneGrant } from '../src/t3/milestone-grant.ts';
 import { createFactoryWeb, webConfigSchema } from '../src/web.ts';
 import { reconcile } from '../src/scheduler.ts';
-import type { T3 } from '../src/clients.ts';
+import type { T3 } from '../src/t3/clients.ts';
 import type { Tracker } from '../src/tracker.ts';
-import { v2Thread } from './v2-fixture.ts';
 import { cowtailItem } from '../src/cowtail.ts';
 
 const key = Buffer.alloc(32, 8), secret = 'whsec_' + key.toString('base64');
@@ -32,7 +32,7 @@ function fixture() {
     lastPersonalActivity: null, reason: 'working', state: 'running', prUrls: [], reportPath: '/none', completedAt: null };
   store.save(job);
   const hooks = () => {
-    writeFileSync(join(stateDir, 'milestone-grant.json'), JSON.stringify({ origin: new URL(config.t3.url).origin, token: 'test-access', secret }));
+    writeFileSync(join(stateDir, 'milestone-grant.json'), JSON.stringify({ origin: new URL(config.runtime.url).origin, token: 'test-access', secret }));
     return milestoneHooks(store, () => config, 'http://127.0.0.1:3848')!;
   };
   return { store, config, job, hooks, [Symbol.dispose]() { store.close(); rmSync(stateDir, { recursive: true, force: true }); } };
@@ -71,7 +71,7 @@ test('shell and webhook deliveries share a request, while a second approval gets
   };
   const deliver = (type: string, requestId: string, threadId = f.job.threadId) => {
     const raw = JSON.stringify({ name: type, cursor: 'c', data: { type, id: type + ':' + requestId, requestId, resolution: 'resolved', kind: 'approval',
-      threadId, occurredAt: at, projectId: f.config.projects[0].t3Id } });
+      threadId, occurredAt: at, projectId: f.config.projects[0].runtimeProjectId } });
     assert.equal(hook.receive(signed(raw), Buffer.from(raw)).status, 204);
   };
   f.store.save({ ...f.job, state: 'waiting', reason: 'T3 is awaiting human input',
@@ -95,14 +95,14 @@ test('T3 settlement and PR wakes describe the run while Factory retains delivery
   const hook = f.hooks(), at = '2026-11-02T01:10:00.000Z';
   for (const extra of [{ type: 'thread.run_settled', outcome: 'failed', runId: 'turn' },
     { type: 'pr.watch_wake', outcome: 'updated', summary: 'CI finished', watchEnded: false, pullRequests: [{ host: 'github.com', repository: 'org/repo', number: 14 }] }]) {
-    const raw = JSON.stringify({ name: extra.type, cursor: 'next', data: { ...extra, id: extra.type, threadId: 'thread', projectId: f.config.projects[0].t3Id, occurredAt: at } });
+    const raw = JSON.stringify({ name: extra.type, cursor: 'next', data: { ...extra, id: extra.type, threadId: 'thread', projectId: f.config.projects[0].runtimeProjectId, occurredAt: at } });
     assert.equal(hook.receive(signed(raw), Buffer.from(raw)).status, 204);
   }
   assert.equal(f.store.turnOutcome('job', 'turn'), 'failed');
   assert.equal(f.store.turnOutcome('job', 'older-turn'), undefined);
   assert.match(f.store.events(1, 'job')[0].text, /org\/repo#14.*CI finished/);
   assert.equal(f.store.job('job')?.state, 'running');
-  await reconcile(f.config, f.store, {} as T3, {} as Tracker, [v2Thread({ id: 'thread', status: 'failed', latestRunId: 'turn', latestRunCompletedAt: at, activeRunId: null })]);
+  await reconcile(f.config, f.store, {} as T3, {} as Tracker, projectRuns([v2Thread({ id: 'thread', status: 'failed', latestRunId: 'turn', latestRunCompletedAt: at, activeRunId: null })]));
   assert.equal(f.store.job('job')?.state, 'waiting');
   assert.match(f.store.job('job')!.reason, /turn failed without a completion report/);
 });
@@ -117,7 +117,7 @@ test('outside-client subscriptions resume each event type from its own stored cu
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ result: { id: 'sub', cursor: 'fresh', refreshBefore: new Date(Date.now() + 900_000).toISOString() } }));
     if (calls.size === 4) all.resolve();
   });
-  f.config.t3.url = await listen(mcp);
+  f.config.runtime.url = await listen(mcp);
   const stop = new AbortController(); f.store.set('milestoneCursor:pr.watch_wake', 'saved');
   const following = f.hooks().follow(stop.signal);
   try {
@@ -126,7 +126,7 @@ test('outside-client subscriptions resume each event type from its own stored cu
     for (const [name, rpc] of calls) {
       assert.equal(rpc.path, '/mcp'); assert.equal(rpc.headers.authorization, 'Bearer test-access');
       assert.equal(rpc.headers['mcp-method'], 'events/subscribe'); assert.equal(rpc.headers['mcp-name'], name);
-      assert.deepEqual(rpc.params.arguments.projectIds, [...new Set(f.config.projects.map(p => p.t3Id))].sort());
+      assert.deepEqual(rpc.params.arguments.projectIds, [...new Set(f.config.projects.map(p => p.runtimeProjectId))].sort());
       assert.equal(rpc.params.cursor, name === 'pr.watch_wake' ? 'saved' : null);
       assert.deepEqual(rpc.params.delivery, { mode: 'webhook', url: 'http://127.0.0.1:3848' + hookPath, secret });
     }
@@ -170,15 +170,15 @@ test('a fresh deployment provisions one read-only grant and consumes milestones 
         if (method === 'events/subscribe') return res.writeHead(400).end(JSON.stringify({ error: { code: -32602, message: 'delivery.url is not allowed' } }));
         if (method !== 'events/poll') return res.writeHead(400).end('{}');
         return res.end(JSON.stringify({ result: { cursor: 'tail', hasMore: false, events: params.name === 'thread.run_settled' ? [{ data: {
-          type: params.name, id: 'settlement', threadId: f.job.threadId, projectId: f.config.projects[0].t3Id, runId: 'ended', occurredAt: stamp, outcome: 'completed',
+          type: params.name, id: 'settlement', threadId: f.job.threadId, projectId: f.config.projects[0].runtimeProjectId, runId: 'ended', occurredAt: stamp, outcome: 'completed',
         } }] : [] } }));
       }
       default: return res.writeHead(404).end('{}');
     }
   });
-  origin = f.config.t3.url = await listen(issuer);
-  f.config.t3.credentialFile = join(f.config.stateDir, 'session.json');
-  writeFileSync(f.config.t3.credentialFile, JSON.stringify({ token: 'factory-session' }));
+  origin = f.config.runtime.url = await listen(issuer);
+  f.config.runtime.credentialFile = join(f.config.stateDir, 'session.json');
+  writeFileSync(f.config.runtime.credentialFile, JSON.stringify({ token: 'factory-session' }));
   const stop = new AbortController();
   f.store.onEvent = event => { if (event.kind === 'thread.run_settled') completed.resolve(); };
   const hooks = milestoneHooks(f.store, () => f.config, 'https://factory.example');

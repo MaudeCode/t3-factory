@@ -14,7 +14,7 @@ import { dismissSessionTicket } from './session-tickets.ts';
 import { saveSettings, editConfig } from './settings.ts';
 import type { CycleOptions } from './scheduler.ts';
 import { z, ZodError } from 'zod';
-import { T3 } from './clients.ts';
+import { openRuntime, runtimePresentation, runtimeMilestones } from './runtime.ts';
 import type { Tracker } from './tracker.ts';
 import { openTracker } from './trackers.ts';
 import { ticketDetail, epicDetail } from './ticket-detail.ts';
@@ -25,7 +25,6 @@ import { CowtailNotifier, cowtailSettings } from './cowtail.ts';
 import { runtimeVersion } from './version.ts';
 
 import { loadEnvironment } from './env.ts';
-import { milestoneHooks } from './milestones.ts';
 import { createOidc } from './oidc.ts';
 
 loadEnvironment();
@@ -74,7 +73,7 @@ if (command === 'web') {
   let compactSource: NonNullable<typeof cachedStatus>['status']['jobs'] | undefined;
   let refreshRequested = false;
   let compactJobs: ReturnType<typeof compact>[] = [];
-  const hooks = milestoneHooks(store, () => loadConfig(configPath), config.publicOrigin);
+  const hooks = runtimeMilestones.open(store, () => loadConfig(configPath), config.publicOrigin);
   const leases = new AbortController();
   store.onEvent = new CowtailNotifier(store, () => cowtailSettings(loadConfig(configPath))).notify;
   const server = createFactoryWeb({ config, secret, milestone: hooks.receive, oidc: oidc ? await createOidc(oidc, config.publicOrigin, undefined, Date.now, join(c.stateDir, "web-sessions.json")) : undefined, dataDir: c.stateDir, run: viaService,
@@ -94,7 +93,8 @@ if (command === 'web') {
         compactJobs = status.jobs.map(compact);
       }
       refreshRequested = false;
-      return { config: cachedConfig!, status: { ...status, jobs: compactJobs, milestones: current.t3.milestones === false ? { disabled: true } : hooks.status }, version, now: new Date().toISOString() };
+      const { displayName, shortName } = runtimePresentation(current);
+      return { runtimeName: displayName, runtimeShortName: shortName, config: cachedConfig!, status: { ...status, jobs: compactJobs, milestones: current.runtime.milestones === false ? { disabled: true } : hooks.status }, version, now: new Date().toISOString() };
     },
     cleanupInventory: input => {
       const current = loadConfig(configPath), data = readCleanupCatalog(current, store, input.offset, input.limit, input);
@@ -109,7 +109,7 @@ if (command === 'web') {
       const { jobs, changed } = store.historySince(after);
       return { jobs: jobs.map(compact).toReversed(), cursor: new Date(changed).toISOString() };
     },
-    threadLink: (id) => new T3(loadConfig(configPath).t3).threadLink(id),
+    threadLink: (id) => openRuntime(loadConfig(configPath)).runLink(id),
     report: (id) => {
       const job = store.job(id);
       if (!job) return undefined;
@@ -146,7 +146,7 @@ if (command === 'web') {
       store = new Store(c.stateDir);
       if (!store.claim()) throw new Error('Scheduler owns this state directory but is not answering; cleanup refused');
       const lazy = { task: async (id: string) => { if (!tracker) { tracker = openTracker(c); await tracker.connect(); } return tracker.task(id); } } as Tracker;
-      console.log(JSON.stringify(await manageCleanup(c, store, new T3(c.t3), lazy, input, process.argv[3] ?? 'local CLI operator')));
+      console.log(JSON.stringify(await manageCleanup(c, store, openRuntime(c), lazy, input, process.argv[3] ?? 'local CLI operator')));
     }
   } catch (e) { console.error(safeError(e)); process.exitCode = 1; }
   finally { await tracker?.close().catch(() => {}); store?.close(); }
@@ -158,7 +158,7 @@ if (command === 'web') {
     if (forwarded) { console.log(JSON.stringify(forwarded.data)); process.exitCode = forwarded.code; }
     else {
       const store = new Store(c.stateDir);
-      const result = await stopJob(c, store, new T3(c.t3), process.argv[3] ?? '');
+      const result = await stopJob(c, store, openRuntime(c), process.argv[3] ?? '');
       store.close();
       console.log(JSON.stringify(result));
     }
@@ -176,7 +176,7 @@ if (command === 'web') {
       store = new Store(c.stateDir);
       if (!store.claim()) throw new Error('Scheduler owns this state directory but is not answering; dismissal refused');
       const connect = async () => { if (!tracker) { tracker = openTracker(c); await tracker.connect(); } return tracker; };
-      console.log(JSON.stringify(await dismissDeletedJob(c, store, new T3(c.t3), connect, owner.jobId, owner.resetTicket)));
+      console.log(JSON.stringify(await dismissDeletedJob(c, store, openRuntime(c), connect, owner.jobId, owner.resetTicket)));
     }
   } catch (e) { console.error(safeError(e)); process.exitCode = 1; }
   finally { await tracker?.close().catch(() => {}); store?.close(); }
@@ -250,21 +250,21 @@ if (command === 'web') {
   } catch (e) { console.error(safeError(e)); process.exitCode = 1; }
 } else if (command === 'model-catalog') {
   try {
-    const providers = await new T3(loadConfig(configPath).t3).providers();
+    const providers = await openRuntime(loadConfig(configPath)).providers();
     console.log(JSON.stringify({ providers: providers.filter(p => ['claudeAgent', 'codex'].includes(p.driver)).map(({ instanceId, driver, status, enabled, installed, models }) => ({ instanceId, driver, status, enabled, installed, models })) }));
   } catch (e) { console.error(safeError(e)); process.exitCode = 1; }
 } else if (command === 'sources') {
   // Catalogs the settings pages pick from: T3 projects, Tracker projects with their columns and workspace labels, under the tracker's display name.
   const c = loadConfig(configPath), tracker = openTracker(c);
   try {
-    const t3 = z.object({ projects: z.array(z.object({ id: z.string(), title: z.string(), workspaceRoot: z.string() }).passthrough()) }).parse(await new T3(c.t3).request('/api/orchestration/shell')).projects;
+    const runtime = await openRuntime(c).projects();
     await tracker.connect();
     const workspaces = await tracker.workspaces();
     const projects = await tracker.projects(true);
     const labels = await tracker.labels(projects);
     const columns = await Promise.all(projects.map(async p => [p.id, await tracker.columns(p.id)] as const));
     console.log(JSON.stringify({
-      t3: t3.map(({ id, title, workspaceRoot }) => ({ id, title, workspaceRoot })),
+      runtime: runtime.map(({ id, title, workspaceRoot }) => ({ id, title, workspaceRoot })),
       tracker: {
         name: tracker.name,
         workspaces,

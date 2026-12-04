@@ -7,7 +7,7 @@ import { Store, type DecisionOrigin, type Job, type Plan, type PlanTicket } from
 import { deferred, serviceFixture } from './dispatch-fixture.ts';
 import { fixtureSocket } from './rpc-fixture.ts';
 import { v2Shell, v2Thread } from './v2-fixture.ts';
-import type { Thread } from '../src/policy.ts';
+import type { Thread } from '../src/t3/run.ts';
 
 // A tickets lane with nothing to start: the only ready-status ticket is blocked by unfinished work and discovery is cooling down.
 // Kanvil reports its changes through revision, which the tracker tests own. T3 reports through admissionRevision: stubbed

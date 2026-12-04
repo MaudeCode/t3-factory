@@ -4,7 +4,7 @@
 // resumes where it stopped. It never changes a ticket, starts work, or alters automatic scheduling.
 import { z } from 'zod';
 import { backgroundCheckpoint, backgroundRead } from './read-context.ts';
-import { T3, type Session } from './clients.ts';
+import type { Runtime, RuntimeSession } from './runtime.ts';
 import { TicketNotFound, ticketSchema, type Ticket, type Tracker } from './tracker.ts';
 import { Store, type Job, type SessionRef, type SessionSource, type SessionThread, type SessionTicket } from './store.ts';
 import { ticketDifficulty } from './policy.ts';
@@ -120,25 +120,13 @@ export function creationReports(text: string): Pick<SessionRef, 'kind' | 'value'
 // Tool calls are the authoritative creation evidence: a completed Kanvil create or duplicate call, whatever the
 // session later says about it. T3 omits tool output from history, so confirmation reads the full item.
 const KANVIL_CREATION = /(?:^|\.|__)(?:create|duplicate)_ticket$/;
-// A call still running when its page is scanned is never revisited by ordinal, so it waits in pending instead.
-const UNFINISHED = new Set(['idle', 'pending', 'running', 'waiting']);
+// A call still running when its page is scanned waits in pending instead of being rescanned by ordinal.
 class ToolCallUnfinished extends Error {}
-const toolCall = z.object({ status: z.string().nullish(), toolName: z.string().nullish(), toolSource: z.object({ key: z.string() }).passthrough().nullish() }).passthrough();
-const kanvilCreation = (item: unknown) => {
-  const call = toolCall.safeParse(item);
-  return call.success && (call.data.status === 'completed' || UNFINISHED.has(call.data.status ?? '')) && call.data.toolSource?.key === 'mcp:kanvil' && KANVIL_CREATION.test(call.data.toolName ?? '');
-};
-async function toolTicketId(t3: T3, threadId: string, itemId: string) {
-  const item = await t3.turnItem(threadId, itemId), status = toolCall.safeParse(item).data?.status ?? '';
-  if (UNFINISHED.has(status)) throw new ToolCallUnfinished('Kanvil tool call has not finished');
-  return status === 'completed' ? createdTicketId(item) : null;
-}
-// Codex returns the result object; Claude returns it as JSON text in `content`.
-export function createdTicketId(item: unknown): string | null {
-  let output = z.object({ output: z.unknown() }).passthrough().safeParse(item).data?.output;
-  const text = z.object({ content: z.string() }).passthrough().safeParse(output);
-  if (text.success) { try { output = JSON.parse(text.data.content); } catch { return null; } }
-  return z.object({ result: z.object({ id: z.string() }).passthrough() }).passthrough().safeParse(output).data?.result.id ?? null;
+const ticketCreationResult = z.object({ result: z.object({ id: z.string() }) });
+async function toolTicketId(runtime: Runtime, threadId: string, itemId: string) {
+  const call = await runtime.readToolCall(threadId, itemId);
+  if (call?.state === 'pending') throw new ToolCallUnfinished('Kanvil tool call has not finished');
+  return call?.state === 'completed' ? ticketCreationResult.safeParse(call.output).data?.result.id ?? null : null;
 }
 
 // A Factory start counts once T3 has the thread; a dispatch that was only prepared, or whose outcome is unknown, does not.
@@ -183,9 +171,9 @@ function ticketProject(c: Config, cat: Catalog, task: Pick<z.infer<typeof tracke
 }
 
 // Read one page of a session and record what it reports. Progress is written only with its candidates.
-async function scanSession(t3: T3, save: (rec: SessionThread) => void, rec: SessionThread, session: Session) {
-  const page = await backgroundRead(() => t3.conversation(session.id, rec.backfill?.cursor));
-  if (page.items.some(item => item.type === 'user_message' && item.text && UPSTREAM_REVIEW_REQUEST.test(item.text.trim()))) {
+async function scanSession(t3: Runtime, save: (rec: SessionThread) => void, rec: SessionThread, session: RuntimeSession) {
+  const page = await backgroundRead(() => t3.readConversation(session.id, rec.backfill?.cursor));
+  if (page.items.some(item => item.role === 'user' && item.text && UPSTREAM_REVIEW_REQUEST.test(item.text.trim()))) {
     rec.upstreamReview = true; rec.updatedAt = session.updatedAt; delete rec.backfill;
     save(rec);
     return;
@@ -194,8 +182,10 @@ async function scanSession(t3: T3, save: (rec: SessionThread) => void, rec: Sess
   if (!page.more) rec.upstreamReview = false;
   const unseen = page.items.filter(i => rec.lastOrdinal === undefined || i.ordinal > rec.lastOrdinal);
   for (const item of unseen) {
-    const refs: Pick<SessionRef, 'kind' | 'value'>[] = item.type === 'dynamic_tool' ? (kanvilCreation(item) ? [{ kind: 'tool', value: item.id }] : [])
-      : item.type === 'assistant_message' && item.text ? creationReports(item.text) : [];
+    const tool = item.tool;
+    const madeTicket = tool && tool.state !== 'other' && tool.server === 'kanvil' && KANVIL_CREATION.test(tool.name ?? '');
+    const refs: Pick<SessionRef, 'kind' | 'value'>[] = madeTicket ? [{ kind: 'tool', value: item.id }]
+      : item.role === 'assistant' && item.text ? creationReports(item.text) : [];
     for (const ref of refs) {
       const messageId = item.messageId ?? item.id;
       if (!rec.pending.some(p => p.messageId === messageId && p.kind === ref.kind && p.value === ref.value)) rec.pending.push({ ...ref, messageId, at: item.updatedAt ?? item.startedAt, attempts: 0 });
@@ -225,7 +215,7 @@ async function readTicket(tracker: Tracker, id: string, cached = false) {
   }
 }
 // The tracker's own record for a reference, or null when the reference cannot be a ticket in this workspace.
-async function lookup(c: Config, t3: T3, tracker: Tracker, cat: Catalog, threadId: string, ref: SessionRef, imports: (cat: Catalog) => Promise<Map<string, Ticket>>) {
+async function lookup(c: Config, t3: Runtime, tracker: Tracker, cat: Catalog, threadId: string, ref: SessionRef, imports: (cat: Catalog) => Promise<Map<string, Ticket>>) {
   const created = ref.kind === 'tool' ? await toolTicketId(t3, threadId, ref.value) : ref.value;
   let task: z.infer<typeof trackerTask> | null = ref.kind === 'legacy-task'
     ? (await imports(cat)).get(ref.value) ?? null : created ? await readTicket(tracker, created) : null;
@@ -250,7 +240,7 @@ export function refreshTicket(row: SessionTicket, task: Ticket, project: Pick<Ca
 
 // One bounded batch: scan changed sessions, confirm pending references, refresh listed tickets, mark consumed
 // ones. Returns true when work remains for another batch. Failures are recorded and never empty the list.
-export async function collectSessionTickets(c: Config, store: Store, t3: T3, tracker: Tracker, budget: Budget = {}): Promise<boolean> {
+export async function collectSessionTickets(c: Config, store: Store, t3: Runtime, tracker: Tracker, budget: Budget = {}): Promise<boolean> {
   const limits = { reads: 8, lookups: 10, refreshes: 10, ...budget };
   const now = Date.now(), at = new Date(now).toISOString(), errors: SessionTicketsFailure[] = [];
   // Each table is read once per batch. Every save goes through these helpers, so later steps see earlier writes.

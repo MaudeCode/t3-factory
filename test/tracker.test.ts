@@ -50,7 +50,7 @@ function bareTracker(full: Tracker, extra: Partial<Tracker> = {}): Tracker {
 
 test('a tracker without a push feed, claims or Epics runs the dispatch scenario to a started run', async t => {
   const f = dispatchFixture(t);
-  const result = await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: 'FIX-1' }, { t3: f.t3, tracker: bareTracker(f.kanvil) });
+  const result = await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: 'FIX-1' }, { runtime: f.t3, tracker: bareTracker(f.kanvil) });
   assert.equal(result.reason, 'dispatched');
   assert.equal(f.launches.length, 1);
 });
@@ -71,7 +71,7 @@ test('without claims, resetting a dismissed run writes the ready status with no 
     task: async (id: string) => ({ ...f.tasks.find(task => task.id === id)!, claimRequired: true }),
     updateTicket: async (...args: unknown[]) => { writes.push(args); f.tasks[0].status = 'todo'; return {}; },
   });
-  assert.equal((await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: 'FIX-1' }, { t3: f.t3, tracker: bareTracker(f.kanvil) })).reason, 'dispatched');
+  assert.equal((await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: 'FIX-1' }, { runtime: f.t3, tracker: bareTracker(f.kanvil) })).reason, 'dispatched');
   const job = f.store.jobs().find(j => j.taskId === 'root')!;
   f.tasks[0].status = 'in_progress';
   t.mock.method(f.t3, 'threadMissing', async () => true);
@@ -85,8 +85,8 @@ test('without Epics, holding Epic members until their Epic starts holds nothing 
   const f = dispatchFixture(t);
   f.c.holdEpicTicketsUntilStarted = true; writeFileSync(process.env.T3_FACTORY_CONFIG!, JSON.stringify(f.c));
   const tracker = bareTracker(f.kanvil);
-  assert.equal((await cycle(f.c, f.store, { manual: true, model: 'sol', epic: 'epic' }, { t3: f.t3, tracker })).reason, 'epic-not-found');
-  const result = await cycle(f.c, f.store, {}, { t3: f.t3, tracker });
+  assert.equal((await cycle(f.c, f.store, { manual: true, model: 'sol', epic: 'epic' }, { runtime: f.t3, tracker })).reason, 'epic-not-found');
+  const result = await cycle(f.c, f.store, {}, { runtime: f.t3, tracker });
   assert.equal(result.reason, 'dispatched');
   assert.equal(f.launches.length, 1);
 });

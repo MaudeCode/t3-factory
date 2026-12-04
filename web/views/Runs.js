@@ -1,6 +1,6 @@
 // Every run the factory has made, and one run in full.
 import { html, useEffect, useMemo, useRef, useState } from "../lib/h.js";
-import { config, status, jobs, journal, history, busy, loadHistory, loadRun, actions, message } from "../lib/store.js";
+import { config, status, jobs, journal, history, busy, loadHistory, loadRun, actions, message, runtimeName, runtimeShortName } from "../lib/store.js";
 import { route, nativeFiltersEnabled, useRailCommand, backFromRun, follow, openTicket, runParentHref } from "../lib/router.js";
 import { confirmAction } from "../lib/confirmation.js";
 import { duration, clockTime, PROVIDERS, stateLabel, toneOf, providerOf, providerName, providerIcon, isOpen, ticketLink, factoryTicket, projectLink, safeLink, prLabel, threadLink, modelName, projectOf, difficultyLabel, PENDING_KINDS, matchesRunFilters, runsList, STOPS, stopOf, RUN_KINDS, runTitle } from "../lib/format.js";
@@ -132,7 +132,7 @@ export function TicketSelection({ selecting, onChange }) {
 
 function ThreadAction({ job, embedded }) {
   const link = useRef();
-  const name = "Open in T3 Code";
+  const name = `Open in ${runtimeName()}`;
   const inRail = useRailCommand(!embedded && route.value.page === "/runs/:id" && route.value.param === job.id,
     "thread", name, "arrow.up.forward.app", () => link.current.click());
   return html`<a ref=${link} hidden=${inRail} class="btn btn-sm btn-icon btn-primary" href=${threadLink(job)} aria-label=${name} title=${name}><${Icon} name="commentDiscussion" /></a>`;
@@ -211,10 +211,10 @@ export function RunDetail({ id, embedded }) {
     kind = `${job.historyOnly ? "Archived run" : RUN_KINDS[job.kind]?.[1] ?? "Ticket run"}${project ? ` in ${project.name}` : ""}`,
     // A waiting run's callout already carries the scheduler's note, and a report often repeats it.
     waiting = job.state === "waiting",
-    answered = detail.resolvedInputId && detail.resolvedInputId === job.thread?.pendingId && job.reason === "T3 is awaiting human input";
+    answered = detail.resolvedInputId && detail.resolvedInputId === job.thread?.pendingId && job.reason === `${runtimeShortName()} is awaiting human input`;
   return html`<${Page} class="run-detail" title=${html`${crumb} ${job.label} <${Tag} tone=${toneOf(job.state)}>${stateLabel(job.state)}<//>`}
     lead=${runTitle(job) || kind}
-    actions=${isOpen(job) && html`<${Button} variant="danger" size="sm" icon="circleSlash" label="Stop run" disabled=${busy.value} onClick=${() => confirmAction({ title: `Stop ${job.label}?`, message: "T3 ends the run; the worktree and any open PR stay as they are.", label: "Stop run" }, () => actions.stopJob(job.id))} />`}>
+    actions=${isOpen(job) && html`<${Button} variant="danger" size="sm" icon="circleSlash" label="Stop run" disabled=${busy.value} onClick=${() => confirmAction({ title: `Stop ${job.label}?`, message: `${runtimeShortName()} ends the run; the worktree and any open PR stay as they are.`, label: "Stop run" }, () => actions.stopJob(job.id))} />`}>
     <div class="run-actions">
       ${job.threadId && html`<${ThreadAction} job=${job} embedded=${embedded} />`}
       ${prs.map((href) => html`<a key=${href} class="btn btn-sm" href=${href} target="_blank" rel="noopener noreferrer" title=${prLabel(href)}><${Icon} name="pullRequest" /><span>${prLabel(href).replace(/^PR /, "")}</span></a>`)}
@@ -224,7 +224,7 @@ export function RunDetail({ id, embedded }) {
     <ol class="run-track" aria-label="Progress">${STOPS.map((name, i) => html`<li key=${name} class=${i + 1 === stop ? "now" : i + 1 < stop ? "past" : ""} aria-current=${i + 1 === stop ? "step" : undefined}>${name}</li>`)}</ol>
     <div class="run-grid">
     <div>
-    ${waiting && !answered && html`<p class="callout">${job.thread?.pending ? `T3 ${PENDING_KINDS[job.thread.pending] ?? `is waiting: ${job.thread.pending}`}. ` : ""}${job.reason}</p>`}
+    ${waiting && !answered && html`<p class="callout">${job.thread?.pending ? `${runtimeShortName()} ${PENDING_KINDS[job.thread.pending] ?? `is waiting: ${job.thread.pending}`}. ` : ""}${job.reason}</p>`}
     <${Facts}
       items=${[
         ["Run", project ? html`${kind.replace(` in ${project.name}`, "")} in <a href=${projectLink(c, project.trackerProjectId)} target="_blank" rel="noopener noreferrer">${project.name}</a>` : kind],
@@ -237,7 +237,7 @@ export function RunDetail({ id, embedded }) {
         ["Finished", job.completedAt && html`<${RelativeTime} at=${job.completedAt} />, after ${duration(job.createdAt, job.completedAt)}`],
         ["Branch", job.thread?.branch && html`<span class="mono">${job.thread.branch}</span>`],
         ["Worktree", job.thread?.worktreePath && html`<span class="mono">${job.thread.worktreePath}</span>`],
-        ["T3 thread", job.thread && [job.thread.title, job.thread.status, job.thread.background?.length && `background: ${job.thread.background.join(", ")}`].filter(Boolean).join(", ")],
+        [`${runtimeShortName()} thread`, job.thread && [job.thread.title, job.thread.status, job.thread.background?.length && `background: ${job.thread.background.join(", ")}`].filter(Boolean).join(", ")],
         ["Scheduler note", waiting ? null : job.reason],
       ]}
     />

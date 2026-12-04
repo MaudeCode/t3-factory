@@ -1,10 +1,12 @@
+import { projectRuns, v2Thread } from './v2-fixture.ts';
 import test from 'node:test';
 import { queueOrder, branchKind } from '../src/policy.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { reserveAt, quotaDecision, providerQuotaSnapshot, selectTicket, commandWait, executing, providerExecuting, waiting, stalledMonitor, mentionsTicket, threadReferencesTicket, threadsReferencingTicket, threadSchema, subagentDescendants } from '../src/policy.ts';
+import { reserveAt, quotaDecision, providerQuotaSnapshot, selectTicket, mentionsTicket, threadReferencesTicket, threadsReferencingTicket, subagentDescendants } from '../src/policy.ts';
+import { commandWait, executing, providerExecuting, waiting, stalledMonitor, threadSchema } from '../src/t3/run.ts';
 
 test('matching one ticket across many shell entries does not repeatedly compile its matcher', t => {
   const Native = globalThis.RegExp; let compiled = 0;
@@ -18,7 +20,7 @@ test('matching one ticket across many shell entries does not repeatedly compile 
 test('matching many tickets against one thread does not repeatedly scan its full text', t => {
   const original = RegExp.prototype.test; let scans = 0;
   t.mock.method(RegExp.prototype, 'test', function(this: RegExp, value: string) { if (value.includes('fixture thread-index')) scans++; return original.call(this, value); });
-  const thread = v2Thread({ projectId: 'project', title: 'fixture thread-index APP-1 APP-2', branch: null });
+  const thread = { ...projectRuns([v2Thread({ projectId: 'project', title: 'fixture thread-index APP-1 APP-2', branch: null })])[0] };
   for (let i = 0; i < 1000; i++) assert.equal(threadReferencesTicket(thread, 'project', i % 2 ? 'APP-1' : 'APP-2'), true);
   assert.ok(scans <= 1, `stable thread text must be indexed once rather than scanned per ticket; observed ${scans}`);
   thread.title = 'fixture thread-index APP-3';
@@ -26,10 +28,10 @@ test('matching many tickets against one thread does not repeatedly scan its full
 });
 
 test('indexed thread references preserve ticket boundaries, overlaps and mutable-input behavior', () => {
-  const thread = v2Thread({ projectId: 'project', branch: null });
+  const thread = { ...projectRuns([v2Thread({ projectId: 'project', branch: null })])[0] };
   for (const text of ['APP-1/APP-2', 'APP-1APP-2', 'APP-123A-4', 'APP-1-2', 'XAPP-1 APP-001 APP-10', 'πapp-1 APP-2A']) {
     thread.title = text;
-    const frozen = Object.freeze({ ...thread, lineage: Object.freeze({ ...thread.lineage }) }), snapshot = Object.freeze([frozen]);
+    const frozen = Object.freeze({ ...thread }), snapshot = Object.freeze([frozen]);
     for (const key of ['APP-1', 'APP-2', 'APP-10', 'APP-001', '123A-4', '1-2', 'XAPP-1']) {
       const expected = mentionsTicket(`${text}\n`, key);
       assert.equal(threadReferencesTicket(thread, 'project', key), expected, `${text}: ${key}`);
@@ -41,7 +43,6 @@ test('indexed thread references preserve ticket boundaries, overlaps and mutable
   thread.title = 'Unrelated'; assert.equal(threadsReferencingTicket(mutable, 'project', 'APP-77').length, 0);
   thread.branch = 'fix/APP-77'; assert.equal(threadsReferencingTicket(mutable, 'project', 'APP-77').length, 1);
 });
-import { v2Thread } from './v2-fixture.ts';
 import { Store, type Job } from '../src/store.ts';
 import { configSchema } from '../src/config.ts';
 
@@ -207,9 +208,9 @@ test('ticket ownership matches exact numbers in branches and titles', () => {
 });
 test('a subagent title does not claim the ticket it was asked to read or redraft', () => {
   const lineage = { rootThreadId: 'root', parentThreadId: 'root', relationshipToParent: 'subagent' };
-  assert.equal(threadReferencesTicket(v2Thread({ id: 'sub', title: 'Redraft APP-13 and APP-7', branch: 'feat/other', lineage }), 'project-1', 'APP-13'), false);
-  assert.equal(threadReferencesTicket(v2Thread({ id: 'root', title: 'Redraft APP-13 and APP-7', branch: 'feat/other' }), 'project-1', 'APP-13'), true);
-  assert.equal(threadReferencesTicket(v2Thread({ id: 'root', title: 'Other work', branch: 'fix/APP-13-bug' }), 'project-1', 'APP-13'), true);
+  assert.equal(threadReferencesTicket(projectRuns([v2Thread({ id: 'sub', title: 'Redraft APP-13 and APP-7', branch: 'feat/other', lineage })])[0], 'project-1', 'APP-13'), false);
+  assert.equal(threadReferencesTicket(projectRuns([v2Thread({ id: 'root', title: 'Redraft APP-13 and APP-7', branch: 'feat/other' })])[0], 'project-1', 'APP-13'), true);
+  assert.equal(threadReferencesTicket(projectRuns([v2Thread({ id: 'root', title: 'Other work', branch: 'fix/APP-13-bug' })])[0], 'project-1', 'APP-13'), true);
 });
 test('job ownership survives reopen and prohibits duplicate ticket jobs', () => {
   const dir = mkdtempSync(join(tmpdir(), 't3-factory-test-'));
@@ -226,8 +227,8 @@ test('unknown settings are rejected instead of silently weakening policy', () =>
 test('subagent descendants are transitive, exclude other relationships, and tolerate cycles', () => {
   const child = (id: string, parentThreadId: string, relationshipToParent = 'subagent') => v2Thread({ id, lineage: { rootThreadId: 'root', parentThreadId, relationshipToParent } });
   const threads = [child('root', 'grandchild'), child('child', 'root'), child('grandchild', 'child'), child('fork', 'root', 'fork'), child('fork-child', 'fork'), child('foreign', 'other'), v2Thread({ id: 'plain' })];
-  assert.deepEqual(subagentDescendants(threads, 'root').map(t => t.id), ['child', 'grandchild']);
-  assert.deepEqual(subagentDescendants(threads, 'plain'), []);
+  assert.deepEqual(subagentDescendants(projectRuns(threads), 'root').map(t => t.id), ['child', 'grandchild']);
+  assert.deepEqual(subagentDescendants(projectRuns(threads), 'plain'), []);
 });
 
 test('the up-next order rotates projects the way dispatch does', () => {

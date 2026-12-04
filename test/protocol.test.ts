@@ -4,9 +4,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ReadContext } from '../src/read-context.ts';
-import { T3 } from '../src/clients.ts';
+import { T3 } from '../src/t3/clients.ts';
 import { Kanvil } from '../src/kanvil.ts';
-import { executing, providerExecuting } from '../src/policy.ts';
+import { executing, providerExecuting } from '../src/t3/run.ts';
 import { publicStopCommand, v2Shell, v2Thread } from './v2-fixture.ts';
 import { fixtureSocket } from './rpc-fixture.ts';
 
@@ -382,6 +382,18 @@ test('a physically closed cached socket fails preflight and the next read gets a
   assert.throws(() => prepared.check(), /closed/, 'physical state must fence reservation even before a close event arrives');
   assert.equal((await f.t3.provider('codex', true)).instanceId, 'codex');
   assert.equal(f.connections(), 2);
+});
+
+test('a worktree launch returns the run ID and workspace from the T3 receipt', async t => {
+  const f = fixtureRpc(t, request => [{ ...success(request), exit: { _tag: 'Success', value: request.tag === 'orchestration.launchThread' ? {
+    threadId: 'thread-1', projection: { thread: { branch: 'chore/APP-1', worktreePath: '/worktrees/app-1' }, runs: [{ id: 'run-1' }] }, resumed: false,
+  } : null } }]);
+  const prepared = await f.t3.prepareRun();
+  try {
+    const launch = prepared.prepare({ id: 'thread-1', projectId: 'project-1', title: 'APP-1', model: { instanceId: 'codex', model: 'fixture', options: [] },
+      mode: 'auto', branch: 'chore/APP-1', baseRef: 'main', messageId: 'message-1', prompt: 'Fixture prompt' });
+    assert.deepEqual(await launch.launch(), { id: 'thread-1', remoteRunId: 'run-1', branch: 'chore/APP-1', worktreePath: '/worktrees/app-1' });
+  } finally { await prepared.close(); }
 });
 
 test('marked repository enrichment preserves shell ownership and the application cursor', async t => {

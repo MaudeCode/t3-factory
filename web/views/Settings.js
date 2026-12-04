@@ -1,7 +1,7 @@
 // Everything that is configured rather than operated: projects, models, limits, the sources' own settings, and API tokens.
 // One tab each, in the address. Edits are bound to the config and survive a change of tab until saved or discarded.
 import { html } from "../lib/h.js";
-import { config, statusSection, milestoneFeeds } from "../lib/store.js";
+import { config, statusSection, milestoneFeeds, runtimeShortName } from "../lib/store.js";
 import { navigate, follow } from "../lib/router.js";
 import { span, moment } from "../lib/format.js";
 import { Segmented, Field, Input, Range, Page, Section, Empty, Facts, Tag } from "../ui/index.js";
@@ -25,7 +25,7 @@ function SourceSettings({ lead }) {
   const modes = { starting: "Connecting", webhook: "Webhook", polling: "Polling", retrying: "Retrying" };
   return html`<${Page} class="settings-page" title="Settings" hint="How each source of new tickets is read. Switching a source on or off is on the Sources page.">
     ${lead}
-    <${Section} title="T3 session milestones" aside=${html`<${Tag} tone=${feeds.length && connected === feeds.length ? "ok" : feeds.some(([, f]) => f.error) ? "attention" : ""}>${milestones?.disabled ? "Off" : feeds.length ? connected + " of " + feeds.length + " healthy" : "Status unavailable"}<//>`}>
+    <${Section} title=${`${runtimeShortName()} session milestones`} aside=${html`<${Tag} tone=${feeds.length && connected === feeds.length ? "ok" : feeds.some(([, f]) => f.error) ? "attention" : ""}>${milestones?.disabled ? "Off" : feeds.length ? connected + " of " + feeds.length + " healthy" : "Status unavailable"}<//>`}>
       ${feeds.length > 0 && html`<${Facts} items=${[
         ...feeds.map(([name, f]) => [milestoneFeeds[name], [modes[f.mode], f.error ?? (f.checkedAt && moment(f.checkedAt))].filter(Boolean).join(" · ")]),
         ["Last event received", last ? html`<span><a href=${"/runs/" + encodeURIComponent(last.jobId)} onClick=${follow}>${last.label}</a> · ${milestoneFeeds[last.name]} · ${modes[last.transport]} · ${moment(last.receivedAt)}</span>` : "Waiting for the first Factory run event"],

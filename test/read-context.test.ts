@@ -5,9 +5,9 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ReadContext, ManualDeadline, readPhase } from '../src/read-context.ts';
-import { T3 } from '../src/clients.ts';
+import { T3 } from '../src/t3/clients.ts';
 import { Kanvil } from '../src/kanvil.ts';
-import { callT3Rpc } from '../src/rpc.ts';
+import { callT3Rpc } from '../src/t3/rpc.ts';
 import { readAll, safeError } from '../src/scheduler.ts';
 import { runManualRequest } from '../src/manual-request.ts';
 import { readOperation } from '../src/operations.ts';
@@ -21,7 +21,7 @@ const heldRead = (signal?: AbortSignal) => new Promise<never>((_, reject) => {
 
 test('a failed T3 body preserves its cause and phase after a parallel read drains into a saved manual outcome', async t => {
   const f = dispatchFixture(t), bodyEntered = deferred(), bodyFailed = deferred(), sibling = deferred();
-  writeFileSync(f.c.t3.credentialFile, '{"token":"fixture"}');
+  writeFileSync(f.c.runtime.credentialFile, '{"token":"fixture"}');
   const transport = Object.assign(new Error('other side closed'), { name: 'SocketError', code: 'UND_ERR_SOCKET', headers: { authorization: 'private-header' }, socket: { remoteAddress: 'private-socket' } });
   const failure = new TypeError('terminated', { cause: transport });
   t.mock.method(globalThis, 'fetch', async () => ({ ok: true, status: 200, json: async () => { bodyEntered.resolve(); await bodyFailed.promise; throw failure; } }));

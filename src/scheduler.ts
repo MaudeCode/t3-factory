@@ -1,7 +1,7 @@
 import { ReadContext, independentOperation, waitFor, readAll, readContext, readPhase, readFailure, backgroundCheckpoint, backgroundRead } from './read-context.ts';
 export { readAll } from './read-context.ts';
 import { inboxes, triageCanary, type TriageRow } from './triage.ts';
-import { inspectWorkspace, removeWorkspace, processWorkspaces, reapOrphans, dirtyEntries, canonicalPath, verifyIdleProjection, worktrees, availableBytes } from './workspace.ts';
+import { inspectWorkspace, removeWorkspace, processWorkspaces, reapOrphans, dirtyEntries, canonicalPath, worktrees, availableBytes } from './workspace.ts';
 // Cleanup builds on this module; the cycle is safe because neither module calls the other while loading.
 import { reclaimUnusedWorkspace } from './cleanup.ts';
 import { formatBytes } from '../web/lib/format.js';
@@ -12,10 +12,10 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { automationHold, taskDifficulty, taskHold } from './policy.ts';
-import { T3 } from './clients.ts';
+import { openRuntime, DEFAULT_MONITORING_TIMEOUT_MINUTES, type Runtime, type RuntimeRun, type RuntimeSnapshot, type RuntimeProvider } from './runtime.ts';
 import { TicketNotFound, epicCatalog, listTickets, relationsSchema, stableRequestId, type Ticket, type Epic, type Tracker } from './tracker.ts';
 import { openTracker } from './trackers.ts';
-import { commandWait, executing, providerExecuting, subagentDescendants, waiting, stalledMonitor, DEFAULT_MONITORING_TIMEOUT_MINUTES, ticketDifficulty, ticketLabelRank, branchKind, compareTicketPriority, mentionsTicket, threadsReferencingTicket, selectTicket, queueOrder, acceptsDifficulty, selectAssignment, type Thread, type Candidate, type TicketPriority } from './policy.ts';
+import { subagentDescendants, ticketDifficulty, ticketLabelRank, branchKind, compareTicketPriority, mentionsTicket, threadsReferencingTicket, selectTicket, queueOrder, acceptsDifficulty, selectAssignment, type Candidate, type TicketPriority } from './policy.ts';
 import { Store, assignedBranch, jobLabel, planTickets, cleanupActionPending, type Job, type Plan, type PlanTicket, type Decision, type TicketLaunchBlock } from './store.ts';
 import { promptFor } from './prompts.ts';
 import { loadConfig, overridableLimits, type Config, type OverridableLimit, type OverrideLimits, type Project, type DispatchProvider } from './config.ts';
@@ -332,7 +332,7 @@ async function untouchedHead(project: Project, branch: string, worktreePath?: st
 const ticketClosed = (project: Project, task: Ticket, delivered: boolean) => project.doneStatuses.includes(task.status) || !delivered && task.status === 'cancelled';
 // A hold is unfinished work, even when the agent removed the ticket from the ready queue.
 // A reconcile that cleared abandoned leftovers leaves its ticket open so it can start again.
-async function verifyClosedWithoutDelivery(project: Project, task: Ticket, job: Job, thread: Thread, mayStayOpen: boolean, supersededBy?: string) {
+async function verifyClosedWithoutDelivery(project: Project, task: Ticket, job: Job, thread: RuntimeRun, mayStayOpen: boolean, supersededBy?: string) {
   if ((!mayStayOpen || supersededBy) && !ticketClosed(project, task, false)) {
     throw new Error('Ticket remains unfinished; keep this job awaiting-human until the blocker is resolved');
   }
@@ -353,19 +353,19 @@ async function verifyClosedWithoutDelivery(project: Project, task: Ticket, job: 
   if (!await untouchedHead(project, branch, worktree, supersession)) throw unmerged;
 }
 // A report describes the current wait unless it is an awaiting-human report answered since it was written.
-function currentReport(job: Job, t: Thread): boolean {
+function currentReport(job: Job, t: RuntimeRun): boolean {
   if (!existsSync(job.reportPath)) return false;
   const answeredAt = Math.max(0, ...[job.resumedAt, t.latestUserMessageAt].map(at => Date.parse(at ?? '') || 0));
   if (statSync(job.reportPath).mtimeMs > answeredAt) return true;
   try { return JSON.parse(readFileSync(job.reportPath, 'utf8')).status !== 'awaiting-human'; } catch { return true; }
 }
 class MissingCompletionReport extends Error {}
-function waitForReport(job: Job, thread: Thread, store: Store, error: unknown) {
+function waitForReport(job: Job, thread: RuntimeRun, store: Store, error: unknown) {
   job.state = 'waiting';
   job.reason = safeError(error);
   if (error instanceof MissingCompletionReport) {
     job.reportMissing = true;
-    const outcome = thread.latestRunId && store.turnOutcome(job.id, thread.latestRunId);
+    const outcome = thread.latestTurnId && store.turnOutcome(job.id, thread.latestTurnId);
     if (outcome) job.reason = `T3 turn ${outcome} without a completion report; inspect in T3`;
   }
 }
@@ -375,7 +375,7 @@ export function readCompletionReport(job: Job) {
   if (report.jobId !== job.id) throw new Error('Completion report job ID mismatch');
   return report;
 }
-export async function verifyCompletionReport(c: Config, tracker: Tracker, job: Job, t: Thread, report: z.infer<typeof reportSchema>) {
+export async function verifyCompletionReport(c: Config, tracker: Tracker, job: Job, t: RuntimeRun, report: z.infer<typeof reportSchema>) {
   const project = projectFor(c, job);
   const ticketJob = job.kind === 'ticket' || job.kind === 'reconcile';
   if (report.supersededBy && (!ticketJob || report.status !== 'no-work' || report.prUrls.length)) {
@@ -407,8 +407,8 @@ export async function verifyCompletionReport(c: Config, tracker: Tracker, job: J
 export const UNCONFIRMED_LAUNCH = 'Dismissed because T3 could not confirm the launch';
 const unconfirmedLaunchDismissed = (job: Pick<Job, 'state' | 'reason'>) =>
   job.state === 'dismissed' && job.reason === UNCONFIRMED_LAUNCH;
-const lateLaunchHasWork = (thread: Thread, timeout: number) =>
-  executing(thread, timeout) || waiting(thread) || thread.pendingBackgroundTasks.length > 0;
+const lateLaunchHasWork = (thread: RuntimeRun, timeout: number) =>
+  thread.phase(timeout) === 'executing' || thread.phase() === 'waiting-on-human' || thread.backgroundWork.length > 0;
 
 async function dismissJob(store: Store, job: Job, reason: string, at?: { branch: string | null; worktreePath: string | null }) {
   job.state = 'dismissed'; job.reason = reason;
@@ -421,8 +421,8 @@ async function dismissJob(store: Store, job: Job, reason: string, at?: { branch:
   store.save(job); log('job-dismissed', { jobId: job.id, threadId: job.threadId });
 }
 
-export async function reconcile(c: Config, store: Store, t3: T3, tracker: Tracker, threads: Thread[], allowMonitorStop = true, allowCleanup = true) {
-  let listed: Promise<Thread[]> | undefined;
+export async function reconcile(c: Config, store: Store, runtime: Runtime, tracker: Tracker, threads: readonly RuntimeRun[], allowMonitorStop = true, allowCleanup = true) {
+  let listed: Promise<readonly RuntimeRun[]> | undefined;
   const byId = new Map(threads.map(t => [t.id, t]));
   await readAll(store.jobSummaries('unsettled').map(original => store.exclusive([`job:${original.id}`], async () => {
     await backgroundCheckpoint();
@@ -431,16 +431,16 @@ export async function reconcile(c: Config, store: Store, t3: T3, tracker: Tracke
     const t = byId.get(job.threadId);
     if (t && unconfirmedLaunchDismissed(job) && lateLaunchHasWork(t, c.monitoringTimeoutMinutes)) {
       if (allowMonitorStop) {
-        try { await t3.stop(job.threadId); }
+        try { await runtime.stop(job.threadId); }
         catch (error) { log('late-launch-stop-failed', { jobId: job.id, error: safeError(error) }); }
       }
       return;
     }
-    if (t && allowMonitorStop && allowCleanup && cleanupPending(job)) await cleanupCompletedWorkspace(c, store, t3, tracker, job);
+    if (t && allowMonitorStop && allowCleanup && cleanupPending(job)) await cleanupCompletedWorkspace(c, store, runtime, tracker, job);
     if (job.state === 'dismissed') return;
-    if (t?.settledOverride === 'settled' && !executing(t, c.monitoringTimeoutMinutes)) {
+    if (t?.settlement === 'settled' && t.phase(c.monitoringTimeoutMinutes) !== 'executing') {
       try {
-        if (waiting(t)) throw new Error('T3 is awaiting human input');
+        if (t.phase() === 'waiting-on-human') throw new Error('T3 is awaiting human input');
         if (job.state !== 'complete' || existsSync(job.reportPath)) {
           const report = readCompletionReport(job);
           if (report.status === 'awaiting-human') throw new Error(report.reason);
@@ -449,10 +449,10 @@ export async function reconcile(c: Config, store: Store, t3: T3, tracker: Tracke
       } catch (error) { waitForReport(job, t, store, error); store.save(job); return; }
       await dismissJob(store, job, 'Dismissed by settling the task in T3', t); return;
     }
-    if (job.state === 'complete') { if (t && allowMonitorStop && job.workspaceCleanedAt) await settleFinished(t3, job, t); return; }
+    if (job.state === 'complete') { if (t && allowMonitorStop && job.workspaceCleanedAt) await settleFinished(runtime, job, t); return; }
     if (!t) {
       // A thread T3 has shown before and no longer lists, even among archived threads, was deleted: its run cannot resume.
-      if (job.thread && !(await (listed ??= t3.shell(true).then(s => s.threads))).some(x => x.id === job.threadId)) {
+      if (job.thread && !(await (listed ??= runtime.snapshot(true).then(s => s.runs))).some(x => x.id === job.threadId)) {
         await dismissJob(store, job, 'Dismissed because its T3 thread was deleted', job.thread); return;
       }
       const age = Date.now() - Date.parse(job.createdAt);
@@ -461,7 +461,7 @@ export async function reconcile(c: Config, store: Store, t3: T3, tracker: Tracke
         const release = job.taskId ? store.tryLock(`ticket:${job.taskId}`) : undefined;
         if (job.taskId && !release) return;
         try {
-          if (await t3.threadMissing(job.threadId) !== true) return;
+          if (await runtime.runMissing(job.threadId) !== true) return;
           if (job.taskId) await returnTicketToReady(c, tracker, job, UNCONFIRMED_LAUNCH);
           await dismissJob(store, job, UNCONFIRMED_LAUNCH);
           store.record('job.dismiss', UNCONFIRMED_LAUNCH, { ticketKey: job.ticketKey, projectId: job.projectId }, job.id);
@@ -474,16 +474,16 @@ export async function reconcile(c: Config, store: Store, t3: T3, tracker: Tracke
       }
       store.save(job); return;
     }
-    if (stalledMonitor(t, c.monitoringTimeoutMinutes)) {
+    if (t.stalledMonitor(c.monitoringTimeoutMinutes)) {
       if (!allowMonitorStop) {
         job.state = 'running'; job.reason = 'Stalled background monitor; normal service cycle will stop it before releasing the slot';
         store.save(job); return;
       }
       // Stop only this owned idle session before releasing its slot: an old watcher
       // must not wake the agent in parallel with the next autonomous job.
-      const fresh = (await t3.shell()).threads.find(x => x.id === job.threadId);
-      if (fresh && stalledMonitor(fresh, c.monitoringTimeoutMinutes)) {
-        await t3.stop(job.threadId);
+      const fresh = (await runtime.snapshot()).runs.find(x => x.id === job.threadId);
+      if (fresh && fresh.stalledMonitor(c.monitoringTimeoutMinutes)) {
+        await runtime.stop(job.threadId);
         job.state = 'running'; job.reason = 'Stopping stalled background monitor; awaiting T3 confirmation';
         if (!existsSync(job.reportPath)) {
           writeFileSync(`${job.reportPath}.tmp`, JSON.stringify({ jobId: job.id, status: 'awaiting-human', reason: `Background monitor made no turn progress for ${c.monitoringTimeoutMinutes} minutes. Session stopped; inspect review results and resume this thread. Merge authorization and required human validation still apply.`, prUrls: job.prUrls, createdTaskIds: [] }) + '\n', { mode: 0o600 });
@@ -493,19 +493,19 @@ export async function reconcile(c: Config, store: Store, t3: T3, tracker: Tracke
       }
       store.save(job); return;
     }
-    if (executing(t, c.monitoringTimeoutMinutes) || ['dispatching', 'running'].includes(job.state)) job.lastExecutionAt = t.updatedAt;
-    job.thread = { title: t.title, status: t.status, branch: t.branch, worktreePath: t.worktreePath, updatedAt: t.updatedAt, pending: t.pendingRuntimeRequest?.kind ?? null, pendingId: t.pendingRuntimeRequest?.id, pendingAt: t.pendingRuntimeRequest?.createdAt, background: t.pendingBackgroundTasks.map(b => b.kind) };
+    if (t.phase(c.monitoringTimeoutMinutes) === 'executing' || ['dispatching', 'running'].includes(job.state)) job.lastExecutionAt = t.updatedAt;
+    job.thread = { title: t.title, status: t.status, branch: t.branch, worktreePath: t.worktreePath, updatedAt: t.updatedAt, pending: t.pendingInput?.kind ?? null, pendingId: t.pendingInput?.id, pendingAt: t.pendingInput?.createdAt, background: t.backgroundWork.map(b => b.kind) };
     // The session's linked pull requests, before any report names them, so a run waiting on CI shows its PR.
     const linked = t.pullRequests.filter(p => p.source !== 'stack-dismissed').map(p => p.url);
     if (linked.some(url => !job.prUrls.includes(url))) job.prUrls = [...new Set([...job.prUrls, ...linked])];
-    if (waiting(t)) { job.state = 'waiting'; job.reason = 'T3 is awaiting human input'; }
-    else if (executing(t, c.monitoringTimeoutMinutes)) {
+    if (t.phase() === 'waiting-on-human') { job.state = 'waiting'; job.reason = 'T3 is awaiting human input'; }
+    else if (t.phase(c.monitoringTimeoutMinutes) === 'executing') {
       if (job.state === 'waiting') job.resumedAt = new Date().toISOString();
       job.state = 'running';
-      job.reason = !executing(t, c.monitoringTimeoutMinutes, false) && t.pullRequests.some(p => p.watch != null) ? 'Waiting on pull request checks and review' : 'Claude is executing';
+      job.reason = t.phase(c.monitoringTimeoutMinutes, false) !== 'executing' && t.pullRequests.some(p => p.watching) ? 'Waiting on pull request checks and review' : 'Claude is executing';
     }
     // An unfinished turn yielded to its commands; their notification resumes it. A current report is still verified below.
-    else if (commandWait(t, c.monitoringTimeoutMinutes) && !currentReport(job, t)) { job.state = 'running'; job.reason = 'Waiting for background commands'; }
+    else if (t.waitingForCommands(c.monitoringTimeoutMinutes) && !currentReport(job, t)) { job.state = 'running'; job.reason = 'Waiting for background commands'; }
     else {
       try {
         const report = readCompletionReport(job);
@@ -531,28 +531,28 @@ export async function reconcile(c: Config, store: Store, t3: T3, tracker: Tracke
 // whether or not it merged a pull request; a workspace cleanup refused keeps it in view. T3's automatic settlement refuses
 // if the thread changed since this snapshot or the owner set its state himself; the factory also leaves pinned threads and
 // threads with automatic settlement turned off alone, as T3 does.
-async function settleFinished(t3: T3, job: Job, t: Thread) {
-  if (t.settledOverride !== null || t.archivedAt || t.pinnedAt || t.autoSettleDisabledAt || t.activeRunId || t.pendingRuntimeRequest || t.pendingBackgroundTasks.length || executing(t) || waiting(t)) return;
-  try { await t3.dispatch({ type: 'thread.auto-settle', commandId: randomUUID(), threadId: t.id, snapshotAt: t.updatedAt }); }
+async function settleFinished(runtime: Runtime, job: Job, t: RuntimeRun) {
+  if (!t.autoSettleAllowed || t.archivedAt || t.hasActiveRun || t.pendingInput || t.backgroundWork.length || t.phase() === 'executing' || t.phase() === 'waiting-on-human') return;
+  try { await runtime.settleRun(t); }
   catch (error) { log('job-settle-failed', { jobId: job.id, threadId: t.id, reason: safeError(error) }); }
 }
 
 // One existing cleanup step per job per sweep. Re-read durable state after every queued command;
 // intermediate steps resume on the next pass, even after a service restart. Factory jobs go first;
 // then the catalog's merged unused worktrees, one removal per step.
-export async function cleanupNextWorkspace(c: Config, store: Store, t3: T3, tracker: Tracker, visited: Set<string>, boundary: Parameters<typeof reclaimUnusedWorkspace>[5] = {}): Promise<boolean> {
+export async function cleanupNextWorkspace(c: Config, store: Store, runtime: Runtime, tracker: Tracker, visited: Set<string>, boundary: Parameters<typeof reclaimUnusedWorkspace>[5] = {}): Promise<boolean> {
   const job = store.jobSummaries('unsettled').find(job => !visited.has(job.id) && cleanupPending(job));
-  if (!job) return reclaimUnusedWorkspace(c, store, t3, tracker, visited, boundary);
+  if (!job) return reclaimUnusedWorkspace(c, store, runtime, tracker, visited, boundary);
   visited.add(job.id);
   const path = job.workspaceCleanup?.path ?? job.thread?.worktreePath ?? job.dismissedWorktreePath;
   await store.exclusive([`job:${job.id}`, ...path ? [`path:${canonicalPath(path)}`] : []], async () => {
     const current = store.job(job.id);
-    if (current && cleanupPending(current)) await cleanupCompletedWorkspace(c, store, t3, tracker, current);
+    if (current && cleanupPending(current)) await cleanupCompletedWorkspace(c, store, runtime, tracker, current);
   });
   return true;
 }
 
-export async function verifyCleanupHead(c: Config, store: Store, tracker: Tracker, job: Job, threads: Thread[], branch: string, path: string): Promise<string> {
+export async function verifyCleanupHead(c: Config, store: Store, tracker: Tracker, job: Job, threads: readonly RuntimeRun[], branch: string, path: string): Promise<string> {
   const project = projectFor(c, job);
   let head: string;
   if (job.kind === 'ticket' && job.prUrls.length) {
@@ -573,7 +573,7 @@ export async function verifyCleanupHead(c: Config, store: Store, tracker: Tracke
   return head;
 }
 
-export async function cleanupCompletedWorkspace(c: Config, store: Store, t3: T3, tracker: Tracker, job: Job, boundary: { processes?: typeof processWorkspaces; actionId?: string } = {}) {
+export async function cleanupCompletedWorkspace(c: Config, store: Store, runtime: Runtime, tracker: Tracker, job: Job, boundary: { processes?: typeof processWorkspaces; actionId?: string } = {}) {
   let mutationUncertain = false;
   const mutate = async (work: () => Promise<unknown>) => { mutationUncertain = true; await work(); mutationUncertain = false; };
   const identity = (j: Job) => JSON.stringify([j.threadId, j.projectId, j.taskId, j.messageId, j.command, j.reportPath, j.state, j.createdAt]);
@@ -600,10 +600,10 @@ export async function cleanupCompletedWorkspace(c: Config, store: Store, t3: T3,
     }
     // A worktree of a project that is no longer configured cannot be verified; keep it quietly instead of alarming every retry.
     if (!configured) { job.workspaceCleanupError = 'Project is no longer configured; worktree kept'; job.workspaceCleanupBlockedAt = new Date().toISOString(); store.save(job); return; }
-    const project = projectFor(c, job), fresh = await t3.shell(true), thread = structuredClone(fresh.threads.find(t => t.id === job.threadId));
+    const project = projectFor(c, job), fresh = await runtime.snapshot(true), thread = fresh.runs.find(t => t.id === job.threadId);
     if (!thread) throw new Error('Completion thread is unavailable; use explicit deletion review');
-    if (thread.projectId !== project.t3Id) throw new Error('Thread no longer belongs to its Factory project');
-    const commands = thread.pendingBackgroundTasks.some(t => t.kind === 'command');
+    if (thread.projectId !== project.runtimeProjectId) throw new Error('Thread no longer belongs to its Factory project');
+    const commands = thread.backgroundWork.some(t => t.kind === 'command');
     let reportText: string | undefined, reportWrittenAt = Infinity;
     if (commands || job.commandStop || !job.completedAt) {
       reportText = readFileSync(job.reportPath, 'utf8');
@@ -623,10 +623,10 @@ export async function cleanupCompletedWorkspace(c: Config, store: Store, t3: T3,
     const snapshotAt = thread.updatedAt;
     const completedAt = Date.parse(job.completedAt!);
     const userCompletedAt = Math.min(completedAt, reportWrittenAt);
-    const busy = (t: Thread) => executing(t, c.monitoringTimeoutMinutes, false) || waiting(t) || !!t.orphanedRun || t.pendingBackgroundTasks.some(task => task.kind !== 'monitor' && !(t.id === job.threadId && task.kind === 'command'));
-    const resumed = (t: Thread) => Date.parse(t.latestUserMessageAt ?? job.createdAt) > userCompletedAt || Date.parse(t.latestRunCompletedAt ?? job.createdAt) > completedAt;
+    const busy = (t: RuntimeRun) => t.phase(c.monitoringTimeoutMinutes, false) === 'executing' || t.phase() === 'waiting-on-human' || !!t.orphaned || t.backgroundWork.some(task => task.kind !== 'monitor' && !(t.id === job.threadId && task.kind === 'command'));
+    const resumed = (t: RuntimeRun) => Date.parse(t.latestUserMessageAt ?? job.createdAt) > userCompletedAt || Date.parse(t.latestRunCompletedAt ?? job.createdAt) > completedAt;
     // T3 could still recover an orphaned run, so its workspace stays until T3 ends the run.
-    if (thread.orphanedRun) throw new Error('Thread has an orphaned T3 run; settle it in T3 before workspace cleanup');
+    if (thread.orphaned) throw new Error('Thread has an orphaned T3 run; settle it in T3 before workspace cleanup');
     if (busy(thread)) throw new Error('Workspace still has active or pending work');
     if (resumed(thread)) throw new Error('Completed thread has resumed since completion');
     const pending = job.workspaceCleanup, workspace = pending?.path ?? thread.worktreePath;
@@ -644,48 +644,32 @@ export async function cleanupCompletedWorkspace(c: Config, store: Store, t3: T3,
     const branch = pending?.branch ?? (checkoutBranch && checkoutBranch !== 'HEAD' ? checkoutBranch : thread.branch ?? assigned);
     if (thread.worktreePath && canonicalPath(thread.worktreePath) !== path) throw new Error('Thread workspace changed during cleanup');
     if (path === canonicalPath(project.repoPath)) throw new Error('Preserve the primary checkout');
-    const bound = (t: Thread) => t.worktreePath != null && (canonicalPath(t.worktreePath) === path || canonicalPath(t.worktreePath).startsWith(path + sep));
+    const bound = (t: RuntimeRun) => t.worktreePath != null && (canonicalPath(t.worktreePath) === path || canonicalPath(t.worktreePath).startsWith(path + sep));
     // T3 binds subagents to their parent's worktree. They belong to the job, but only once idle.
-    const shared = (threads: Thread[], subagents: Thread[]) => threads.some(t => t.id !== thread.id && !subagents.some(s => s.id === t.id) && bound(t));
-    const subagents = subagentDescendants(fresh.threads, thread.id);
-    if (shared(fresh.threads, subagents)) throw new Error('Workspace is shared with another thread');
+    const shared = (threads: readonly RuntimeRun[], subagents: RuntimeRun[]) => threads.some(t => t.id !== thread.id && !subagents.some(s => s.id === t.id) && bound(t));
+    const subagents = subagentDescendants(fresh.runs, thread.id);
+    if (shared(fresh.runs, subagents)) throw new Error('Workspace is shared with another thread');
     if (subagents.some(t => busy(t) || resumed(t))) throw new Error('Workspace is shared with an active subagent');
-    const head = await verifyCleanupHead(c, store, tracker, job, fresh.threads, branch, path);
+    const head = await verifyCleanupHead(c, store, tracker, job, fresh.runs, branch, path);
     if (pending && pending.head !== head) throw new Error('Verified workspace head changed');
     if (checkout) {
       if ((await dirtyEntries(path)).length || await git(path, ['rev-parse', 'HEAD']) !== head || (checkoutBranch !== branch && checkoutBranch !== 'HEAD')) throw new Error('Preserve dirty or changed workspace');
     }
     if (commands) {
       if (job.commandStop && job.commandStop.status !== 'confirmed') throw new Error(`Command stop ${job.commandStop.status}; awaiting T3 confirmation`);
-      await t3.stop(thread.id, async raw => {
-        const bounded = z.object({
-          thread: z.object({ id: z.literal(thread.id), projectId: z.literal(thread.projectId), worktreePath: z.literal(thread.worktreePath), branch: z.literal(thread.branch) }).passthrough(),
-          runs: z.array(z.object({ status: z.string() })),
-          messages: z.array(z.object({ role: z.string(), createdAt: z.iso.datetime({ offset: true }) })),
-          runtimeRequests: z.array(z.object({ status: z.string(), resolvedAt: z.string().nullable() })),
-          turnItems: z.array(z.object({ type: z.string(), status: z.string() })),
-          providerThreads: z.array(z.object({ pendingBackgroundTasks: z.array(z.object({ kind: z.string() })).nullish() })),
-          subagents: z.array(z.object({ status: z.string() })),
-        }).parse(raw);
-        // Persisted todo lists display the plan; their item status is not background execution.
-        if (bounded.runs.some(r => !['completed', 'failed', 'interrupted', 'cancelled', 'rolled_back'].includes(r.status)) ||
-            bounded.runtimeRequests.some(r => r.status === 'pending' || (r.resolvedAt && Date.parse(r.resolvedAt) > completedAt)) ||
-            bounded.messages.some(m => m.role === 'user' && Date.parse(m.createdAt) > userCompletedAt) ||
-            bounded.turnItems.some(i => !['completed', 'failed', 'cancelled', 'interrupted'].includes(i.status) && !['command_execution', 'todo_list'].includes(i.type)) ||
-            bounded.providerThreads.some(p => p.pendingBackgroundTasks?.some(t => t.kind !== 'command')) ||
-            bounded.subagents.some(a => !['completed', 'failed', 'cancelled', 'interrupted'].includes(a.status))) throw new Error('Bounded thread has new or non-command work');
+      await runtime.stopCommands(thread, completedAt, userCompletedAt, async () => {
         await verifyCompletionReport(c, tracker, job, thread, readCompletionReport(job));
         if (readFileSync(job.reportPath, 'utf8') !== reportText || (await dirtyEntries(path)).length || await git(path, ['rev-parse', 'HEAD']) !== head || await git(path, ['rev-parse', '--abbrev-ref', 'HEAD']) !== checkoutBranch) throw new Error('Completion report or workspace changed before command stop');
-        const latest = await t3.shell(true), confirmed = latest.threads.find(t => t.id === thread.id), children = subagentDescendants(latest.threads, thread.id);
+        const latest = await runtime.snapshot(true), confirmed = latest.runs.find(t => t.id === thread.id), children = subagentDescendants(latest.runs, thread.id);
         checkOwner();
-        if (!confirmed || confirmed.updatedAt !== snapshotAt || confirmed.projectId !== thread.projectId || confirmed.worktreePath !== thread.worktreePath || confirmed.branch !== thread.branch || busy(confirmed) || resumed(confirmed) || confirmed.activeRunId || confirmed.pendingRuntimeRequest || confirmed.pendingBackgroundTasks.some(t => t.kind !== 'command') || shared(latest.threads, children) || children.some(t => busy(t) || resumed(t) || t.pendingBackgroundTasks.length)) throw new Error('Thread or workspace changed before command stop');
+        if (!confirmed || confirmed.updatedAt !== snapshotAt || confirmed.projectId !== thread.projectId || confirmed.worktreePath !== thread.worktreePath || confirmed.branch !== thread.branch || busy(confirmed) || resumed(confirmed) || confirmed.hasActiveRun || confirmed.pendingInput || confirmed.backgroundWork.some(t => t.kind !== 'command') || shared(latest.runs, children) || children.some(t => busy(t) || resumed(t) || t.backgroundWork.length)) throw new Error('Thread or workspace changed before command stop');
         job.commandStop = { status: 'requested', requestedAt: new Date().toISOString() };
         job.workspaceCleanupError = job.workspaceCleanupBlockedAt = undefined; store.save(job);
         log('job-command-stop-requested', { jobId: job.id, threadId: thread.id });
       });
-      const confirmation = (await t3.shell(true)).threads.find(t => t.id === thread.id);
+      const confirmation = (await runtime.snapshot(true)).runs.find(t => t.id === thread.id);
       checkOwner();
-      if (!confirmation || confirmation.pendingBackgroundTasks.length || busy(confirmation) || resumed(confirmation)) throw new Error('Command stop requested; awaiting T3 confirmation');
+      if (!confirmation || confirmation.backgroundWork.length || busy(confirmation) || resumed(confirmation)) throw new Error('Command stop requested; awaiting T3 confirmation');
       // Even immediate confirmation advances removal only on a subsequent maintenance pass.
       job.commandStop!.status = 'confirmed'; job.commandStop!.confirmedAt = new Date().toISOString(); store.save(job);
       return;
@@ -695,36 +679,36 @@ export async function cleanupCompletedWorkspace(c: Config, store: Store, t3: T3,
       job.workspaceCleanupError = job.workspaceCleanupBlockedAt = undefined; store.save(job);
       log('job-command-stop-confirmed', { jobId: job.id, threadId: thread.id });
     }
-    const monitored = [thread, ...subagents].filter(t => t.pendingBackgroundTasks.length);
+    const monitored = [thread, ...subagents].filter(t => t.backgroundWork.length);
     if (monitored.length) {
-      for (const t of monitored) await mutate(() => t3.stop(t.id));
+      for (const t of monitored) await mutate(() => runtime.stop(t.id));
       return;
     }
     const boundSubagents = subagents.filter(bound);
     if (boundSubagents.length) {
-      for (const t of boundSubagents) await mutate(() => t3.dispatch({ type: 'thread.metadata.update', commandId: randomUUID(), threadId: t.id, expectedWorktreePath: t.worktreePath, worktreePath: null, branch: null }));
+      for (const t of boundSubagents) await mutate(() => runtime.detachWorkspace(t));
       return; // Detach owned subagents before the job thread, one step per cycle.
     }
     if (thread.worktreePath) {
       job.workspaceCleanup = { path, branch, head }; job.workspaceCleanupError = job.workspaceCleanupBlockedAt = undefined; store.save(job);
-      await mutate(() => t3.dispatch({ type: 'thread.metadata.update', commandId: randomUUID(), threadId: thread.id, expectedWorktreePath: thread.worktreePath, worktreePath: null, branch: null }));
+      await mutate(() => runtime.detachWorkspace(thread));
       return; // Let T3 detach the idle provider session before removing its directory.
     }
     // T3 can leave this thread's idle setup shell open in the workspace. Close only its idle terminals; the process check stays authoritative.
-    const terminals = (await t3.terminals()).filter(t => t.threadId === thread.id && (t.status === 'starting' || t.status === 'running'));
+    const terminals = (await runtime.terminals()).filter(t => t.threadId === thread.id && (t.status === 'starting' || t.status === 'running'));
     if (terminals.some(t => t.status === 'starting' || t.hasRunningSubprocess)) throw new Error('A T3 terminal for this thread is still running a command');
     if (terminals.length) {
-      for (const t of terminals) await mutate(() => t3.closeTerminal(thread.id, t.terminalId));
+      for (const t of terminals) await mutate(() => runtime.closeTerminal(thread.id, t.terminalId));
       return; // Let the shells exit before checking running processes.
     }
     const removal = await removeWorkspace(project.repoPath, path, false, async () => {
       if (!boundary.processes) await reapOrphans(path);
       const cwds = await (boundary.processes ?? processWorkspaces)();
       if (cwds.some(cwd => cwd === path || cwd.startsWith(path + sep))) throw new Error('A running process is still using the workspace');
-      const latest = await t3.shell(true), confirmed = latest.threads.find(t => t.id === thread.id), latestSubagents = subagentDescendants(latest.threads, thread.id);
-      if (!confirmed || confirmed.updatedAt !== snapshotAt || confirmed.worktreePath !== null || executing(confirmed, c.monitoringTimeoutMinutes) || waiting(confirmed) || confirmed.pendingBackgroundTasks.length || shared(latest.threads, latestSubagents) || latestSubagents.some(t => bound(t) || busy(t) || resumed(t) || t.pendingBackgroundTasks.length)) throw new Error('Thread or workspace changed before removal');
-      await verifyIdleProjection(t3, confirmed, job.commandStop?.status === 'confirmed');
-      for (const child of latestSubagents) await verifyIdleProjection(t3, child);
+      const latest = await runtime.snapshot(true), confirmed = latest.runs.find(t => t.id === thread.id), latestSubagents = subagentDescendants(latest.runs, thread.id);
+      if (!confirmed || confirmed.updatedAt !== snapshotAt || confirmed.worktreePath !== null || confirmed.phase(c.monitoringTimeoutMinutes) === 'executing' || confirmed.phase() === 'waiting-on-human' || confirmed.backgroundWork.length || shared(latest.runs, latestSubagents) || latestSubagents.some(t => bound(t) || busy(t) || resumed(t) || t.backgroundWork.length)) throw new Error('Thread or workspace changed before removal');
+      await runtime.verifyIdle(confirmed, job.commandStop?.status === 'confirmed');
+      for (const child of latestSubagents) await runtime.verifyIdle(child);
       if (checkout && (await git(path, ['rev-parse', 'HEAD']) !== head || (await dirtyEntries(path)).length || await git(path, ['rev-parse', '--abbrev-ref', 'HEAD']) !== checkoutBranch)) throw new Error('Workspace changed before removal');
       checkOwner();
     }, () => { mutationUncertain = true; }, true);
@@ -763,11 +747,11 @@ export function nextDeadline(c: Config, store: Store, decision: Outcome & { quot
   const cooldowns = c.projects.map(project => Number(store.get(`discoveryAfter:${project.trackerProjectId}`) ?? 0));
   return Math.min(...[...resets(decision).map(at => Date.parse(at ?? '')), ...idle, ...cooldowns].filter(at => at > now));
 }
-export async function personalActivity(t3: T3, threads: Thread[], jobs: Job[], store: Store, monitoringTimeoutMinutes = DEFAULT_MONITORING_TIMEOUT_MINUTES, driver = 'claudeAgent', instances = new Map<string, string>(), persist = true) {
+export async function personalActivity(runtime: Runtime, threads: readonly RuntimeRun[], jobs: Job[], store: Store, monitoringTimeoutMinutes = DEFAULT_MONITORING_TIMEOUT_MINUTES, driver = 'claudeAgent', instances = new Map<string, string>(), persist = true) {
   // Old polling-based timestamps can be inflated by passive commands and stale child markers. Rebuild once
   // from T3's actual events, then retain this corrected clock across archiving/restarts.
   const clockKey = activityClock(driver);
-  const autonomousRoots = t3.config?.autonomousThreadIds ?? [];
+  const autonomousRoots = runtime.autonomousRunIds ?? [];
   const scopeKey = `personalActivityScope.${driver}`, scope = JSON.stringify([...new Set(autonomousRoots)].sort());
   const rebuild = store.get(scopeKey) !== scope;
   let last = (!rebuild && store.get(clockKey)) || '1970-01-01T00:00:00.000Z';
@@ -776,30 +760,30 @@ export async function personalActivity(t3: T3, threads: Thread[], jobs: Job[], s
   const autonomous = new Set(autonomousRoots);
   const children = new Map<string, string[]>();
   for (const t of threads) {
-    if (t.lineage?.relationshipToParent !== 'subagent' || !t.lineage.parentThreadId) continue;
-    const parent = t.lineage.parentThreadId;
+    const parent = t.subagentOf;
+    if (!parent) continue;
     if (!children.has(parent)) children.set(parent, []);
     children.get(parent)!.push(t.id);
   }
   for (const id of autonomous) {
     for (const child of children.get(id) ?? []) autonomous.add(child);
-    for (const task of threadsById.get(id)?.pendingBackgroundTasks ?? []) {
-      if (typeof task.childThreadId === 'string') autonomous.add(task.childThreadId);
+    for (const task of threadsById.get(id)?.backgroundWork ?? []) {
+      if (typeof task.childRunId === 'string') autonomous.add(task.childRunId);
     }
   }
   let active = false;
   for (const t of threads) {
     if (autonomous.has(t.id)) continue;
-    if ((instances.get(t.providerInstanceId) ?? t.providerInstanceId) !== driver && t.modelSelection.instanceId !== driver) continue;
+    if ((instances.get(t.providerInstanceId) ?? t.providerInstanceId) !== driver && t.modelProviderId !== driver) continue;
     const job = owned.get(t.id);
-    if (job?.state === 'dismissed' && t.settledOverride === 'settled' && !executing(t, monitoringTimeoutMinutes)) continue;
-    if ((!job || ['complete', 'dismissed'].includes(job.state)) && providerExecuting(t, threadsById, monitoringTimeoutMinutes)) {
+    if (job?.state === 'dismissed' && t.settlement === 'settled' && t.phase(monitoringTimeoutMinutes) !== 'executing') continue;
+    if ((!job || ['complete', 'dismissed'].includes(job.state)) && t.providerExecuting(monitoringTimeoutMinutes)) {
       active = true; last = new Date().toISOString();
     }
     if (job) {
       // T3 responses resume directly. Count replies even in already-completed factory threads.
       if (store.get(`seenOwned:${t.id}`) !== t.updatedAt) {
-        const detail = await backgroundRead(() => t3.detail(t.id));
+        const detail = await backgroundRead(() => runtime.detail(t.id));
         const personal = detail.messages.filter(m => m.role === 'user' && m.id !== job.messageId && !job.automationMessageIds?.includes(m.id));
         const latest = [...personal.map(m => m.createdAt), ...detail.responses.map(a => a.createdAt)].sort().at(-1);
         if (latest && latest > (job.lastPersonalActivity ?? '')) {
@@ -819,7 +803,7 @@ export async function personalActivity(t3: T3, threads: Thread[], jobs: Job[], s
     const seenKey = `seenPersonal.v3:${t.id}`;
     const seen = rebuild ? undefined : store.get(seenKey);
     if (t.updatedAt !== seen && Date.parse(t.updatedAt) > Date.now() - 86_400_000) {
-      const detail = await backgroundRead(() => t3.detail(t.id));
+      const detail = await backgroundRead(() => runtime.detail(t.id));
       for (const a of detail.responses) if (a.createdAt > last) last = a.createdAt;
       if (persist) store.set(seenKey, t.updatedAt);
     }
@@ -834,9 +818,9 @@ export async function personalActivity(t3: T3, threads: Thread[], jobs: Job[], s
 
 // personalActivity's per-thread markers outlive threads deleted in T3. Once a day, drop those of threads T3 no longer
 // lists, active or archived. A thread that returns costs one more detail read, like a new one. A failed read retries next wake.
-export async function pruneActivityMarkers(t3: T3, store: Store) {
+export async function pruneActivityMarkers(runtime: Runtime, store: Store) {
   if (Date.now() - (Date.parse(store.get('activityMarkersPrunedAt') ?? '') || 0) < 86_400_000) return;
-  const listed = (await backgroundRead(() => t3.shell(true))).threads.map(thread => thread.id);
+  const listed = (await backgroundRead(() => runtime.snapshot(true))).runs.map(thread => thread.id);
   for (const prefix of ['seenOwned:', 'seenPersonal.v3:']) store.deleteUnlisted(prefix, listed);
   store.set('activityMarkersPrunedAt', new Date().toISOString());
 }
@@ -850,7 +834,7 @@ async function mergedPullRequest(project: Project, url: string, store?: Store, p
   if (persist && pr.state === 'MERGED') store?.set(key, JSON.stringify(pr));
   return pr;
 }
-async function historicalArtifacts(project: Project, history: Job[], threads: Thread[], expectedBranch?: string, store?: Store, persist = true) {
+async function historicalArtifacts(project: Project, history: Job[], threads: readonly RuntimeRun[], expectedBranch?: string, store?: Store, persist = true) {
   const branches = new Map<string, string>(), inactiveThreads = new Set<string>();
   for (const job of history) {
     const thread = threads.find(t => t.id === job.threadId);
@@ -861,7 +845,7 @@ async function historicalArtifacts(project: Project, history: Job[], threads: Th
       const dismissedHead = job.dismissedHead ?? job.workspaceCleanup?.head;
       if (!job.dismissedAt || !dismissedHead) continue;
       const cleanedBinding = (job.workspaceCleanedAt || job.workspaceCleanup) && thread?.branch === null && thread.worktreePath === null;
-      if (thread && (thread.settledOverride !== 'settled' || executing(thread) || (thread.branch !== branch && !cleanedBinding) || Date.parse(thread.latestUserMessageAt ?? job.createdAt) > Date.parse(job.dismissedAt) || Date.parse(thread.latestRunCompletedAt ?? job.createdAt) > Date.parse(job.dismissedAt))) continue;
+      if (thread && (thread.settlement !== 'settled' || thread.phase() === 'executing' || (thread.branch !== branch && !cleanedBinding) || Date.parse(thread.latestUserMessageAt ?? job.createdAt) > Date.parse(job.dismissedAt) || Date.parse(thread.latestRunCompletedAt ?? job.createdAt) > Date.parse(job.dismissedAt))) continue;
       const worktreePath = thread?.worktreePath ?? job.dismissedWorktreePath ?? job.workspaceCleanup?.path;
       if (worktreePath && existsSync(join(worktreePath, '.git'))) {
         const [head, changes] = await readAll([git(worktreePath, ['rev-parse', 'HEAD']), dirtyEntries(worktreePath)]);
@@ -871,7 +855,7 @@ async function historicalArtifacts(project: Project, history: Job[], threads: Th
     }
     // The completed thread is inactive while idle, unresumed, and clean at its verified head.
     const release = async (head: string) => {
-      if (!thread || executing(thread) || waiting(thread) || !(thread.branch === branch || (thread.branch === null && thread.worktreePath === null)) || !job.completedAt ||
+      if (!thread || thread.phase() === 'executing' || thread.phase() === 'waiting-on-human' || !(thread.branch === branch || (thread.branch === null && thread.worktreePath === null)) || !job.completedAt ||
           Date.parse(thread.latestUserMessageAt ?? job.createdAt) > Date.parse(job.completedAt) ||
           Date.parse(thread.latestRunCompletedAt ?? job.createdAt) > Date.parse(job.completedAt)) return;
       if (thread.worktreePath && existsSync(join(thread.worktreePath, '.git'))) {
@@ -908,14 +892,14 @@ async function openPullRequests(project: Project, store?: Store, fresh = false) 
   return store ? repositoryRead(store, `prs:${project.githubRepo}`, read, fresh) : read();
 }
 // Extend historical release checks to explicit settlements outside Factory, without releasing any Factory-owned work by this path.
-async function ticketArtifacts(project: Project, key: string, taskId: string, threads: Thread[], jobs: Job[], store: Store, prs: Promise<Awaited<ReturnType<typeof openPullRequests>>>, persist: boolean) {
+async function ticketArtifacts(project: Project, key: string, taskId: string, threads: readonly RuntimeRun[], jobs: Job[], store: Store, prs: Promise<Awaited<ReturnType<typeof openPullRequests>>>, persist: boolean) {
   const openPR = (await prs).some(pr => mentionsTicket(`${pr.title}\n${pr.headRefName}\n${pr.body}`, key));
   const history = jobs.filter(j => j.taskId === taskId && ['complete', 'dismissed'].includes(j.state));
   const artifacts = await historicalArtifacts(project, history, threads, undefined, store, persist);
-  for (const thread of threadsReferencingTicket(threads, project.t3Id, key)) {
-    if (jobs.some(j => j.threadId === thread.id) || thread.settledOverride !== 'settled' || executing(thread) || waiting(thread) || thread.activeRunId || thread.pendingRuntimeRequest || thread.pendingBackgroundTasks.length || !thread.branch || !thread.worktreePath || !existsSync(thread.worktreePath)) continue;
+  for (const thread of threadsReferencingTicket(threads, project.runtimeProjectId, key)) {
+    if (jobs.some(j => j.threadId === thread.id) || thread.settlement !== 'settled' || thread.phase() === 'executing' || thread.phase() === 'waiting-on-human' || thread.hasActiveRun || thread.pendingInput || thread.backgroundWork.length || !thread.branch || !thread.worktreePath || !existsSync(thread.worktreePath)) continue;
     // A shared checkout or branch can still belong to work whose title does not mention this ticket.
-    if (threads.some(t => t.id !== thread.id && (t.worktreePath === thread.worktreePath || t.projectId === project.t3Id && t.branch === thread.branch))) continue;
+    if (threads.some(t => t.id !== thread.id && (t.worktreePath === thread.worktreePath || t.projectId === project.runtimeProjectId && t.branch === thread.branch))) continue;
     try {
       const head = await untouchedHead(project, thread.branch, thread.worktreePath);
       if (!head || await git(thread.worktreePath, ['status', '--porcelain']) || await git(thread.worktreePath, ['branch', '--show-current']) !== thread.branch) continue;
@@ -1004,7 +988,7 @@ function ticketStateBlock(project: Project, task: Ticket, owned?: Pick<Job, 'sta
     : owned ? `Ticket already has a ${owned.state} factory run` : taskHold(task);
 }
 
-export async function inventory(c: Config, tracker: Tracker, threads: Thread[], jobs: Job[], store: Store, ticketKey?: string, { cancelledFinished = false, persist = true } = {}) {
+export async function inventory(c: Config, tracker: Tracker, threads: readonly RuntimeRun[], jobs: Job[], store: Store, ticketKey?: string, { cancelledFinished = false, persist = true } = {}) {
   // A project's switch stops only work the factory picks itself; a named ticket comes from any configured project.
   const projects = ticketKey ? c.projects : c.projects.filter(p => p.enabled);
   const heldForEpic = ticketKey ? () => '' : epicHold(c, store, c.holdEpicTicketsUntilStarted ? await epicCatalog(tracker).catch(() => undefined) : undefined);
@@ -1102,7 +1086,7 @@ export async function inventory(c: Config, tracker: Tracker, threads: Thread[], 
     let artifacts = { branches: new Map<string, string>(), inactiveThreads: new Set<string>(), openPR: false };
     try { artifacts = await ticketArtifacts(p, key, t.id, threads, jobs, store, Promise.resolve(prs.get(p.trackerProjectId)!), persist); }
     catch { reason = 'Previous work could not be verified; inspect its PR and worktree before restarting'; }
-    const live = threadsReferencingTicket(threads, p.t3Id, key).filter(thread => !artifacts.inactiveThreads.has(thread.id)).map(thread => thread.id);
+    const live = threadsReferencingTicket(threads, p.runtimeProjectId, key).filter(thread => !artifacts.inactiveThreads.has(thread.id)).map(thread => thread.id);
     const named = conflictingRefs(key, refs.get(p.trackerProjectId)!, artifacts.branches);
     if (!reason && live.length) reason = 'Existing T3 thread or branch references this ticket';
     if (!reason) {
@@ -1131,8 +1115,8 @@ export async function inventory(c: Config, tracker: Tracker, threads: Thread[], 
 }
 
 // Queue display is independent of provider admission and completion verification.
-export async function refreshInventory(c: Config, store: Store, t3: T3, tracker: Tracker) {
-  await publishQueue(c, store, tracker, await inventory(c, tracker, (await t3.shell()).threads, store.jobs(), store));
+export async function refreshInventory(c: Config, store: Store, runtime: Runtime, tracker: Tracker) {
+  await publishQueue(c, store, tracker, await inventory(c, tracker, (await runtime.snapshot()).runs, store.jobs(), store));
 }
 async function publishQueue(c: Config, store: Store, tracker: Tracker, queue: Pick<Queue, 'ready' | 'skipped'>) {
   store.set('upNext', JSON.stringify(upNext(c, store, queue)));
@@ -1167,22 +1151,22 @@ function dependencyRules(rels: (id: string) => Promise<z.infer<typeof relationsS
 }
 // A long-lived caller (the service) keeps one T3 client and one connected tracker client across passes;
 // a one-shot caller leaves these out and the pass opens and closes its own.
-export interface Clients { t3?: T3; tracker?: Tracker; github?: Pick<GitHub, 'pullRequests'>; deferCleanup?: boolean; deferReconcile?: boolean; backgroundInventory?: boolean; workKind?: 'tickets' | 'upstream' | 'chains'; providerDriver?: string; currentConfig?: () => Config; decide?: ReturnType<Store['decisionRecorder']> }
+export interface Clients { runtime?: Runtime; tracker?: Tracker; github?: Pick<GitHub, 'pullRequests'>; deferCleanup?: boolean; deferReconcile?: boolean; backgroundInventory?: boolean; workKind?: 'tickets' | 'upstream' | 'chains'; providerDriver?: string; currentConfig?: () => Config; decide?: ReturnType<Store['decisionRecorder']> }
 export type { Decision } from './store.ts';
 type Queue = Awaited<ReturnType<typeof inventory>>;
 
 const finished = (job: Pick<Job, 'state'>) => ['complete', 'dismissed'].includes(job.state);
 // Running jobs retain reservations while commands can wake them without another admission check.
-const holdsSlot = (job: Pick<Job, 'state'>, thread: Thread | undefined, timeout: number) =>
-  !finished(job) && (['running', 'dispatching'].includes(job.state) || !!(thread && executing(thread, timeout)));
+const holdsSlot = (job: Pick<Job, 'state'>, thread: RuntimeRun | undefined, timeout: number) =>
+  !finished(job) && (['running', 'dispatching'].includes(job.state) || !!(thread && thread.phase(timeout) === 'executing'));
 // The first thread listed under an ID wins, as a linear search would find it.
-function threadsById(threads: Thread[]) {
-  const byId = new Map<string, Thread>();
+function threadsById(threads: readonly RuntimeRun[]) {
+  const byId = new Map<string, RuntimeRun>();
   for (const thread of threads) if (!byId.has(thread.id)) byId.set(thread.id, thread);
   return byId;
 }
 
-export function busyProviders(jobs: Job[], threads: Thread[], instances: Map<string, string>, timeout: number, limits: Config['concurrency'] = { claude: 1, codex: 1 }, planned = new Map<string, number>(), options: CycleOptions = {}): Set<string> {
+export function busyProviders(jobs: Job[], threads: readonly RuntimeRun[], instances: Map<string, string>, timeout: number, limits: Config['concurrency'] = { claude: 1, codex: 1 }, planned = new Map<string, number>(), options: CycleOptions = {}): Set<string> {
   if (skips(options).has('providers')) return new Set();
   const counts = new Map(planned), byId = threadsById(threads);
   for (const job of jobs) {
@@ -1191,7 +1175,7 @@ export function busyProviders(jobs: Job[], threads: Thread[], instances: Map<str
     if (finished(job) && !late) continue;
     const thread = byId.get(job.threadId);
     if (late ? !thread || !lateLaunchHasWork(thread, timeout) : !holdsSlot(job, thread, timeout)) continue;
-    const instance = job.modelSelection?.instanceId ?? thread?.modelSelection.instanceId ?? 'claudeAgent';
+    const instance = job.modelSelection?.instanceId ?? thread?.modelProviderId ?? 'claudeAgent';
     const driver = job.providerDriver ?? instances.get(instance) ?? (thread && instances.get(thread.providerInstanceId)) ?? (['codex', 'claudeAgent'].includes(instance) ? instance : null);
     // Unknown ownership must be reconciled before any further automatic starts.
     if (driver !== 'codex' && driver !== 'claudeAgent') return new Set(['codex', 'claudeAgent']);
@@ -1204,7 +1188,7 @@ export function busyProviders(jobs: Job[], threads: Thread[], instances: Map<str
 
 // One occupancy snapshot serves every candidate in a synchronous selection. A new
 // snapshot is taken after asynchronous work and again at the reservation boundary.
-function labelCapacity(c: Config, jobs: Pick<Job, 'state' | 'threadId' | 'projectId' | 'labels'>[], threads: Thread[]) {
+function labelCapacity(c: Config, jobs: Pick<Job, 'state' | 'threadId' | 'projectId' | 'labels'>[], threads: readonly RuntimeRun[]) {
   const byThread = threadsById(threads);
   const counts = new Map<string, Map<string, { running: number; full: number }>>();
   for (const job of jobs) {
@@ -1226,7 +1210,7 @@ function labelCapacity(c: Config, jobs: Pick<Job, 'state' | 'threadId' | 'projec
   };
 }
 // The first of a ticket's limited labels whose runs in its project already fill the limit.
-export function fullLabel(c: Config, jobs: Pick<Job, 'state' | 'threadId' | 'projectId' | 'labels'>[], threads: Thread[], ticket: { projectId: string; labels?: { name: string }[] }): string | undefined {
+export function fullLabel(c: Config, jobs: Pick<Job, 'state' | 'threadId' | 'projectId' | 'labels'>[], threads: readonly RuntimeRun[], ticket: { projectId: string; labels?: { name: string }[] }): string | undefined {
   return labelCapacity(c, jobs, threads)(ticket);
 }
 
@@ -1238,11 +1222,11 @@ type ProviderStream = {
 
 // Each provider's weekly reset under its config name: from the provider reading admission uses while that reading is
 // current, else from the last published one. A launch's own quota read therefore decides whether a reset came early.
-export function weeklyResets(c: Config, store: Store, t3?: Pick<T3, 'peekProvider'>): Partial<Record<'claude' | 'codex', string>> {
+export function weeklyResets(c: Config, store: Store, runtime?: Pick<Runtime, 'peekProvider'>): Partial<Record<'claude' | 'codex', string>> {
   const resets: Partial<Record<'claude' | 'codex', string>> = Object.fromEntries((JSON.parse(store.get('streams') ?? '[]') as ProviderStream[]).map(stream => [stream.driver === 'codex' ? 'codex' : 'claude', stream.quota?.windows.find(w => w.name === 'weekly')?.resetsAt]));
   const read = new Set<string>();
   for (const preset of c.models) {
-    const provider = t3?.peekProvider(preset.model.instanceId), name = provider?.driver === 'codex' ? 'codex' : 'claude';
+    const provider = runtime?.peekProvider?.(preset.model.instanceId), name = provider?.driver === 'codex' ? 'codex' : 'claude';
     if (!provider || read.has(name)) continue;
     // A stale or unusable reading leaves the published one; admission cannot start on it either.
     try { const reset = modelQuota(c, {}, preset.id, provider, false).windows.find(w => w.name === 'weekly')?.resetsAt; if (reset) { resets[name] = reset; read.add(name); } } catch { /* keep the published reading */ }
@@ -1314,16 +1298,16 @@ async function queueManual(c: Config, store: Store, options: CycleOptions, clien
   const outcomes = [result, ...(result.dispatches as Decision[] | undefined ?? [])];
   const hold = outcomes.find(outcome => limitHold(outcome.reason) || outcome.reason === 'no-ready-model' && (outcome.streams as { reason: string; models: { reason: string }[] }[] | undefined)?.some(stream => limitHold(stream.reason) || stream.models.some(model => limitHold(model.reason))));
   if (readContext()?.launched || outcomes.some(outcome => outcome.reason === 'dispatched') || !hold) return result;
-  const t3 = clients.t3 ?? new T3(c.t3), tracker = clients.tracker ?? openTracker(c);
+  const runtime = clients.runtime ?? openRuntime(c), tracker = clients.tracker ?? openTracker(c);
   if (!clients.tracker) await tracker.connect();
   try {
-    const [shell, providers] = await readAll([t3.shell(), t3.providers()]);
+    const [shell, providers] = await readAll([runtime.snapshot(), runtime.providers()]);
     const instances = new Map(providers.map(provider => [provider.instanceId, provider.driver]));
-    const inventoryNow = await inventory(c, tracker, shell.threads, store.jobs(), store, options.ticket?.trim().toUpperCase());
+    const inventoryNow = await inventory(c, tracker, shell.runs, store.jobs(), store, options.ticket?.trim().toUpperCase());
     const models = c.models.filter(model => options.model && options.model !== 'auto' ? model.id === options.model : (model.automatic || !!options.provider) && (!options.provider || instances.get(model.model.instanceId) === options.provider));
     // Provider capacity can refuse before quota is read; only existing hard allowance may become queued intent.
     const compatible = models.filter(model => inventoryNow.ready.some(ticket => acceptsDifficulty(model, ticket)));
-    const quotas = (await readAll([...Map.groupBy(compatible, model => model.model.instanceId).values()].map(models => readModelQuotas(t3, c, store.instanceReservations(models[0].model.instanceId), models.map(model => model.id))))).flat();
+    const quotas = (await readAll([...Map.groupBy(compatible, model => model.model.instanceId).values()].map(models => readModelQuotas(runtime, c, store.instanceReservations(models[0].model.instanceId), models.map(model => model.id))))).flat();
     const allowance = new Set(quotas.filter(result => result.quota?.hasAllowance).map(result => result.id));
     const candidate = selectTicket(inventoryNow.ready.filter(ticket => models.some(model => allowance.has(model.id) && acceptsDifficulty(model, ticket))), store.get('lastProject'), c.projects.filter(project => project.enabled).map(project => project.trackerProjectId));
     if (!candidate) return result;
@@ -1333,7 +1317,7 @@ async function queueManual(c: Config, store: Store, options: CycleOptions, clien
     // Recheck ownership after the reads, then save without yielding to another admission.
     if (store.isLocked(`ticket:${target.id}`) || taskOwners(store.activeJobs()).has(target.id) || automationHold(task)) return result;
     target.note = String(hold.message ?? hold.reason);
-    const { plan } = await beginPlan(c, store, t3, tracker, instances, shell.threads, options, skips(options), { target, tickets: [], queued: true }, clients.currentConfig, clients.decide);
+    const { plan } = await beginPlan(c, store, runtime, tracker, instances, shell.runs, options, skips(options), { target, tickets: [], queued: true }, clients.currentConfig, clients.decide);
     return queued(plan);
   } finally { if (!clients.tracker) await tracker.close(); }
 }
@@ -1350,22 +1334,22 @@ async function cycleNow(c: Config, store: Store, options: CycleOptions, clients:
     return result;
   };
   const skip = skips(options);
-  const t3 = clients.t3 ?? new T3(c.t3), tracker = clients.tracker ?? openTracker(c), ownsTracker = !clients.tracker;
+  const runtime = clients.runtime ?? openRuntime(c), tracker = clients.tracker ?? openTracker(c), ownsTracker = !clients.tracker;
   const publishStreams = preview ? undefined : streamUpdate(store, clients.workKind === 'upstream' ? 'upstreamStreams' : 'streams', clients.providerDriver ? [clients.providerDriver] : undefined);
-  let [shell, providers] = await backgroundRead(() => { return readAll([t3.shell(), t3.providers()]); });
+  let [shell, providers] = await backgroundRead(() => { return readAll([runtime.snapshot(), runtime.providers()]); });
   await backgroundCheckpoint();
   const instances = new Map(providers.map(p => [p.instanceId, p.driver]));
   if (ownsTracker) await tracker.connect();
   try {
-    if (options.epic) return await startEpic(c, store, t3, tracker, instances, shell.threads, options, skip, decision, clients.currentConfig, clients.decide);
-    if (!options.manual && !clients.deferReconcile) await reconcile(c, store, t3, tracker, shell.threads, !options.dryRun && !options.doctor, !clients.deferCleanup);
+    if (options.epic) return await startEpic(c, store, runtime, tracker, instances, shell.runs, options, skip, decision, clients.currentConfig, clients.decide);
+    if (!options.manual && !clients.deferReconcile) await reconcile(c, store, runtime, tracker, shell.runs, !options.dryRun && !options.doctor, !clients.deferCleanup);
     // Chains the user started run whether or not automation is on; they take their slots first.
     if (!options.manual && !options.doctor && !options.dryRun && (!clients.workKind || clients.workKind === 'chains')) {
-      const dispatches = await runPlans(c, store, t3, tracker, instances, shell.threads, undefined, clients.providerDriver, clients.currentConfig, clients.decide);
+      const dispatches = await runPlans(c, store, runtime, tracker, instances, shell.runs, undefined, clients.providerDriver, clients.currentConfig, clients.decide);
       if (clients.workKind === 'chains') return decision(dispatches.some(result => result.reason === 'dispatched') ? 'dispatched' : 'plans-checked', { dispatches });
     }
     const jobs = store.jobs();
-    const busy = busyProviders(jobs, shell.threads, instances, c.monitoringTimeoutMinutes, c.concurrency, undefined, options);
+    const busy = busyProviders(jobs, shell.runs, instances, c.monitoringTimeoutMinutes, c.concurrency, undefined, options);
     const streams: ProviderStream[] = ['claudeAgent', 'codex'].map(driver => ({
       driver, provider: driver === 'codex' ? 'Codex' : 'Claude',
       reason: busy.has(driver) ? c.concurrency[driver === 'codex' ? 'codex' : 'claude'] === 0 ? 'provider-disabled' : 'provider-running' : 'no-eligible-model',
@@ -1384,7 +1368,7 @@ async function cycleNow(c: Config, store: Store, options: CycleOptions, clients:
       if (!stream || busy.has(driver!)) continue;
       let reason = 'ready';
       try {
-        const quota = await backgroundRead(() => readModelQuota(t3, c, store.instanceReservations(preset.model.instanceId), preset.id, !!options.manual));
+        const quota = await backgroundRead(() => readModelQuota(runtime, c, store.instanceReservations(preset.model.instanceId), preset.id, !!options.manual));
         stream.quota ??= quota;
         const manualCodex = options.manual && driver === 'codex';
         if (!quota.hasAllowance) reason = 'quota-exhausted';
@@ -1392,7 +1376,7 @@ async function cycleNow(c: Config, store: Store, options: CycleOptions, clients:
         else if (!options.upstream && !manualCodex && !skip.has('idle')) {
           // An unreadable activity state holds ticket work back but, like idle time, never a review.
           try {
-            if (!activityCache.has(driver!)) activityCache.set(driver!, await personalActivity(t3, shell.threads, jobs, store, c.monitoringTimeoutMinutes, driver, instances, !preview));
+            if (!activityCache.has(driver!)) activityCache.set(driver!, await personalActivity(runtime, shell.runs, jobs, store, c.monitoringTimeoutMinutes, driver, instances, !preview));
             if (idleBlocked(c, activityCache.get(driver!)!)) reason = 'waiting-for-idle';
           } catch (error) { reason = safeError(error); idleModels.push({ preset, driver: driver! }); }
         }
@@ -1407,7 +1391,7 @@ async function cycleNow(c: Config, store: Store, options: CycleOptions, clients:
       await backgroundCheckpoint();
       const preset = c.models.find(p => instances.get(p.model.instanceId) === stream.driver);
       if (!preset) { stream.quotaError = 'No model is configured for this provider'; continue; }
-      try { stream.quota = await backgroundRead(() => readModelQuota(t3, c, store.instanceReservations(preset.model.instanceId), preset.id)); }
+      try { stream.quota = await backgroundRead(() => readModelQuota(runtime, c, store.instanceReservations(preset.model.instanceId), preset.id)); }
       catch (error) { stream.quotaError = safeError(error); }
     }
     // The queue is read on every pass, paused or not, so the page always shows what would start next.
@@ -1418,12 +1402,12 @@ async function cycleNow(c: Config, store: Store, options: CycleOptions, clients:
     try {
       if (!options.upstream && !options.reconcile && clients.workKind !== 'upstream' && (ticketsOn || !clients.workKind)) {
         const hints = clients.backgroundInventory && !options.ticket && !options.doctor ? preparedInventory(c, store) : undefined;
-        queue = hints ?? await inventory(c, tracker, shell.threads, store.jobs(), store, options.ticket?.trim().toUpperCase(), { persist: !preview });
+        queue = hints ?? await inventory(c, tracker, shell.runs, store.jobs(), store, options.ticket?.trim().toUpperCase(), { persist: !preview });
       }
     }
     catch (error) { if (ticketsOn) throw error; queueRead = false; log('queue-read-failed', { message: safeError(error) }); }
     if (options.manual && options.ticket && !queue.ready.length) {
-      const chained = await chainResponse(c, store, t3, tracker, instances, shell.threads, options, queue, skip, decision, clients.currentConfig, clients.decide);
+      const chained = await chainResponse(c, store, runtime, tracker, instances, shell.runs, options, queue, skip, decision, clients.currentConfig, clients.decide);
       if (chained) return chained;
     }
     await backgroundCheckpoint();
@@ -1434,7 +1418,7 @@ async function cycleNow(c: Config, store: Store, options: CycleOptions, clients:
     if (!ticketsOn && !reviewsOn && !repairsOn) { saveStreams(); return decision('disabled', { streams, eligible: queue.ready.length }); }
     // Repairs and upstream reviews are bounded and time-sensitive, so they go ahead of ticket work; a red base branch goes first.
     const refreshSources = !clients.workKind && !options.dryRun && !options.doctor;
-    const cleanupRun = options.reconcile ? await pendingReconcile(c, store, tracker, shell.threads, store.jobs(), options.reconcile, !preview) : undefined;
+    const cleanupRun = options.reconcile ? await pendingReconcile(c, store, tracker, shell.runs, store.jobs(), options.reconcile, !preview) : undefined;
     if (cleanupRun && 'reason' in cleanupRun) return decision(cleanupRun.reason, { message: cleanupRun.message });
     const reviews = cleanupRun ? [cleanupRun] : options.upstream ? (await pendingReviews(c, store, store.jobSummaries('upstream'), Date.now(), false)).filter(r => r.upstream?.repo === options.upstream!.toLowerCase()) : [
       ...options.manual || (!repairsOn && !options.doctor) ? [] : await pendingRepairs(c, store, store.jobSummaries('repair'), Date.now(), refreshSources),
@@ -1452,7 +1436,7 @@ async function cycleNow(c: Config, store: Store, options: CycleOptions, clients:
     const started: Pick<Job, 'state' | 'threadId' | 'projectId' | 'labels'>[] = [];
     const labelAvailability = () => {
       if (skip.has('labels')) return (_ticket: Candidate) => true;
-      const full = labelCapacity(c, [...store.activeJobs(), ...preparingLabels(store), ...started], shell.threads);
+      const full = labelCapacity(c, [...store.activeJobs(), ...preparingLabels(store), ...started], shell.runs);
       return (ticket: Candidate) => !full(ticket);
     };
     // CLI callers hold Store.claim across this entire pass; each durable task claim precedes its RPC.
@@ -1477,7 +1461,7 @@ async function cycleNow(c: Config, store: Store, options: CycleOptions, clients:
       const scoped: Queue = { ready: assignment ? queue.ready.filter(t => t.id === assignment.ticket.id) : [], skipped: queue.skipped, selected: undefined };
       const attempt = async (): Promise<Decision> => {
         try {
-          const result = await dispatchOne(c, store, { ...options, doctor: false, dryRun: options.dryRun || options.doctor, model: selected.preset.id, ticket: assignment?.ticket.key }, { driver: selected.driver, instanceDrivers: instances, skipProjects, inspect: options.doctor, review, shell, queue: scoped, t3, tracker, currentConfig: clients.currentConfig, unnamed: !options.ticket }, clients);
+          const result = await dispatchOne(c, store, { ...options, doctor: false, dryRun: options.dryRun || options.doctor, model: selected.preset.id, ticket: assignment?.ticket.key }, { driver: selected.driver, instanceDrivers: instances, skipProjects, inspect: options.doctor, review, shell, queue: scoped, runtime, tracker, currentConfig: clients.currentConfig, unnamed: !options.ticket }, clients);
           stream.reason = result.reason;
           if ('quota' in result) stream.quota = result.quota as typeof stream.quota;
           if (result.reason === 'dispatched' || result.reason === 'would-dispatch') (result.reason === 'dispatched' ? stream.active : stream.planned).push(assignment?.ticket.key ?? jobLabel({ ticketKey: review?.reconcile?.ticketKey ?? null, upstream: review?.upstream, repair: review?.repair }));
@@ -1506,7 +1490,7 @@ async function cycleNow(c: Config, store: Store, options: CycleOptions, clients:
         // Plan the bounded batch without yielding; durable admissions still recheck every shared limit.
         planned.set(selected.driver, (planned.get(selected.driver) ?? 0) + 1);
         if (assignment) started.push({ state: 'running', threadId: '', projectId: assignment.ticket.projectId, labels: (assignment.ticket.labels ?? []).map(label => label.name) });
-        for (const driver of busyProviders(jobs, shell.threads, instances, c.monitoringTimeoutMinutes, c.concurrency, planned)) busy.add(driver);
+        for (const driver of busyProviders(jobs, shell.runs, instances, c.monitoringTimeoutMinutes, c.concurrency, planned)) busy.add(driver);
         launches.push(execute());
       }
       if (review) reviews.shift();
@@ -1534,7 +1518,7 @@ function discoveryAvailable(project: Project, jobs: Job[], store: Store, skipPro
 }
 
 // A reconcile starts only for an identified ticket the queue refuses, and never beside another open run for it.
-async function pendingReconcile(c: Config, store: Store, tracker: Tracker, threads: Thread[], jobs: Pick<Job, 'state' | 'ticketKey'>[], key: string, persist: boolean): Promise<PendingReview | { reason: string; message: string }> {
+async function pendingReconcile(c: Config, store: Store, tracker: Tracker, threads: readonly RuntimeRun[], jobs: Pick<Job, 'state' | 'ticketKey'>[], key: string, persist: boolean): Promise<PendingReview | { reason: string; message: string }> {
   const ticketKey = key.trim().toUpperCase(), project = c.projects.find(p => ticketKey.startsWith(`${p.key}-`));
   if (!/^[A-Z0-9]+-\d+$/.test(ticketKey) || !project) throw new Error('Ticket project is not configured in the factory settings');
   if (jobs.some(job => job.ticketKey === ticketKey && !['complete', 'dismissed'].includes(job.state))) return { reason: 'reconcile-running', message: `${ticketKey} already has an open run.` };
@@ -1565,7 +1549,7 @@ function preparedInventory(c: Config, store: Store): Queue | undefined {
   return { ready, skipped: rows.data.held, selected: undefined };
 }
 
-async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?: { driver: string; instanceDrivers: Map<string, string>; skipProjects: Set<string>; inspect?: boolean; review?: PendingReview; shell?: Awaited<ReturnType<T3['shell']>>; queue?: Queue; t3?: T3; tracker?: Tracker; currentConfig?: () => Config; unnamed?: boolean }, clients: Clients = {}, activePlanId?: string, previewPlan?: { epic: boolean; jobs: Parameters<typeof fullLabel>[1] }): Promise<Decision> {
+async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?: { driver: string; instanceDrivers: Map<string, string>; skipProjects: Set<string>; inspect?: boolean; review?: PendingReview; shell?: RuntimeSnapshot; queue?: Queue; runtime?: Runtime; tracker?: Tracker; currentConfig?: () => Config; unnamed?: boolean }, clients: Clients = {}, activePlanId?: string, previewPlan?: { epic: boolean; jobs: Parameters<typeof fullLabel>[1] }): Promise<Decision> {
   const preview = options.manual && options.dryRun;
   const recordDecision = clients.decide ?? store.decisionRecorder({ workKind: clients.workKind ?? 'tickets', providerDriver: clients.providerDriver, manual: options.manual && !options.continuation });
   const preset = options.model && options.model !== 'auto' ? c.models.find(p => p.id === options.model) : undefined;
@@ -1583,20 +1567,20 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
     return result;
   };
   if (!c.enabled && !options.doctor && !options.manual && !plan?.inspect && !(plan?.review && (plan.review.repair ? c.repair.enabled : c.upstream?.enabled))) return decision('disabled');
-  const t3 = plan?.t3 ?? clients.t3 ?? new T3(c.t3);
+  const runtime = plan?.runtime ?? clients.runtime ?? openRuntime(c);
   const [shell, instances] = await readAll([
-    plan?.shell ?? t3.shell(),
-    plan?.instanceDrivers ?? t3.providers().then(ps => new Map(ps.map(p => [p.instanceId, p.driver]))),
+    plan?.shell ?? runtime.snapshot(),
+    plan?.instanceDrivers ?? runtime.providers().then(ps => new Map(ps.map(p => [p.instanceId, p.driver]))),
   ]);
   for (const p of c.projects.filter(p => p.enabled || ticketKey?.startsWith(`${p.key}-`))) {
-    const live = shell.projects.find(x => x.id === p.t3Id);
+    const live = shell.projects.find(x => x.id === p.runtimeProjectId);
     if (!live || live.workspaceRoot !== p.repoPath) throw new Error(`T3 project mapping mismatch for ${p.name}`);
   }
   const tracker = plan?.tracker ?? clients.tracker ?? openTracker(c), ownsTracker = !(plan?.tracker ?? clients.tracker);
   if (ownsTracker) await tracker.connect();
-  let prepared: Awaited<ReturnType<T3['prepareLaunch']>> | undefined, releaseTicket: (() => void) | undefined, clearPreparation: (() => void) | undefined;
+  let prepared: Awaited<ReturnType<Runtime['prepareRun']>> | undefined, releaseTicket: (() => void) | undefined, clearPreparation: (() => void) | undefined;
   try {
-    if (!plan && !options.manual && !clients.deferReconcile) await reconcile(c, store, t3, tracker, shell.threads, !options.dryRun && !options.doctor, !clients.deferCleanup);
+    if (!plan && !options.manual && !clients.deferReconcile) await reconcile(c, store, runtime, tracker, shell.runs, !options.dryRun && !options.doctor, !clients.deferCleanup);
     const jobs = store.jobs();
     const running = jobs.filter(j => ['running', 'dispatching'].includes(j.state));
     const parked = jobs.filter(j => j.state === 'waiting');
@@ -1605,27 +1589,27 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
     const driver = plan?.driver ?? instances.get(preset.model.instanceId);
     const queued = ticketKey && queuedPlan(store, ticketKey);
     if (queued && queued.id !== activePlanId) return decision('ticket-queued', { ticket: ticketKey, planId: queued.id, message: 'Ticket has a queued run. Cancel it before starting with different choices.' });
-    const providerBusy = driver && busyProviders(jobs, shell.threads, instances, c.monitoringTimeoutMinutes, c.concurrency, undefined, options).has(driver);
+    const providerBusy = driver && busyProviders(jobs, shell.runs, instances, c.monitoringTimeoutMinutes, c.concurrency, undefined, options).has(driver);
     const providerHold = () => decision(c.concurrency[driver === 'codex' ? 'codex' : 'claude'] === 0 ? 'provider-disabled' : 'provider-running', { driver });
     if (providerBusy && !ticketKey) return providerHold();
-    const cleanupRun = !plan?.review && options.reconcile ? await pendingReconcile(c, store, tracker, shell.threads, jobs, options.reconcile, !preview) : undefined;
+    const cleanupRun = !plan?.review && options.reconcile ? await pendingReconcile(c, store, tracker, shell.runs, jobs, options.reconcile, !preview) : undefined;
     if (cleanupRun && 'reason' in cleanupRun) return decision(cleanupRun.reason, { message: cleanupRun.message });
     const review = plan?.review ?? cleanupRun ?? (options.upstream ? (await pendingReviews(c, store, jobs, Date.now(), false)).find(r => r.upstream?.repo === options.upstream!.toLowerCase()) : undefined);
     if (options.upstream && !review) return decision('upstream-not-due', { message: 'This repository has no review due. Refresh its status before trying again.' });
     // A review needs no ticket queue, so ticket-only reads cannot block it.
-    const queue = plan?.queue ?? (clients.backgroundInventory && options.manual && !ticketKey && !review && !options.doctor ? preparedInventory(c, store) : undefined) ?? (review && !plan?.inspect ? { ready: [], skipped: [], selected: undefined } as Queue : await inventory(c, tracker, shell.threads, jobs, store, ticketKey, { cancelledFinished, persist: !preview }));
+    const queue = plan?.queue ?? (clients.backgroundInventory && options.manual && !ticketKey && !review && !options.doctor ? preparedInventory(c, store) : undefined) ?? (review && !plan?.inspect ? { ready: [], skipped: [], selected: undefined } as Queue : await inventory(c, tracker, shell.runs, jobs, store, ticketKey, { cancelledFinished, persist: !preview }));
     const discovery = !ticketKey && !options.manual && !review;
     if (discovery && (queue.ready.length || queue.skipped.some(s => /difficulty/.test(s.reason)))) return decision('ticket-work-takes-priority');
     queue.ready = queue.ready.filter(t => acceptsDifficulty(preset, t));
     // Label limits bind every start except a manual one, or a chain started as one, with them overridden.
     const labelGated = !skip.has('labels');
     if (labelGated && !ticketKey && !review) {
-      const full = labelCapacity(c, [...jobs, ...preparingLabels(store)], shell.threads), open = queue.ready.filter(ticket => !full(ticket));
+      const full = labelCapacity(c, [...jobs, ...preparingLabels(store)], shell.runs), open = queue.ready.filter(ticket => !full(ticket));
       if (queue.ready.length && !open.length) return decision('label-limit', { message: 'Every eligible ticket is waiting for a free label slot' });
       queue.ready = open;
     }
     if (!discovery && !review && !queue.ready.length) {
-      const chained = options.manual && ticketKey ? await chainResponse(c, store, t3, tracker, instances, shell.threads, options, queue, skip, decision, clients.currentConfig ?? plan?.currentConfig, recordDecision) : undefined;
+      const chained = options.manual && ticketKey ? await chainResponse(c, store, runtime, tracker, instances, shell.runs, options, queue, skip, decision, clients.currentConfig ?? plan?.currentConfig, recordDecision) : undefined;
       return chained ?? decision('no-eligible-ticket', { ticket: ticketKey, skipped: queue.skipped, message: 'Ticket must be classified, within the model difficulty limit, SF-ready, unblocked, and not already owned.' });
     }
     if (providerBusy) return providerHold();
@@ -1634,16 +1618,16 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
     const manualPolicy = !!options.manual && !options.continuation && !options.agent;
     const quotaBaseline = store.instanceReservations(preset.model.instanceId);
     const readSelectedQuota = (refresh = false) => {
-      const live = liveModelQuota(t3, c, quotaBaseline, preset.id, manualPolicy);
-      return live ? Promise.resolve(live) : readModelQuota(t3, c, store.instanceReservations(preset.model.instanceId), preset.id, manualPolicy, refresh);
+      const live = liveModelQuota(runtime, c, quotaBaseline, preset.id, manualPolicy);
+      return live ? Promise.resolve(live) : readModelQuota(runtime, c, store.instanceReservations(preset.model.instanceId), preset.id, manualPolicy, refresh);
     };
     const quota = await readSelectedQuota();
     if (plan && quota.driver !== plan.driver || options.provider && quota.driver !== options.provider) return decision('provider-mapping-changed');
     const isManualCodex = manualPolicy && quota.provider === 'Codex';
     // Reviews do not wait for idle time, so they never read (or fail on) personal activity.
-    const readActivity = async (threads: Thread[]) => review || isManualCodex || skip.has('idle') ? { active: false, last: '', idleMinutes: Infinity }
-      : personalActivity(t3, threads, store.jobs(), store, c.monitoringTimeoutMinutes, quota.provider === 'Codex' ? 'codex' : 'claudeAgent', instances, !preview);
-    const activity = await readActivity(shell.threads);
+    const readActivity = async (threads: readonly RuntimeRun[]) => review || isManualCodex || skip.has('idle') ? { active: false, last: '', idleMinutes: Infinity }
+      : personalActivity(runtime, threads, store.jobs(), store, c.monitoringTimeoutMinutes, quota.provider === 'Codex' ? 'codex' : 'claudeAgent', instances, !preview);
+    const activity = await readActivity(shell.runs);
     const gate = !quota.hasAllowance ? isManualCodex ? 'codex-quota-exhausted' : 'quota-exhausted'
       : !skip.has('reserve') && !quota.allowed ? discovery ? 'discovery-quota-reserve' : 'quota-reserve'
       : c.maxWaitingPRs !== null && parked.length >= c.maxWaitingPRs ? 'waiting-cap'
@@ -1653,7 +1637,7 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
     const pickTicket = () => {
       releaseTicket?.(); releaseTicket = undefined; clearPreparation = undefined;
       const current = store.activeJobs(), owned = taskOwners(current);
-      const full = labelGated && !ticketKey ? labelCapacity(c, [...current, ...preparingLabels(store)], shell.threads) : undefined;
+      const full = labelGated && !ticketKey ? labelCapacity(c, [...current, ...preparingLabels(store)], shell.runs) : undefined;
       const candidates = queue.ready.filter(candidate => !owned.has(candidate.id) && (!reservePreparation || !store.isLocked(`ticket:${candidate.id}`)) && !full?.(candidate));
       const ticket = selectTicket(candidates, store.get('lastProject'), c.projects.filter(project => project.enabled).map(project => project.trackerProjectId));
       if (ticket && reservePreparation) {
@@ -1677,15 +1661,15 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
         .toSorted((a, b) => Number(store.get(`discoveryLast:${a.trackerProjectId}`) ?? 0) - Number(store.get(`discoveryLast:${b.trackerProjectId}`) ?? 0))[0];
     }
     if (!project) return decision('no-eligible-work', { skipped: queue.skipped });
-    prepared = await t3.prepareLaunch();
+    prepared = await runtime.prepareRun();
     for (;;) {
       const reservations = () => JSON.stringify(store.instanceReservations(preset.model.instanceId));
-      const quotaGeneration = reservations(), streamingQuota = !!t3.peekProvider?.(preset.model.instanceId), streamingShell = !!t3.peekShell?.();
+      const quotaGeneration = reservations(), streamingQuota = !!runtime.provider && !!runtime.peekProvider?.(preset.model.instanceId), streamingShell = !!runtime.peekSnapshot?.();
       const trackerRevision = tracker.generations?.();
       // Each final phase owns fresh snapshots; only independent reads overlap. Artifact cache writes stay after the reads.
       let { fresh, currentQuota, checked, currentActivity, artifacts, space } = await backgroundRead(async () => {
         const [fresh, currentQuota, checked, space] = await readAll([
-          t3.shell(false, true),
+          runtime.snapshot(false, true),
           readSelectedQuota(true),
           (async () => {
             if (!queue.selected) return undefined;
@@ -1703,25 +1687,25 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
           c.minFreeSpaceBytes ? availableBytes(project!.repoPath).then(bytes => ({ bytes }), (error: unknown) => ({ error })) : Promise.resolve(undefined),
         ]);
         const [artifacts, currentActivity] = await readAll([
-          checked && queue.selected ? ticketArtifacts(project!, queue.selected.key, checked.task.id, fresh.threads, store.jobs(), store, Promise.resolve(checked.prs), !preview) : Promise.resolve(undefined),
-          readActivity(fresh.threads),
+          checked && queue.selected ? ticketArtifacts(project!, queue.selected.key, checked.task.id, fresh.runs, store.jobs(), store, Promise.resolve(checked.prs), !preview) : Promise.resolve(undefined),
+          readActivity(fresh.runs),
         ]);
         return { fresh, currentQuota, checked, artifacts, currentActivity, space };
       });
       const currentJobs = store.jobSummaries();
-      const latestShell = t3.peekShell?.();
+      const latestShell = runtime.peekSnapshot?.();
       if (streamingShell && !latestShell) continue; // Lost trust: read the authoritative fallback in a new pass.
       if (latestShell) {
-        if (!latestShell.projects.some(live => live.id === project!.t3Id && live.workspaceRoot === project!.repoPath)) return decision('configuration-changed-before-dispatch', { message: 'The T3 project workspace changed during final validation.' });
+        if (!latestShell.projects.some(live => live.id === project!.runtimeProjectId && live.workspaceRoot === project!.repoPath)) return decision('configuration-changed-before-dispatch', { message: 'The T3 project workspace changed during final validation.' });
         // An inactive-thread proof belongs to the snapshot that was checked. A
         // changed live thread must retain duplicate protection until revalidated.
         if (artifacts) for (const id of artifacts.inactiveThreads) {
-          if (JSON.stringify(fresh.threads.find(thread => thread.id === id)) !== JSON.stringify(latestShell.threads.find(thread => thread.id === id))) artifacts.inactiveThreads.delete(id);
+          if (fresh.runs.find(thread => thread.id === id)?.revision() !== latestShell.runs.find(thread => thread.id === id)?.revision()) artifacts.inactiveThreads.delete(id);
         }
         fresh = latestShell;
       }
       // Another launch consumed this provider after our quota read began. Revalidate without blocking its worker.
-      const latestQuota = liveModelQuota(t3, c, quotaBaseline, preset.id, manualPolicy);
+      const latestQuota = liveModelQuota(runtime, c, quotaBaseline, preset.id, manualPolicy);
       if (streamingQuota && !latestQuota) continue;
       if (latestQuota) currentQuota = latestQuota;
       else if (reservations() !== quotaGeneration) continue;
@@ -1736,10 +1720,10 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
         try { difficulty = taskDifficulty(task); } catch { difficulty = undefined; }
         if (difficulty !== selected.difficulty || !acceptsDifficulty(preset, { ...selected, difficulty })) return { reason: 'ticket-changed-before-dispatch', message: "The ticket's difficulty changed." };
         if (blockers === 'cycle' || blockers.length || children.length) return { reason: 'ticket-changed-before-dispatch', message: 'The ticket gained a blocker or an unfinished child.' };
-        if (!artifacts || artifacts.openPR || branchConflict(key, checked.refs, artifacts.branches) || currentJobs.some(job => job.taskId === task.id && !['complete', 'dismissed'].includes(job.state)) || threadsReferencingTicket(fresh.threads, selectionProject.t3Id, key).some(thread => !artifacts.inactiveThreads.has(thread.id))) return { reason: 'ticket-order-or-eligibility-changed' };
+        if (!artifacts || artifacts.openPR || branchConflict(key, checked.refs, artifacts.branches) || currentJobs.some(job => job.taskId === task.id && !['complete', 'dismissed'].includes(job.state)) || threadsReferencingTicket(fresh.runs, selectionProject.runtimeProjectId, key).some(thread => !artifacts.inactiveThreads.has(thread.id))) return { reason: 'ticket-order-or-eligibility-changed' };
         if (tracker.realtime && (!tracker.projectSynchronized!(selectionProject.trackerProjectId) || !tracker.unchanged!(trackerRevision!, checked.projects, checked.tickets))) return { reason: 'ticket-changed-before-dispatch', message: 'Kanvil changed or disconnected during final validation.' };
         const labelJobs = previewPlan ? [...currentJobs, ...previewPlan.jobs] : currentJobs;
-        const full = labelGated && fullLabel(c, labelJobs, fresh.threads, { ...selected, labels: checked.labels });
+        const full = labelGated && fullLabel(c, labelJobs, fresh.runs, { ...selected, labels: checked.labels });
         if (full) return { reason: 'label-limit', message: `Waiting for a free ${full} slot` };
       })();
       if (refusal) {
@@ -1756,7 +1740,7 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
       // Reviews start as soon as a release is found, so only ticket and discovery work wait for idle time.
       if ((!skip.has('idle') && !currentManualCodex && idleBlocked(c, currentActivity)) || (!skip.has('reserve') && !currentQuota.allowed)) return decision('gate-changed-before-dispatch', { quota: currentQuota });
       // Recheck capacity at reservation; only an explicit manual override can exceed it.
-      if (busyProviders(currentJobs, fresh.threads, instances, c.monitoringTimeoutMinutes, c.concurrency, undefined, options).has(currentQuota.driver)) return decision('job-resumed-before-dispatch');
+      if (busyProviders(currentJobs, fresh.runs, instances, c.monitoringTimeoutMinutes, c.concurrency, undefined, options).has(currentQuota.driver)) return decision('job-resumed-before-dispatch');
       if (review?.upstream) {
         const watched = project.upstreams.find(watched => watched.repo === review.upstream.repo);
         const state = watched && releaseState(project, watched, store, currentJobs);
@@ -1768,7 +1752,7 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
       }
       if (review?.reconcile && currentJobs.some(job => job.taskId === review.reconcile.taskId && !['complete', 'dismissed'].includes(job.state))) return decision('reconcile-running', { message: `${review.reconcile.ticketKey} already has an open run.` });
       // A reconcile can deliver its ticket's work, so the ticket's label slots bind it like a ticket start.
-      const reconcileLabel = review?.reconcile && labelGated && fullLabel(c, currentJobs, fresh.threads, { projectId: project.trackerProjectId, labels: review.reconcile.labels.map(name => ({ name })) });
+      const reconcileLabel = review?.reconcile && labelGated && fullLabel(c, currentJobs, fresh.runs, { projectId: project.trackerProjectId, labels: review.reconcile.labels.map(name => ({ name })) });
       if (reconcileLabel) return decision('label-limit', { message: `Waiting for a free ${reconcileLabel} slot` });
       if (JSON.stringify((clients.currentConfig ?? plan?.currentConfig ?? loadConfig)()) !== JSON.stringify(c)) return decision('configuration-changed-before-dispatch');
       if (activePlanId && store.plan(activePlanId)?.state !== 'active') return decision('plan-cancelled-before-dispatch');
@@ -1807,11 +1791,11 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
       // Keep the final native ticket metadata with the job for status and filtering.
       const branch = job.kind === 'ticket' ? `${branchKind(checked?.labels ?? queue.selected?.labels ?? [])}/${job.ticketKey}-factory-${id.slice(0, 8)}` : `${job.kind === 'repair' ? 'fix' : 'chore'}/factory-${job.kind}-${id.slice(0, 8)}`;
       // T3 creates the worktree from the project's workspace root, which must match project.repoPath (checked above).
-      job.command = { commandId: randomUUID(), threadId: job.threadId, projectId: project.t3Id, title,
-        modelSelection: selectedModel, runtimeMode: c.runtimeMode, interactionMode: 'default',
-        workspaceStrategy: { type: 'worktree', baseRef: project.baseBranch, branch, startFromOrigin: true },
-        initialMessage: { messageId: job.messageId, text: promptFor(job, project, c, manualPolicy), attachments: [] },
-      };
+      const launch = prepared.prepare({ id: job.threadId, projectId: project.runtimeProjectId, title,
+        model: selectedModel, mode: c.runtimeMode, baseRef: project.baseBranch, branch,
+        messageId: job.messageId, prompt: promptFor(job, project, c, manualPolicy),
+      });
+      job.branch = branch; job.command = launch.command;
       job.requestId = options.requestId;
       prepared.check();
       const context = readContext();
@@ -1820,7 +1804,7 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
       clearPreparation?.(); // The durable job now accounts for its labels; do not count it twice.
       store.set('lastProject', project.trackerProjectId);
       if (job.kind === 'discovery') store.set(`discoveryLast:${project.trackerProjectId}`, String(Date.now()));
-      await prepared.launch(job.command);
+      await launch.launch();
       const accepted = store.job(job.id)!; accepted.reason = 'T3 accepted dispatch'; store.save(accepted);
       return decision('dispatched', { jobId: job.id, threadId: job.threadId, project: project.name, projectId: project.trackerProjectId, ticket: job.ticketKey, upstream: job.upstream, repair: job.repair, model: selectedModel.model, modelReason, difficulty: job.difficulty, quota: currentQuota });
     }
@@ -1828,10 +1812,10 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
 }
 
 // Ask T3 to stop a run's thread; the next pass reconciles the job from T3.
-export async function stopJob(c: Config, store: Store, t3: T3, jobId: string) {
+export async function stopJob(c: Config, store: Store, runtime: Runtime, jobId: string) {
   const job = store.job(jobId);
   if (!job || job.historyOnly || ['complete', 'dismissed'].includes(job.state)) throw new Error('That run is not active');
-  try { await t3.stop(job.threadId); }
+  try { await runtime.stop(job.threadId); }
   catch (error) { throw new Error(`Stop not confirmed: ${safeError(error)}`); }
   const current = store.job(job.id)!;
   current.reason = 'Stop requested from the web app; waiting for T3 to confirm'; store.save(current);
@@ -1841,7 +1825,7 @@ export async function stopJob(c: Config, store: Store, t3: T3, jobId: string) {
 
 // An operator's recovery for a run whose T3 thread was deleted: dismiss it only on T3's own answer that the thread is gone,
 // optionally returning its ticket to the project's first ready status first. This applies to both seen and unseen jobs.
-export async function dismissDeletedJob(c: Config, store: Store, t3: T3, tracker: () => Promise<Tracker>, jobId: string, resetTicket = false) {
+export async function dismissDeletedJob(c: Config, store: Store, runtime: Runtime, tracker: () => Promise<Tracker>, jobId: string, resetTicket = false) {
   const found = store.job(jobId);
   if (!found) throw new Error(`No run ${jobId}; check the run ID in factory status`);
   return store.exclusive([`job:${jobId}`, ...found.taskId ? [`ticket:${found.taskId}`] : []], async () => {
@@ -1850,7 +1834,7 @@ export async function dismissDeletedJob(c: Config, store: Store, t3: T3, tracker
     if (job.historyOnly || job.state === 'complete') throw new Error('That run already finished; there is nothing to dismiss');
     if (resetTicket && !job.taskId) throw new Error('--reset-ticket needs a ticket run; this run has no ticket');
     let missing: boolean;
-    try { missing = await t3.threadMissing(job.threadId); }
+    try { missing = await runtime.runMissing(job.threadId); }
     catch (error) { throw new Error(`T3 did not confirm the thread is deleted; nothing changed: ${safeError(error)}`); }
     if (!missing) throw new Error('T3 still has this run\'s thread; stop it with job-stop or settle it in T3');
     const ticket = resetTicket ? await returnTicketToReady(c, await tracker(), job) : undefined;
@@ -1955,36 +1939,36 @@ function planPreview(plan: Pick<Plan, 'target' | 'tickets'>, wouldStart: string[
   return { wouldStart, wouldWait };
 }
 // A blocked manual ticket: describe its chain, run the first runnable blocker, or start the whole chain.
-async function chainResponse(c: Config, store: Store, t3: T3, tracker: Tracker, instances: Map<string, string>, threads: Thread[], options: CycleOptions, queue: Pick<Queue, 'skipped'>, skip: Set<OverridableLimit>, decision: (reason: string, extra?: Record<string, unknown>) => Decision, currentConfig?: () => Config, decide?: ReturnType<Store['decisionRecorder']>): Promise<Decision | undefined> {
+async function chainResponse(c: Config, store: Store, runtime: Runtime, tracker: Tracker, instances: Map<string, string>, threads: readonly RuntimeRun[], options: CycleOptions, queue: Pick<Queue, 'skipped'>, skip: Set<OverridableLimit>, decision: (reason: string, extra?: Record<string, unknown>) => Decision, currentConfig?: () => Config, decide?: ReturnType<Store['decisionRecorder']>): Promise<Decision | undefined> {
   const ticketKey = options.ticket!.trim().toUpperCase();
   const blocked = queue.skipped.find(s => s.key === ticketKey && s.id && /blocker|Umbrella/.test(s.reason));
   if (!blocked?.id) return undefined;
   const tree = await blockerTree(c, tracker, blocked.id);
   const count = tree.tickets.length;
   if (!options.chain) return decision('blocked-ticket-plan-required', { ticket: ticketKey, tree, ...(options.dryRun && planPreview(tree, [])), message: `${ticketKey} waits on ${plural(count, 'unfinished ticket')}. Run the first one that can start, or the whole chain and then ${ticketKey}.` });
-  const run = (opts: CycleOptions): Promise<Decision> => opts.model && opts.model !== 'auto' ? dispatchOne(c, store, opts, undefined, { t3, tracker, currentConfig, decide }) : cycle(c, store, opts, { t3, tracker, currentConfig, decide });
+  const run = (opts: CycleOptions): Promise<Decision> => opts.model && opts.model !== 'auto' ? dispatchOne(c, store, opts, undefined, { runtime, tracker, currentConfig, decide }) : cycle(c, store, opts, { runtime, tracker, currentConfig, decide });
   if (options.chain === 'first') {
     const pick = chainReady(tree, store.jobs()).find(t => t.runnable && t.id !== tree.target.id);
     if (!pick) return decision('chain-nothing-runnable', { ticket: ticketKey, tree, ...(options.dryRun && planPreview(tree, [])), message: `Nothing in the chain to ${ticketKey} can start right now.` });
     const result = await run({ ...options, chain: undefined, ticket: pick.key });
     return { ...result, ...(options.dryRun && planPreview(tree, result.reason === 'would-dispatch' ? [pick.key] : [])), chain: { target: ticketKey, picked: pick.key } };
   }
-  const { plan, dispatches, started, preview } = await beginPlan(c, store, t3, tracker, instances, threads, options, skip, tree, currentConfig, decide);
+  const { plan, dispatches, started, preview } = await beginPlan(c, store, runtime, tracker, instances, threads, options, skip, tree, currentConfig, decide);
   if (preview) return decision('would-dispatch', { ticket: ticketKey, ...preview, dispatches, message: `Would start a chain to ${ticketKey} with ${plural(count, 'ticket')} ahead.` });
   return decision('plan-started', { ticket: ticketKey, planId: plan.id, plan: store.plan(plan.id), dispatches, message: `Chain to ${ticketKey} started: ${started} of ${count} ticket${count === 1 ? '' : 's'} running now, the rest as they unblock.` });
 }
 // Durable before its first launch, and saved before the first await so a caller's checks stay atomic with it.
-async function beginPlan(c: Config, store: Store, t3: T3, tracker: Tracker, instances: Map<string, string>, threads: Thread[], options: CycleOptions, skip: Set<OverridableLimit>, contents: Pick<Plan, 'target' | 'epic' | 'tickets' | 'queued'>, currentConfig?: () => Config, decide?: ReturnType<Store['decisionRecorder']>) {
+async function beginPlan(c: Config, store: Store, runtime: Runtime, tracker: Tracker, instances: Map<string, string>, threads: readonly RuntimeRun[], options: CycleOptions, skip: Set<OverridableLimit>, contents: Pick<Plan, 'target' | 'epic' | 'tickets' | 'queued'>, currentConfig?: () => Config, decide?: ReturnType<Store['decisionRecorder']>) {
   const plan: Plan = { requestId: options.requestId, id: randomUUID(), createdAt: new Date().toISOString(), ...contents, model: options.model ?? 'auto', ...(options.provider ? { provider: options.provider } : {}), ...(options.agent ? { agent: true as const } : {}), overrideLimits: [...skip], state: 'active' };
   if (options.dryRun) {
-    const dispatches = await dispatchPlan(c, store, t3, tracker, instances, threads, plan, { dryRun: true, currentConfig, decide });
+    const dispatches = await dispatchPlan(c, store, runtime, tracker, instances, threads, plan, { dryRun: true, currentConfig, decide });
     const wouldStart = dispatches.flatMap(result => result.reason === 'would-dispatch' && typeof result.ticket === 'string' ? [result.ticket] : []);
     return { plan, dispatches, started: wouldStart.length, preview: planPreview(plan, wouldStart) };
   }
   const context = readContext();
   if (context) context.own({ planId: plan.id }, () => store.savePlan(plan));
   else store.savePlan(plan);
-  const dispatches = contents.queued ? [] : await runPlans(c, store, t3, tracker, instances, threads, plan.id, undefined, currentConfig, decide);
+  const dispatches = contents.queued ? [] : await runPlans(c, store, runtime, tracker, instances, threads, plan.id, undefined, currentConfig, decide);
   return { plan, dispatches, started: dispatches.filter(d => d.reason === 'dispatched').length };
 }
 
@@ -2019,7 +2003,7 @@ function epicStartBlock(c: Config, epic: Pick<Epic, 'title' | 'archived'>, ticke
   return null;
 }
 // Reads run before the verdict, and the verdict and the saved plan share a synchronous step, so simultaneous starts make one plan.
-async function startEpic(c: Config, store: Store, t3: T3, tracker: Tracker, instances: Map<string, string>, threads: Thread[], options: CycleOptions, skip: Set<OverridableLimit>, decision: (reason: string, extra?: Record<string, unknown>) => Decision, currentConfig?: () => Config, decide?: ReturnType<Store['decisionRecorder']>): Promise<Decision> {
+async function startEpic(c: Config, store: Store, runtime: Runtime, tracker: Tracker, instances: Map<string, string>, threads: readonly RuntimeRun[], options: CycleOptions, skip: Set<OverridableLimit>, decision: (reason: string, extra?: Record<string, unknown>) => Decision, currentConfig?: () => Config, decide?: ReturnType<Store['decisionRecorder']>): Promise<Decision> {
   if (options.model && options.model !== 'auto' && !c.models.some(model => model.id === options.model)) throw new Error('Unknown model; select a configured model');
   // A start acts on fresh readings, never on the client's cached ones.
   const epic = (await epicCatalog(tracker, true)).find(epic => epic.id === options.epic);
@@ -2027,7 +2011,7 @@ async function startEpic(c: Config, store: Store, t3: T3, tracker: Tracker, inst
   const { tickets, restrictedCount } = await epicTree(c, tracker, epic.id, false, true);
   const block = epicStartBlock(c, epic, tickets, restrictedCount, activeEpicPlans(store).some(plan => plan.epic!.id === epic.id));
   if (block) return decision(block.reason, { epic: epic.id, ...block, ...(options.dryRun && planPreview({ tickets }, [])) });
-  const { plan, dispatches, started, preview } = await beginPlan(c, store, t3, tracker, instances, threads, options, skip, { epic: { id: epic.id, title: epic.title, restrictedCount }, tickets }, currentConfig, decide);
+  const { plan, dispatches, started, preview } = await beginPlan(c, store, runtime, tracker, instances, threads, options, skip, { epic: { id: epic.id, title: epic.title, restrictedCount }, tickets }, currentConfig, decide);
   if (preview) return decision('would-dispatch', { kind: 'epic', epic: epic.id, tickets, ...preview, dispatches, message: `Epic ${epic.title} would start with ${plural(tickets.length, 'ticket')}.` });
   return decision('plan-started', { epic: epic.id, planId: plan.id, plan: store.plan(plan.id), dispatches, message: `Epic ${epic.title} started: ${started} of ${plural(tickets.length, 'ticket')} running now, the rest as they unblock.` });
 }
@@ -2116,7 +2100,7 @@ function epicRows(c: Config, store: Store) {
 }
 
 // Advance every active chain: refresh ticket states, finish chains whose tickets are all done, start what can start within the run limits.
-export async function runPlans(c: Config, store: Store, t3: T3, tracker: Tracker, instances: Map<string, string>, threads: Thread[], only?: string, providerDriver?: string, currentConfig?: () => Config, decide = store.decisionRecorder({ workKind: 'chains', providerDriver })): Promise<Decision[]> {
+export async function runPlans(c: Config, store: Store, runtime: Runtime, tracker: Tracker, instances: Map<string, string>, threads: readonly RuntimeRun[], only?: string, providerDriver?: string, currentConfig?: () => Config, decide = store.decisionRecorder({ workKind: 'chains', providerDriver })): Promise<Decision[]> {
   const results: Decision[] = [], active = store.plans('active');
   if (!only) for (const id of planReadings.get(tracker)?.keys() ?? []) if (!active.some(p => p.id === id)) planReadings.get(tracker)!.delete(id);
   for (const original of active.filter(p => !only || p.id === only)) {
@@ -2137,14 +2121,14 @@ export async function runPlans(c: Config, store: Store, t3: T3, tracker: Tracker
     if (stored()?.state !== 'active') continue;
     // An Epic also waits for a good read of its members and for any tickets hidden from the factory.
     if (all.every(t => t.done) && !plan.epic?.error && !plan.epic?.restrictedCount) { plan.state = 'done'; plan.finishedAt = new Date().toISOString(); store.savePlan(plan); continue; }
-    results.push(...await dispatchPlan(c, store, t3, tracker, instances, threads, plan, { stored, continuation: !only, providerDriver, currentConfig, decide }));
+    results.push(...await dispatchPlan(c, store, runtime, tracker, instances, threads, plan, { stored, continuation: !only, providerDriver, currentConfig, decide }));
     if (plan.epic?.error) for (const t of plan.tickets) if (!t.done) t.note = plan.epic.error;
     if (stored()?.state === 'active') store.savePlan(plan);
   }
   return results;
 }
 // Preview uses the same admission gates as a real plan, with occupancy held only in memory.
-async function dispatchPlan(c: Config, store: Store, t3: T3, tracker: Tracker, instances: Map<string, string>, threads: Thread[], plan: Plan, {
+async function dispatchPlan(c: Config, store: Store, runtime: Runtime, tracker: Tracker, instances: Map<string, string>, threads: readonly RuntimeRun[], plan: Plan, {
   dryRun = false, stored = () => plan, continuation = false, providerDriver, currentConfig, decide,
 }: { dryRun?: boolean; stored?: () => Plan | undefined; continuation?: boolean; providerDriver?: string; currentConfig?: () => Config; decide?: ReturnType<Store['decisionRecorder']> }) {
   const results: Decision[] = [];
@@ -2174,7 +2158,7 @@ async function dispatchPlan(c: Config, store: Store, t3: T3, tracker: Tracker, i
       try {
         for (const preset of available) {
           stored();
-          const result = await dispatchOne(c, store, { manual: true, continuation, dryRun, agent: plan.agent, ticket: t.key, model: preset.id, provider: plan.provider, overrideLimits: plan.overrideLimits }, undefined, { t3, tracker, currentConfig, decide }, dryRun ? undefined : plan.id, preview);
+          const result = await dispatchOne(c, store, { manual: true, continuation, dryRun, agent: plan.agent, ticket: t.key, model: preset.id, provider: plan.provider, overrideLimits: plan.overrideLimits }, undefined, { runtime, tracker, currentConfig, decide }, dryRun ? undefined : plan.id, preview);
           results.push(preview ? dispatchPreview(result, t.key) : result);
           if (preview && result.reason === 'would-dispatch') break;
           const skipped = result.skipped as Skipped[] | undefined;
@@ -2244,18 +2228,19 @@ export function upNext(c: Config, store: Store, queue: Pick<Queue, 'ready' | 'sk
 
 // Re-read each provider's allowance without a full pass; a reading older than quota.maxAgeSeconds is refreshed.
 // Resolves false when a read failed or only a retained reading served. `instanceId` limits it to one provider.
-export async function refreshQuota(c: Config, store: Store, t3: T3, currentConfig = () => c, instanceId?: string) {
+export async function refreshQuota(c: Config, store: Store, runtime: Runtime, currentConfig = () => c, instanceId?: string) {
+  if (!runtime.provider) return true;
   const streams = JSON.parse(store.get('streams') ?? '[]') as ProviderStream[];
   const publish = streamUpdate(store, 'streams', streams.map(stream => stream.driver));
-  const identity = (config: Config) => JSON.stringify([config.t3, config.models, config.quota, config.enabled, config.concurrency, config.idleMinutes, config.monitoringTimeoutMinutes]);
+  const identity = (config: Config) => JSON.stringify([config.runtime, config.models, config.quota, config.enabled, config.concurrency, config.idleMinutes, config.monitoringTimeoutMinutes]);
   const startedWith = identity(c);
-  const instances = new Map((await backgroundRead(() => { return t3.providers(); })).map(p => [p.instanceId, p.driver]));
-  let threads: Thread[] = [], shellError: string | undefined;
-  try { threads = (await backgroundRead(() => t3.shell())).threads; }
+  const instances = new Map((await backgroundRead(() => { return runtime.providers(); })).map(p => [p.instanceId, p.driver]));
+  let threads: readonly RuntimeRun[] = [], shellError: string | undefined;
+  try { threads = (await backgroundRead(() => runtime.snapshot())).runs; }
   catch (error) { shellError = safeError(error); }
   let fresh = true, covered = !instanceId;
   const read = async (instance: string, ids: string[]) => {
-    const results = await backgroundRead(() => readModelQuotas(t3, c, store.instanceReservations(instance), ids, false, true));
+    const results = await backgroundRead(() => readModelQuotas(runtime, c, store.instanceReservations(instance), ids, false, true));
     if (!instanceId || instance === instanceId) fresh &&= results.every(result => result.quota && !result.quota.retained);
     return results;
   };
@@ -2267,10 +2252,10 @@ export async function refreshQuota(c: Config, store: Store, t3: T3, currentConfi
     // A dispatch/queue refusal belongs to admission, rather than the model evaluator.
     const admission = !previousReasons.includes(stream.reason) && stream.reason !== stream.quotaError && !['ready', 'disabled', 'provider-disabled', 'provider-running', 'no-eligible-model', 'quota-exhausted', 'quota-budget'].includes(stream.reason) ? stream.reason : undefined;
     let results: Awaited<ReturnType<typeof readModelQuotas>> = [];
-    const evaluatedProviders = new Map<string, ReturnType<T3['peekProvider']>>();
+    const evaluatedProviders = new Map<string, RuntimeProvider | undefined>();
     for (const instance of new Set(presets.map(preset => preset.model.instanceId))) {
       results.push(...await read(instance, presets.filter(preset => preset.model.instanceId === instance).map(preset => preset.id)));
-      evaluatedProviders.set(instance, t3.peekProvider(instance));
+      evaluatedProviders.set(instance, runtime.peekProvider?.(instance));
     }
     const providerConstraint = () => {
       const busy = busyProviders(store.activeJobs(), threads, instances, c.monitoringTimeoutMinutes, c.concurrency);
@@ -2279,13 +2264,13 @@ export async function refreshQuota(c: Config, store: Store, t3: T3, currentConfi
     let constraint = providerConstraint();
     let activity = shellError;
     if (!constraint && presets.some(preset => preset.automatic)) {
-      try { if (!shellError && idleBlocked(c, await personalActivity(t3, threads, store.jobs(), store, c.monitoringTimeoutMinutes, stream.driver, instances))) activity = 'waiting-for-idle'; }
+      try { if (!shellError && idleBlocked(c, await personalActivity(runtime, threads, store.jobs(), store, c.monitoringTimeoutMinutes, stream.driver, instances))) activity = 'waiting-for-idle'; }
       catch (error) { activity = safeError(error); }
     }
     constraint = providerConstraint();
     // Events received during another model/activity read remain authoritative at publication.
     results = results.map(result => {
-      const preset = presets.find(preset => preset.id === result.id)!, current = t3.peekProvider(preset.model.instanceId);
+      const preset = presets.find(preset => preset.id === result.id)!, current = runtime.peekProvider?.(preset.model.instanceId);
       const changed = JSON.stringify(current) !== JSON.stringify(evaluatedProviders.get(preset.model.instanceId));
       if (!changed && 'error' in result) return result;
       const snapshot = changed ? current : result.snapshot;

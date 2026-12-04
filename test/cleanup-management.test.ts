@@ -1,3 +1,4 @@
+import { mockT3, v2Thread, v2Projection } from './v2-fixture.ts';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import test from 'node:test';
@@ -12,9 +13,8 @@ import { Store, type Job } from '../src/store.ts';
 import { cleanupNextWorkspace } from '../src/scheduler.ts';
 import { inspectWorkspace, removeWorkspace } from '../src/workspace.ts';
 import type { Config } from '../src/config.ts';
-import type { T3 } from '../src/clients.ts';
+import type { T3 } from '../src/t3/clients.ts';
 import type { Tracker } from '../src/tracker.ts';
-import { v2Thread, v2Projection } from './v2-fixture.ts';
 
 function fixture() {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'cleanup-manager-'))), repo = join(dir, 'repo'), path = join(dir, 'tree'); mkdirSync(repo);
@@ -22,13 +22,13 @@ function fixture() {
   git('init', '-q', '-b', 'main'); writeFileSync(join(repo, '.gitignore'), 'ignored\n'); writeFileSync(join(repo, 'file'), 'released\n'); git('add', '.'); git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'released');
   git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD')); git('remote', 'add', 'origin', repo); git('worktree', 'add', '-qb', 'feat/FIX-1', path);
   let store = new Store(join(dir, 'state'));
-  const c = { enabled: false, monitoringTimeoutMinutes: 30, projects: [{ trackerProjectId: 'p', t3Id: 't3', repoPath: repo, baseBranch: 'main', doneStatuses: ['done'] }] } as Config;
+  const c = { enabled: false, monitoringTimeoutMinutes: 30, projects: [{ trackerProjectId: 'p', runtimeProjectId: 't3', repoPath: repo, baseBranch: 'main', doneStatuses: ['done'] }] } as Config;
   let threads: ReturnType<typeof v2Thread>[] = [], removeCalls = 0, detachCalls = 0, unknown = false, queued = false, removeError = false, lostAfter = false;
   let onShell: (() => void) | undefined, terminalList: any[] = []; const closes: { threadId: string; terminalId: string }[] = [];
-  const t3 = { shell: async () => { onShell?.(); if (unknown) throw { _tag: 'EnvironmentAuthorizationError', detail: 'Missing terminal:read scope' }; return { threads, projects: [{ id: 't3', workspaceRoot: repo }] }; },
+  const t3 = mockT3({ shell: async () => { onShell?.(); if (unknown) throw { _tag: 'EnvironmentAuthorizationError', detail: 'Missing terminal:read scope' }; return { threads, projects: [{ id: 't3', workspaceRoot: repo }] }; },
     request: async (url: string) => ({ projection: v2Projection(threads.find(t => url.includes(`/threads/${t.id}/`))!, { runs: queued ? [{ status: 'queued' }] : [], runtimeRequests: [], messages: [], providerThreads: [], subagents: [] }) }),
     terminals: async () => terminalList, closeTerminal: async (threadId: string, terminalId: string) => { closes.push({ threadId, terminalId }); terminalList = terminalList.filter(t => t.terminalId !== terminalId); }, dispatch: async (command: any) => { detachCalls++; const thread = threads.find(t => t.id === command.threadId)!; assert.equal(command.expectedWorktreePath, thread.worktreePath); thread.worktreePath = thread.branch = null; },
-  } as unknown as T3;
+  });
   // Removal moves the directory aside; the fixture counts and fails that move the way a lost RPC response used to.
   const realRename = fs.promises.rename;
   fs.promises.rename = async (from, to) => { removeCalls++; if (removeError) throw new Error('Removal failed'); await realRename(from, to); if (lostAfter) { git('worktree', 'prune'); throw new Error('Result lost after removal'); } };
@@ -57,7 +57,7 @@ test('read-only inventory includes orphan, shared, missing and cleaned records; 
   const f = fixture(); try {
     f.owners(2); const j = f.job(); f.store.save(j);
     const missing = { ...j, id: 'old', threadId: 'old', thread: undefined, workspaceCleanup: { path: join(f.dir, 'absent'), branch: 'old', head: f.git('rev-parse', 'HEAD') }, workspaceCleanedAt: '2026-01-03T00:00:00Z' }; f.store.save(missing);
-    f.c.projects.push({ ...f.c.projects[0], trackerProjectId: 'broken', t3Id: 'broken', repoPath: join(f.dir, 'not-repository') });
+    f.c.projects.push({ ...f.c.projects[0], trackerProjectId: 'broken', runtimeProjectId: 'broken', repoPath: join(f.dir, 'not-repository') });
     const result = await cleanupInventory(f.c, f.store, f.t3, 0, 100);
     assert.equal(result.items.find(i => i.path === f.path)!.ownership, 'shared');
     assert.equal(result.items.find(i => i.path.endsWith('/absent'))!.state, 'complete');
@@ -272,7 +272,7 @@ test('workflow views separate retained directories from protected and historical
 
 test('disk inventory identifies shared filesystems instead of presenting free space as separate per-repository capacity', async () => {
   const f = fixture(), other = fixture(); try {
-    f.c.projects.push({ ...other.c.projects[0], trackerProjectId: 'other', t3Id: 'other' });
+    f.c.projects.push({ ...other.c.projects[0], trackerProjectId: 'other', runtimeProjectId: 'other' });
     const result = await cleanupInventory(f.c, f.store, f.t3);
     const filesystems = result.filesystems;
     assert.equal(filesystems.length, 1, 'two repositories on the same filesystem have one disk-space observation');
@@ -460,7 +460,7 @@ test('maintained cleanup inventory survives restart and serves filters without f
     await refreshCleanupCatalog(f.c, f.store, f.t3);
     const observed = readCleanupCatalog(f.c, f.store).checkedAt;
     job.state = 'complete'; f.store.save(job); f.restart();
-    t.mock.method(f.t3, 'shell', async () => { assert.fail('cached page reads cannot call T3'); });
+    t.mock.method(f.t3, 'snapshot', async () => { assert.fail('cached page reads cannot call the runtime'); });
     t.mock.method(f.store, 'jobs', () => { assert.fail('cached page reads cannot deserialize historical dispatch commands'); });
     t.mock.method(fs, 'realpathSync', () => { assert.fail('cached page reads cannot resolve filesystem paths'); }); syncBuiltinESMExports();
     try {
@@ -558,7 +558,7 @@ test('manual deletion closes idle T3 shells but never a terminal running a comma
 
 test('automatic maintenance finalizes a finished job whose worktree is gone instead of retrying it forever', async () => {
   const f = fixture(); try {
-    const absent = join(f.dir, 'absent'), noShell = { shell: async () => { throw new Error('Nothing to verify for a vanished worktree'); } } as unknown as T3;
+    const absent = join(f.dir, 'absent'), noShell = mockT3({ shell: async () => { throw new Error('Nothing to verify for a vanished worktree'); } });
     const ghost = { ...f.job(), id: 'ghost', state: 'dismissed' as const, dismissedAt: '2026-01-02T00:00:00Z', thread: { ...f.job().thread!, worktreePath: absent } };
     const orphaned = { ...ghost, id: 'orphaned', projectId: 'removed-project' };
     f.store.save(ghost); f.store.save(orphaned);

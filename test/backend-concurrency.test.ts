@@ -1,5 +1,5 @@
-import { v2Thread } from './v2-fixture.ts';
-import { T3 } from '../src/clients.ts';
+import { projectRuns, v2Thread } from './v2-fixture.ts';
+import { T3 } from '../src/t3/clients.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -147,7 +147,7 @@ test('simultaneous requests for the same ticket submit exactly one launch', asyn
 
 for (const manual of [true, false]) test(`connection preflight failure leaves no launch reservation: manual=${manual}`, async t => {
   const f = dispatchFixture(t);
-  writeFileSync(f.c.t3.credentialFile, JSON.stringify({ token: 'fixture-token' }));
+  writeFileSync(f.c.runtime.credentialFile, JSON.stringify({ token: 'fixture-token' }));
   t.mock.method(f.t3, 'socketUrl', async () => { throw new Error('Fixture connection preflight failed'); });
   t.mock.method(f.t3, 'launch', T3.prototype.launch);
   if ('prepareLaunch' in f.t3) t.mock.method(f.t3, 'prepareLaunch', T3.prototype.prepareLaunch);
@@ -291,7 +291,7 @@ test('racing automatic passes reserve the last provider slot exactly once', asyn
   f.tasks.push(f.task('second', 3, 'todo'));
   let reads = 0;
   f.hooks.quota = async refresh => { if (refresh && ++reads <= 2) { if (reads === 2) both.resolve(); await release.promise; } };
-  const runs = [1, 3].map(number => cycle(f.c, f.store, { ticket: `FIX-${number}` }, { t3: f.t3, tracker: f.kanvil }));
+  const runs = [1, 3].map(number => cycle(f.c, f.store, { ticket: `FIX-${number}` }, { runtime: f.t3, tracker: f.kanvil }));
   try { await both.promise; } finally { release.resolve(); await Promise.all(runs); }
   assert.equal(f.launches.length, 1);
   assert.equal(f.store.jobs().filter(job => job.state === 'dispatching').length, 1);
@@ -459,20 +459,23 @@ test('streamed thread counters do not restart all backend domains', async t => {
   t.mock.method(f.internal, 'wake', (reason: string) => wakes.push(reason));
   t.mock.method(f.t3, 'invalidateShell', () => { invalidations++; });
   t.mock.timers.enable({ apis: ['setTimeout'] });
+  let emit!: (item: unknown) => void;
+  t.mock.method(f.t3, 'subscribe', async (callback: typeof emit) => { emit = callback; });
+  await f.t3.subscribeChanges((change) => f.internal.onRuntimeChange(change), new AbortController().signal);
   const thread = v2Thread({ id: 'streaming', status: 'running', activeRunId: 'run' });
-  f.internal.onShellItem({ kind: 'thread.updated', thread }); t.mock.timers.tick(25);
+  emit({ kind: 'thread.updated', thread }); t.mock.timers.tick(25);
   for (let n = 0; n < 100; n++) {
-    f.internal.onShellItem({ kind: 'thread.updated', thread: { ...thread, updatedAt: new Date(n).toISOString(), itemCount: n, visibleItemCount: n, latestVisibleMessage: { text: `Token ${n}` }, lastVisitedAt: new Date(n).toISOString(), opens: n } });
+    emit({ kind: 'thread.updated', thread: { ...thread, updatedAt: new Date(n).toISOString(), itemCount: n, visibleItemCount: n, latestVisibleMessage: { text: `Token ${n}` }, lastVisitedAt: new Date(n).toISOString(), opens: n } });
     t.mock.timers.tick(25);
   }
   assert.deepEqual(wakes, ['t3'], 'streaming content and visit counters must not continuously restart expensive scheduling and collection');
   assert.equal(invalidations, 101, 'manual final reads must still see the latest shell');
   const waiting = { ...thread, status: 'waiting', pendingRuntimeRequest: { kind: 'user_input', createdAt: new Date().toISOString() } };
-  f.internal.onShellItem({ kind: 'thread.updated', thread: waiting });
+  emit({ kind: 'thread.updated', thread: waiting });
   t.mock.timers.tick(25);
   assert.deepEqual(wakes, ['t3', 't3'], 'a real run or human-request transition still wakes work immediately');
-  f.internal.onShellItem({ kind: 'thread.removed', threadId: 'streaming' }); t.mock.timers.tick(25);
-  f.internal.onShellItem({ kind: 'thread.updated', thread: waiting }); t.mock.timers.tick(25);
+  emit({ kind: 'thread.removed', threadId: 'streaming' }); t.mock.timers.tick(25);
+  emit({ kind: 'thread.updated', thread: waiting }); t.mock.timers.tick(25);
   assert.deepEqual(wakes, ['t3', 't3', 't3', 't3'], 'a removed thread keeps no wake identity, so its return is a change');
 });
 
@@ -531,11 +534,31 @@ test('manual Codex dispatch does not read activity for an idle rule it never enf
   assert.equal(result.reason, 'dispatched');
 });
 
+test('a runtime without quota reporting admits up to its provider slot limit', async t => {
+  const f = dispatchFixture(t);
+  f.c.concurrency.codex = 2;
+  f.tasks.splice(0, f.tasks.length, ...[1, 2, 3].map(n => f.task(`task-${n}`, n, 'todo')));
+  f.relations.length = 0;
+  writeFileSync(process.env.T3_FACTORY_CONFIG!, JSON.stringify(f.c));
+  const { usageLimits, ...provider } = f.provider();
+  const runtime = new Proxy(f.t3, { get(target, key) {
+    if (key === 'provider') return undefined;
+    if (key === 'providers') return async () => [provider];
+    if (key === 'peekProvider') return () => provider;
+    const value = Reflect.get(target, key);
+    return typeof value === 'function' ? value.bind(target) : value;
+  } });
+  const start = (n: number) => cycle(f.c, f.store, { manual: true, model: 'sol', ticket: `FIX-${n}` }, { runtime, tracker: f.kanvil });
+  for (const n of [1, 2]) await assert.doesNotReject(async () => assert.equal((await start(n)).reason, 'dispatched'), 'a free provider slot admits a run without quota');
+  assert.match(String((await start(3)).message), /provider-running/);
+  assert.equal(f.launches.length, 2);
+});
+
 test('an agent Codex dispatch waits for the idle rule a manual one waives', async t => {
   const f = dispatchFixture(t);
   f.threads.push(v2Thread({ id: 'personal', projectId: 'FIX', providerInstanceId: 'codex', modelSelection: { instanceId: 'codex', model: 'fixture-sol' }, status: 'completed', activeRunId: null, updatedAt: new Date().toISOString(), latestUserMessageAt: new Date().toISOString() }));
   t.mock.method(f.t3, 'detail', async () => ({ messages: [], responses: [] }));
-  const result = await cycle(f.c, f.store, { manual: true, agent: true, model: 'sol', ticket: 'FIX-1' }, { t3: f.t3, tracker: f.kanvil });
+  const result = await cycle(f.c, f.store, { manual: true, agent: true, model: 'sol', ticket: 'FIX-1' }, { runtime: f.t3, tracker: f.kanvil });
   assert.equal(result.reason, 'plan-started', 'held by the idle rule, the request waits as a queued run');
   assert.equal(f.launches.length, 0);
 });
@@ -545,7 +568,7 @@ test('an agent chain start keeps the idle rule for the launches it starts at onc
   f.tasks[1].status = 'todo';
   f.threads.push(v2Thread({ id: 'personal', projectId: 'FIX', providerInstanceId: 'codex', modelSelection: { instanceId: 'codex', model: 'fixture-sol' }, status: 'completed', activeRunId: null, updatedAt: new Date().toISOString(), latestUserMessageAt: new Date().toISOString() }));
   t.mock.method(f.t3, 'detail', async () => ({ messages: [], responses: [] }));
-  const result = await cycle(f.c, f.store, { manual: true, agent: true, model: 'sol', ticket: 'FIX-1', chain: 'all' }, { t3: f.t3, tracker: f.kanvil });
+  const result = await cycle(f.c, f.store, { manual: true, agent: true, model: 'sol', ticket: 'FIX-1', chain: 'all' }, { runtime: f.t3, tracker: f.kanvil });
   assert.equal(result.reason, 'plan-started');
   assert.equal(f.launches.length, 0, 'the runnable blocker waits for idle time');
 });
@@ -553,10 +576,10 @@ test('an agent chain start keeps the idle rule for the launches it starts at onc
 test('warm unnamed selection uses prepared queue hints and validates only the selected ticket', async t => {
   const f = dispatchFixture(t);
   const { inventory, upNext } = await import('../src/scheduler.ts');
-  const queue = await inventory(f.c, f.kanvil, f.threads, [], f.store);
+  const queue = await inventory(f.c, f.kanvil, projectRuns(f.threads), [], f.store);
   f.store.set('upNext', JSON.stringify(upNext(f.c, f.store, queue)));
   t.mock.method(f.kanvil, 'tasks', async () => { assert.fail('warm unnamed starts must not rescan project inventories'); });
-  const result = await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: '' }, { t3: f.t3, tracker: f.kanvil, backgroundInventory: true });
+  const result = await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: '' }, { runtime: f.t3, tracker: f.kanvil, backgroundInventory: true });
   assert.equal(result.reason, 'dispatched');
   assert.equal(result.ticket, 'FIX-1');
   assert.equal(f.launches.length, 1);
@@ -567,7 +590,7 @@ for (const manual of [true, false]) test(`standalone passes refresh persisted hi
   f.tasks[0].status = 'done';
   f.store.set('upNext', JSON.stringify(upNext(f.c, f.store, await inventory(f.c, f.kanvil, [], [], f.store))));
   f.tasks[0].status = 'todo';
-  const result = await cycle(f.c, f.store, manual ? { manual: true, model: 'sol', ticket: '' } : {}, { t3: f.t3, tracker: f.kanvil });
+  const result = await cycle(f.c, f.store, manual ? { manual: true, model: 'sol', ticket: '' } : {}, { runtime: f.t3, tracker: f.kanvil });
   assert.equal(result.reason, 'dispatched');
   assert.equal(f.store.jobs()[0].ticketKey, 'FIX-1', 'newly eligible tickets must beat discovery and cannot be hidden by an old empty projection');
 });
@@ -576,9 +599,9 @@ test('an upstream admission cannot erase the background inventory used by unname
   const f = dispatchFixture(t), { inventory, upNext } = await import('../src/scheduler.ts');
   const catalogue = JSON.stringify(upNext(f.c, f.store, await inventory(f.c, f.kanvil, [], [], f.store)));
   f.store.set('upNext', catalogue);
-  await cycle(f.c, f.store, {}, { t3: f.t3, tracker: f.kanvil, workKind: 'upstream', backgroundInventory: true });
+  await cycle(f.c, f.store, {}, { runtime: f.t3, tracker: f.kanvil, workKind: 'upstream', backgroundInventory: true });
   assert.equal(f.store.get('upNext'), catalogue, 'only the background inventory publisher may replace its catalogue');
-  const result = await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: '' }, { t3: f.t3, tracker: f.kanvil, backgroundInventory: true });
+  const result = await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: '' }, { runtime: f.t3, tracker: f.kanvil, backgroundInventory: true });
   assert.equal(result.reason, 'dispatched', 'the next unnamed start must still find its prepared ticket');
   assert.equal(result.ticket, 'FIX-1');
 });
@@ -589,7 +612,7 @@ test('prepared admission reads label occupancy once instead of reloading jobs fo
   f.store.set('upNext', JSON.stringify(upNext(f.c, f.store, await inventory(f.c, f.kanvil, [], [], f.store))));
   let reads = 0; const summaries = f.store.jobSummaries.bind(f.store);
   t.mock.method(f.store, 'jobSummaries', () => { reads++; return summaries(); });
-  const result = await cycle(f.c, f.store, {}, { t3: f.t3, tracker: f.kanvil, backgroundInventory: true, deferReconcile: true, deferCleanup: true });
+  const result = await cycle(f.c, f.store, {}, { runtime: f.t3, tracker: f.kanvil, backgroundInventory: true, deferReconcile: true, deferCleanup: true });
   assert.equal(result.reason, 'dispatched');
   assert.ok(reads <= 20, `200 extra hints must not amplify ledger reads; observed ${reads}`);
   assert.equal(f.launches.length, 1);
@@ -600,8 +623,8 @@ test('background inventory indexes an immutable shell instead of rescanning it p
   for (let i = 3; i < 43; i++) f.tasks.push(f.task(`indexed-${i}`, i, 'todo'));
   const thread = v2Thread({ projectId: 'FIX', title: 'Unrelated session', branch: null }); Object.freeze(thread.lineage); Object.freeze(thread);
   let scans = 0;
-  const threads = new Proxy(Object.freeze([thread]), { get(target, property, receiver) { if (property === '0') scans++; return Reflect.get(target, property, receiver); } });
-  const queue = await inventory(f.c, f.kanvil, threads as unknown as Parameters<typeof inventory>[2], [], f.store);
+  const threads = new Proxy(projectRuns(Object.freeze([thread])), { get(target, property, receiver) { if (property === '0') scans++; return Reflect.get(target, property, receiver); } });
+  const queue = await inventory(f.c, f.kanvil, threads, [], f.store);
   assert.equal(queue.ready.length, 41);
   assert.ok(scans <= 4, `candidate count must not amplify full-shell scans; observed ${scans}`);
 });
@@ -609,7 +632,7 @@ test('background inventory indexes an immutable shell instead of rescanning it p
 test('a warm service uses its GitHub connection instead of spawning the CLI for PR checks', async t => {
   const f = dispatchFixture(t); let reads = 0;
   writeFileSync(join(f.dir, 'gh'), '#!/bin/sh\necho "Unexpected GitHub CLI process on warm dispatch" >&2\nexit 1\n', { mode: 0o755 });
-  const clients = { t3: f.t3, tracker: f.kanvil, github: { pullRequests: async () => { reads++; return []; } } };
+  const clients = { runtime: f.t3, tracker: f.kanvil, github: { pullRequests: async () => { reads++; return []; } } };
   await assert.doesNotReject(async () => { assert.equal((await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: 'FIX-1' }, clients)).reason, 'dispatched'); }, 'a connected service must not invoke the GitHub CLI for fresh PR reads');
   assert.ok(reads > 0); assert.equal(f.launches.length, 1);
 });
@@ -620,7 +643,7 @@ test('queued fresh repo reads coalesce but a later request cannot reuse a read a
   f.store.set('upNext', JSON.stringify(upNext(f.c, f.store, await inventory(f.c, f.kanvil, [], [], f.store))));
   const initial = Promise.withResolvers<Awaited<ReturnType<GitHub['pullRequests']>>>(), late = Promise.withResolvers<Awaited<ReturnType<GitHub['pullRequests']>>>(), both = deferred(), later = deferred();
   let reads = 0, second: Promise<any> | undefined, third: Promise<any> | undefined;
-  const clients = { t3: f.t3, tracker: f.kanvil, backgroundInventory: true, github: { pullRequests: async () => { reads++; return reads === 1 ? initial.promise : late.promise; } } };
+  const clients = { runtime: f.t3, tracker: f.kanvil, backgroundInventory: true, github: { pullRequests: async () => { reads++; return reads === 1 ? initial.promise : late.promise; } } };
   const run = (context: ReadContext) => context.run(() => cycle(f.c, f.store, { manual: true, model: 'sol', ticket: '', dryRun: true }, clients));
   const now = Date.now();
   let time = now; t.mock.method(Date, 'now', () => time);
@@ -649,7 +672,7 @@ test('a live T3 ownership change during final reads blocks reservation', async t
   f.hooks.read = async (name, id, final) => { if (final && name === 'ticket' && id === 'root') appeared = true; };
   Object.defineProperty(f.t3, 'peekShell', { configurable: true, value: () => appeared ? {
     threads: [v2Thread({ id: 'external-start', projectId: 'FIX', title: 'Working on FIX-1', status: 'running', activeRunId: 'external-run' })], archivedThreads: [],
-    projects: f.c.projects.map(project => ({ id: project.t3Id, title: project.name, workspaceRoot: project.repoPath })),
+    projects: f.c.projects.map(project => ({ id: project.runtimeProjectId, title: project.name, workspaceRoot: project.repoPath })),
   } : undefined });
   assert.equal((await f.run()).reason, 'ticket-order-or-eligibility-changed');
   assert.equal(f.launches.length, 0); assert.equal(f.store.jobs().length, 0);
@@ -657,7 +680,7 @@ test('a live T3 ownership change during final reads blocks reservation', async t
 
 test('losing a live T3 projection forces a current fallback before reservation', async t => {
   const f = dispatchFixture(t); let lost = false;
-  const projects = f.c.projects.map(project => ({ id: project.t3Id, title: project.name, workspaceRoot: project.repoPath }));
+  const projects = f.c.projects.map(project => ({ id: project.runtimeProjectId, title: project.name, workspaceRoot: project.repoPath }));
   Object.defineProperty(f.t3, 'peekShell', { configurable: true, value: () => lost ? undefined : { threads: [], archivedThreads: [], projects } });
   f.hooks.read = async (name, id, final) => { if (final && name === 'ticket' && id === 'root') lost = true; };
   const shell = f.t3.shell.bind(f.t3);
@@ -709,7 +732,7 @@ test('prepared selection rechecks selected-repository branches and moves to the 
   execFileSync('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--allow-empty', '-qm', 'fixture']);
   execFileSync('git', ['-C', repo, 'branch', 'fix/FIX-1-existing']);
   t.mock.method(f.kanvil, 'tasks', async () => { assert.fail('stale hints must not trigger a queue-wide scan'); });
-  const result = await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: '' }, { t3: f.t3, tracker: f.kanvil, backgroundInventory: true });
+  const result = await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: '' }, { runtime: f.t3, tracker: f.kanvil, backgroundInventory: true });
   assert.equal(result.reason, 'dispatched'); assert.equal(result.ticket, 'FIX-3', 'a newly conflicting branch must prevent the old hint from launching');
   assert.equal(f.launches.length, 1);
 });
@@ -761,10 +784,10 @@ test('an unnamed start skips a hint whose fresh labels hit an occupied slot', as
   f.c.concurrency.codex = 2;
   f.c.projects[0].labelLimits = { app: 1 }; writeFileSync(process.env.T3_FACTORY_CONFIG!, JSON.stringify(f.c));
   const app = f.task('occupied-app', 3, 'todo'); app.labels!.push({ name: 'app' }); f.tasks.push(app, f.task('other-web', 4, 'todo'));
-  assert.equal((await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: 'FIX-3' }, { t3: f.t3, tracker: f.kanvil })).reason, 'dispatched');
+  assert.equal((await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: 'FIX-3' }, { runtime: f.t3, tracker: f.kanvil })).reason, 'dispatched');
   f.store.set('upNext', JSON.stringify(upNext(f.c, f.store, await inventory(f.c, f.kanvil, [], f.store.jobs(), f.store))));
   f.tasks[0].labels!.push({ name: 'app' }); // The prepared hint predates this native metadata change.
-  const result = await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: '' }, { t3: f.t3, tracker: f.kanvil, backgroundInventory: true });
+  const result = await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: '' }, { runtime: f.t3, tracker: f.kanvil, backgroundInventory: true });
   assert.equal(result.reason, 'dispatched'); assert.equal(result.ticket, 'FIX-4');
   assert.equal(f.store.jobs().filter(job => job.labels?.includes('app')).length, 1);
 });
@@ -832,11 +855,11 @@ test('quota recovery runs one bounded backoff per provider, ends on a fresh read
 
   // Replacing the T3 connection disposes the old lifecycle and ignores its client.
   t.mock.method(T3.prototype, 'subscribe', async () => {});
-  const old = f.t3; f.internal.connectT3(f.c);
+  const old = f.t3; f.internal.connectRuntime(f.c);
   assert.equal(f.internal.quotaRecovery.size, 0);
   old.onQuota!('codex', false); assert.equal(f.internal.quotaRecovery.size, 0, 'a retired client cannot start recovery');
   await step(60_000); assert.equal(probes.length, settled + 2);
-  f.internal.t3.onQuota('codex', false); assert.equal(f.internal.quotaRecovery.size, 1);
+  f.internal.runtime.onQuota('codex', false); assert.equal(f.internal.quotaRecovery.size, 1);
   await f.service.stop();
   assert.equal(f.internal.quotaRecovery.size, 0, 'shutdown disposes recovery timers');
 });
@@ -849,7 +872,7 @@ test('two simultaneous Epic starts make one plan', async t => {
   f.c.concurrency.codex = 2; writeFileSync(process.env.T3_FACTORY_CONFIG!, JSON.stringify(f.c));
   let arrivals = 0;
   f.hooks.epics = async () => { if (++arrivals === 2) gate.resolve(); await gate.promise; };
-  const start = () => cycle(f.c, f.store, { manual: true, epic: 'epic', model: 'auto', overrideLimits: ['idle', 'reserve', 'labels'] } as any, { t3: f.t3, tracker: f.kanvil });
+  const start = () => cycle(f.c, f.store, { manual: true, epic: 'epic', model: 'auto', overrideLimits: ['idle', 'reserve', 'labels'] } as any, { runtime: f.t3, tracker: f.kanvil });
   const results = await Promise.all([start(), start()]);
   assert.deepEqual(results.map(result => result.reason).toSorted(), ['epic-already-running', 'plan-started']);
   assert.equal(f.store.plans().length, 1);
@@ -866,7 +889,7 @@ test('an Epic started during an automatic pass final validation takes the ticket
     started = true;
     f.store.savePlan({ id: 'running', createdAt: new Date().toISOString(), epic: { id: 'epic', title: 'Launch' }, tickets: [{ id: 'a', key: 'FIX-1', title: 'Fixture', projectId: 'FIX', status: 'todo', priority: 'high', createdAt: '2026-01-01', runnable: true, blockedBy: [], done: false }], model: 'sol', overrideLimits: [], state: 'active' });
   };
-  const result = await cycle(f.c, f.store, {}, { t3: f.t3, tracker: f.kanvil, workKind: 'tickets' });
+  const result = await cycle(f.c, f.store, {}, { runtime: f.t3, tracker: f.kanvil, workKind: 'tickets' });
   assert.equal(started, true);
   assert.equal(f.launches.length, 0, JSON.stringify(result));
 });

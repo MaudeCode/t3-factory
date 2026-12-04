@@ -31,7 +31,8 @@ Opening a Store upgrades the job-source index trigger in a transaction. Saving a
 | `src/service.ts`, `src/control.ts` | The long-lived scheduler, its triggers, and the control socket |
 | `src/config.ts`, `src/settings.ts` | Configuration validation and edits |
 | `src/models.ts`, `src/policy.ts` | Quota and eligibility decisions |
-| `src/clients.ts`, `src/rpc.ts` | T3 integration |
+| `src/runtime.ts` | Agent runtime contract and implementation selection |
+| `src/t3/` | T3 Code HTTP, RPC, run state and milestone integration |
 | `src/tracker.ts` | The tracker boundary: `Tracker`, its optional capabilities, and the tracker-neutral `Ticket` |
 | `src/kanvil.ts`, `src/trackers.ts` | The Kanvil tracker, and the registry that opens the configured tracker and supplies its prompt rules |
 | `src/github-client.ts` | Service-owned GitHub PR read connection |
@@ -312,7 +313,15 @@ The side panel shows an Epic as well as a ticket. `panel()` in `web/lib/router.j
 
 Checks capture their domain, provider and durable sequence before reading external state. Successes and failures share the same `Store.decisionRecorder`, including nested dispatches. The existing `lastDecision`, `upstreamDecision` and `chainDecision` records retain each lane's latest outcome. An older completion cannot replace a newer completion in that lane. Status projects unresolved failures first, then the ticket/manual outcome, then the latest background outcome. Background successes cannot clear another lane's failure or replace a manual result; recovery in the failing lane retires its warning and retains the failure in the journal. Restart or elapsed time alone never clears a failure. Legacy global errors without provenance recover conservatively: a fresh successful shell/provider preflight retires an older `t3.shell failed` or `t3.providers failed` warning, since every check reads that shared boundary. Unclassified legacy failures remain until a ticket check replaces them. Legacy successful ticket/manual outcomes are preserved. `test/backend-concurrency.test.ts` covers paused upstream recovery, chain/ticket checks, independent providers, manual outcomes, stale completions and persisted legacy state using fixture-owned SQLite and synthetic T3 reads.
 
-## T3 compatibility
+## Agent runtime
+
+The scheduler and service consume `Runtime` in `src/runtime.ts`. It supplies project and provider catalogs, immutable run snapshots, conversation reads, change notifications, and workspace controls. Runtime implementations interpret their own protocol and classify each run as `executing`, `waiting-on-human`, `settled`, or `orphaned`. Monitor expiry, local commands and personal provider activity have separate queries because they affect scheduling in different ways. The runtime registry selects the implementation from `runtime.kind` and provides its display name, prompt wording and milestone receiver.
+
+A prepared launch checks its connection before submission. Factory assigns the job's run identity and branch and persists its opaque launch command before calling the runtime. The launch receipt returns that identity, the branch and any worktree path known to the runtime. Live snapshots confirm ownership and liveness even if the launch reply was lost. Cleanup still requires a fresh runtime-owned idle check before changing a binding or removing a workspace.
+
+Quota reporting is optional. A runtime without a quota reader supplies a provider catalog and uses the configured simultaneous-run limit without quota windows. A runtime with a quota reader retains the existing refresh, reservation and allowance checks. Missing or unusable readings in T3 still fail closed. Inbox triage runs Claude directly and requires a quota reader to protect that separate subscription usage.
+
+### T3 compatibility
 
 The integration uses application APIs that can change between T3 builds. Matching the T3 product name or having a provider signed in is not enough. The current client speaks T3 orchestration protocol v2 and requires:
 
@@ -322,7 +331,7 @@ The integration uses application APIs that can change between T3 builds. Matchin
 - Effect RPC methods `server.probe`, `server.getConfig`, `server.refreshProviders`, `subscribeServerConfig`, `orchestration.subscribeShell`, `orchestration.launchThread`, `orchestration.dispatchCommand`, `subscribeTerminalMetadata` (stream; the first event is a terminal snapshot), and `terminal.close`.
 - The `terminal:read` scope on the scheduler credential for `subscribeTerminalMetadata`, and `terminal:operate` for `terminal.close`. Without `terminal:read`, workspace cleanup stops with `EnvironmentAuthorizationError`.
 - Provider model metadata and usage windows with timestamps, remaining-window information, and reset times.
-- Thread launch input and the public `run.interrupt` and `thread.pull-request.watch` commands compatible with the payloads in `src/clients.ts`.
+- Thread launch input and the public `run.interrupt` and `thread.pull-request.watch` commands compatible with the payloads in `src/t3/clients.ts`.
 
 T3 hosts that predate protocol negotiation (v1) are not supported. When T3 rejects the protocol header, the client reads `/.well-known/t3/environment` and reports `T3 orchestration protocol mismatch` with the version the server requires.
 

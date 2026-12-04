@@ -1,101 +1,20 @@
 import type { Ticket } from './tracker.ts';
 import { z } from 'zod';
+import type { RuntimeRun } from './runtime.ts';
 import type { ModelPreset } from './config.ts';
 
 export const ticketStatuses = ['backlog', 'todo', 'in_progress', 'in_review', 'done', 'cancelled'] as const;
 
-// T3 orchestration protocol v2 thread shell. `status` is the latest run's status, or idle before any run.
-const activeStatuses = ['preparing', 'queued', 'starting', 'running'] as const;
-const stoppedStatuses = ['failed', 'interrupted', 'cancelled', 'rolled_back'] as const;
-const at = z.iso.datetime({ offset: true });
-export const threadSchema = z.object({
-  id: z.string(), projectId: z.string(), title: z.string(), providerInstanceId: z.string(),
-  // Session collection reads these straight from the shell, so they are validated here once.
-  createdAt: z.string(), deletedAt: z.string().nullish(),
-  modelSelection: z.object({ instanceId: z.string(), model: z.string() }).passthrough(),
-  branch: z.string().nullable(), worktreePath: z.string().nullable(),
-  updatedAt: at, latestUserMessageAt: at.nullable(), archivedAt: z.string().nullable(),
-  status: z.enum(['idle', ...activeStatuses, 'waiting', 'completed', ...stoppedStatuses]),
-  activeRunId: z.string().nullable(), latestRunId: z.string().nullish(), latestRunCompletedAt: at.nullish(),
-  pendingRuntimeRequest: z.object({ kind: z.string(), id: z.string().optional(), createdAt: z.string() }).passthrough().nullable(),
-  // T3 lists background work only once the latest run settles. Monitors include pull request watches.
-  pendingBackgroundTasks: z.array(z.object({ taskId: z.string(), kind: z.string() }).passthrough()).default([]),
-  // Pull requests the session linked; `watch` is set while T3 watches one for CI and review.
-  pullRequests: z.array(z.object({ url: z.string(), source: z.string(), watch: z.unknown().optional() }).passthrough()).default([]),
-  lineage: z.object({ parentThreadId: z.string().nullish(), relationshipToParent: z.string().nullish() }).passthrough().nullish(),
-  settledOverride: z.enum(['settled', 'active']).nullable(),
-  // The owner keeps a pinned thread, or one with automatic settlement turned off, in his list.
-  pinnedAt: z.string().nullish(), autoSettleDisabledAt: z.string().nullish(),
-  // Set by `T3.shell()`: the active run outlived every provider session, so it can never progress.
-  orphanedRun: z.boolean().optional(),
-}).passthrough();
-export type Thread = z.infer<typeof threadSchema>;
-export const DEFAULT_MONITORING_TIMEOUT_MINUTES = 30;
-/** How long a thread must be unchanged before its active run is checked for stopped provider sessions. */
-export const ORPHANED_RUN_GRACE_MINUTES = 30;
-const workerTask = (task: { kind: string }) => task.kind !== 'monitor' && task.kind !== 'command';
-function background(t: Thread): 'working' | 'monitoring' | null {
-  const tasks = t.pendingBackgroundTasks ?? [];
-  return tasks.some(workerTask) ? 'working' : tasks.some(task => task.kind === 'monitor') ? 'monitoring' : null;
-}
-export function humanRequest(kind: string): boolean { return !['dynamic_tool_call', 'auth_refresh'].includes(kind); }
-function awaitingInput(t: Thread): boolean { return t.pendingRuntimeRequest != null && humanRequest(t.pendingRuntimeRequest.kind); }
-function active(t: Thread): boolean {
-  // A waiting shell without a human request is a runtime handoff; keep its slot until T3 settles it.
-  return t.pendingRuntimeRequest != null || t.activeRunId != null || t.status === 'waiting' || (activeStatuses as readonly string[]).includes(t.status);
-}
-export function waiting(t: Thread): boolean { return awaitingInput(t) && background(t) !== 'working'; }
-function expiredMonitor(t: Thread, timeoutMinutes: number): boolean {
-  if (background(t) !== 'monitoring' || active(t) || !['idle', 'completed'].includes(t.status)) return false;
-  const lastActivity = Math.max(Date.parse(t.updatedAt), Date.parse(t.latestRunCompletedAt ?? t.updatedAt));
-  return Number.isFinite(lastActivity) && Date.now() - lastActivity >= timeoutMinutes * 60_000;
-}
-export function stalledMonitor(t: Thread, timeoutMinutes = DEFAULT_MONITORING_TIMEOUT_MINUTES): boolean {
-  return !t.pendingBackgroundTasks.some(task => task.kind === 'command') && expiredMonitor(t, timeoutMinutes);
-}
-export function executing(t: Thread, timeoutMinutes = DEFAULT_MONITORING_TIMEOUT_MINUTES, includeMonitoring = true): boolean {
-  if (background(t) === 'working') return true;
-  if (waiting(t) || t.orphanedRun) return false;
-  if (active(t)) return true;
-  if ((stoppedStatuses as readonly string[]).includes(t.status)) return false;
-  return includeMonitoring && background(t) === 'monitoring' && !expiredMonitor(t, timeoutMinutes);
-}
-/** A settled turn whose local commands will resume it. No provider executes; the running job retains its automatic-run reservation. */
-export function commandWait(t: Thread, timeoutMinutes = DEFAULT_MONITORING_TIMEOUT_MINUTES): boolean {
-  return t.pendingBackgroundTasks.some(task => task.kind === 'command') && !t.orphanedRun && !(stoppedStatuses as readonly string[]).includes(t.status) &&
-    !waiting(t) && !executing(t, timeoutMinutes);
-}
-/** Threads reachable from `rootId` through subagent lineage, transitively. Lineage cycles cannot repeat or include the root. */
-export function subagentDescendants(threads: readonly Thread[], rootId: string): Thread[] {
-  const found = new Map<string, Thread>(), queue = [rootId];
+/** Runs reachable from `rootId` through subagent lineage, transitively. Lineage cycles cannot repeat or include the root. */
+export function subagentDescendants(threads: readonly RuntimeRun[], rootId: string): RuntimeRun[] {
+  const found = new Map<string, RuntimeRun>(), queue = [rootId];
   for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
     for (const t of threads) {
-      if (t.lineage?.relationshipToParent !== 'subagent' || t.lineage.parentThreadId !== id || t.id === rootId || found.has(t.id)) continue;
+      if (t.subagentOf !== id || t.id === rootId || found.has(t.id)) continue;
       found.set(t.id, t); queue.push(t.id);
     }
   }
   return [...found.values()];
-}
-/** Provider usage excludes local commands and resolves stale child-task markers through the live shell. */
-export function providerExecuting(t: Thread, threads: ReadonlyMap<string, Thread>, timeoutMinutes = DEFAULT_MONITORING_TIMEOUT_MINUTES, seen = new Set<string>()): boolean {
-  if (seen.has(t.id)) return false;
-  seen.add(t.id);
-  if (!awaitingInput(t) && !t.orphanedRun && active(t)) return true;
-  for (const task of t.pendingBackgroundTasks) {
-    if (!workerTask(task)) continue;
-    if (task.kind === 'subagent' && typeof task.childThreadId === 'string') {
-      const child = threads.get(task.childThreadId);
-      if (child) {
-        // ponytail: native idle children lack a run lifecycle; protect fresh markers until T3 exposes terminal task state.
-        const lastActivity = Math.max(Date.parse(t.updatedAt), Date.parse(child.updatedAt));
-        if (child.status === 'idle' && Date.now() - lastActivity < timeoutMinutes * 60_000) return true;
-        if (providerExecuting(child, threads, timeoutMinutes, seen)) return true;
-        continue;
-      }
-    }
-    return true; // Unknown workers remain protected until their activity can be established.
-  }
-  return false;
 }
 export function reserveAt(start: number, resetMs: number, durationMs: number, now: number): number {
   return start * Math.max(0, Math.min(1, (resetMs - now) / durationMs));
@@ -185,8 +104,8 @@ const ticketMatchers = new Map<string, RegExp>();
 const canonicalTicketKey = /^[A-Z0-9]+-[0-9]+$/i;
 // Zero-width matches preserve overlapping keys such as APP-123A-4 and 123A-4.
 const ticketReferences = /(?=(?:^|[^A-Z0-9])([A-Z0-9]+-[0-9]+)(?![0-9]))/gi;
-const threadReferences = new WeakMap<Thread, { title: string; branch: string | null; keys: Set<string> }>();
-function referencedKeys(thread: Thread) {
+const threadReferences = new WeakMap<RuntimeRun, { title: string; branch: string | null; keys: Set<string> }>();
+function referencedKeys(thread: RuntimeRun) {
   const title = thread.title, branch = thread.branch;
   let entry = threadReferences.get(thread);
   if (!entry || entry.title !== title || entry.branch !== branch) {
@@ -206,20 +125,20 @@ export function mentionsTicket(text: string, key: string): boolean {
   return matcher.test(text);
 }
 // Subagents share their parent's worktree and branch; their titles name tickets they were only asked to read or redraft.
-export function threadReferencesTicket(thread: Thread, projectId: string, key: string): boolean {
-  return thread.projectId === projectId && thread.lineage?.relationshipToParent !== 'subagent' && (canonicalTicketKey.test(key) ? referencedKeys(thread).has(key.toUpperCase()) : mentionsTicket(`${thread.title}\n${thread.branch ?? ''}`, key));
+export function threadReferencesTicket(thread: RuntimeRun, projectId: string, key: string): boolean {
+  return thread.projectId === projectId && !thread.isSubagent && (canonicalTicketKey.test(key) ? referencedKeys(thread).has(key.toUpperCase()) : mentionsTicket(`${thread.title}\n${thread.branch ?? ''}`, key));
 }
-const snapshotReferences = new WeakMap<readonly Thread[], Map<string, Map<string, Thread[]>>>();
-const noThreads: readonly Thread[] = Object.freeze([]);
+const snapshotReferences = new WeakMap<readonly RuntimeRun[], Map<string, Map<string, RuntimeRun[]>>>();
+const noThreads: readonly RuntimeRun[] = Object.freeze([]);
 /** Only immutable snapshots can retain a bulk index; mutable inputs keep the per-thread predicate. */
-export function threadsReferencingTicket(threads: readonly Thread[], projectId: string, key: string): readonly Thread[] {
+export function threadsReferencingTicket(threads: readonly RuntimeRun[], projectId: string, key: string): readonly RuntimeRun[] {
   if (!canonicalTicketKey.test(key)) return threads.filter(thread => threadReferencesTicket(thread, projectId, key));
   let projects = snapshotReferences.get(threads);
   if (!projects) {
-    if (!Object.isFrozen(threads) || !threads.every(thread => Object.isFrozen(thread) && (!thread.lineage || Object.isFrozen(thread.lineage)))) return threads.filter(thread => threadReferencesTicket(thread, projectId, key));
+    if (!Object.isFrozen(threads) || !threads.every(thread => Object.isFrozen(thread))) return threads.filter(thread => threadReferencesTicket(thread, projectId, key));
     projects = new Map();
     for (const thread of threads) {
-      if (thread.lineage?.relationshipToParent === 'subagent') continue;
+      if (thread.isSubagent) continue;
       for (const reference of referencedKeys(thread)) {
         if (!projects.has(thread.projectId)) projects.set(thread.projectId, new Map());
         const project = projects.get(thread.projectId)!;

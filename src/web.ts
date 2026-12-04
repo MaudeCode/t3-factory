@@ -18,7 +18,7 @@ import {
 } from "node:fs";
 import { join, extname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { hookPath, type milestoneHooks } from "./milestones.ts";
+import { runtimeMilestones } from "./runtime.ts";
 import { oidcSchema, type createOidc } from "./oidc.ts";
 import { handleHttpMcp } from "./mcp.ts";
 import { TokenError, type Tokens } from "./tokens.ts";
@@ -196,7 +196,7 @@ export function createFactoryWeb(options: {
   // Served only where the public origin is HTTPS or loopback; `tokens` authenticate its clients.
   mcp?: { config: () => Config };
   tokens?: Tokens;
-  milestone?: NonNullable<ReturnType<typeof milestoneHooks>>["receive"];
+  milestone?: NonNullable<ReturnType<typeof runtimeMilestones.open>>["receive"];
   oidc?: Awaited<ReturnType<typeof createOidc>>;
   dataDir: string;
   readState: () => { status?: object; config?: object; now?: string; version?: unknown; [key: string]: unknown };
@@ -389,7 +389,7 @@ export function createFactoryWeb(options: {
       // An API token works only at /mcp: it opens no session, page or owner API, so it cannot manage tokens.
       if (bearer?.startsWith("t3f_"))
         return json(res, 403, { message: "Factory API tokens work only at /mcp" });
-      if (path === hookPath && req.method === "POST" && options.milestone) {
+      if (path === runtimeMilestones.path && req.method === "POST" && options.milestone) {
         const reply = options.milestone(req.headers, await rawBody(req));
         return json(res, reply.status, reply.body);
       }

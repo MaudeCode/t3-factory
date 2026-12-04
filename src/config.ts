@@ -4,7 +4,9 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse, printParseErrorCode, type ParseError } from 'jsonc-parser';
 import { z } from 'zod';
-import { DEFAULT_MONITORING_TIMEOUT_MINUTES, ticketStatuses } from './policy.ts';
+import { ticketStatuses } from './policy.ts';
+import { DEFAULT_MONITORING_TIMEOUT_MINUTES } from './runtime.ts';
+import { migrateConfigKeys } from './migration.ts';
 
 const positive = z.number().positive();
 const absolute = z.string().startsWith('/');
@@ -40,37 +42,11 @@ function migrateLegacy(value: unknown): unknown {
     discoveryModel: 'opus', fallbackAtRemainingPercent: preferred?.minRemainingPercent ?? 15,
   } };
 }
-type Path = (string | number)[];
-const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
-// Before the tracker interface the file named Kanvil directly: a top-level `kanvil` block and per-project `kanvilId`,
-// `kanvilWorkspaceId` and `inbox.kanvilId`. Each legacy key in a parsed file, with the key and value that replace it.
-export function legacyTrackerKeys(value: unknown): [from: Path, to: Path, value: unknown][] {
-  if (!isRecord(value)) return [];
-  const moves: [Path, Path, unknown][] = [];
-  const move = (at: Path, row: Record<string, unknown>, from: string, to: string, map = (v: unknown) => v) => { if (from in row && !(to in row)) moves.push([[...at, from], [...at, to], map(row[from])]); };
-  move([], value, 'kanvil', 'tracker', v => isRecord(v) ? { kind: 'kanvil', ...v } : v);
-  if (Array.isArray(value.projects)) value.projects.forEach((p, i) => {
-    if (!isRecord(p)) return;
-    move(['projects', i], p, 'kanvilId', 'trackerProjectId');
-    move(['projects', i], p, 'kanvilWorkspaceId', 'trackerWorkspaceId');
-    if (isRecord(p.inbox)) move(['projects', i, 'inbox'], p.inbox, 'kanvilId', 'trackerProjectId');
-  });
-  return moves;
-}
-// An existing file keeps loading: its legacy keys read as the tracker keys that replace them.
-function migrateTracker(value: unknown): unknown {
-  const moves = legacyTrackerKeys(value);
-  if (!moves.length) return value;
-  const copy = structuredClone(value);
-  const at = (path: Path) => path.reduce<any>((row, key) => row[key], copy);
-  for (const [from, to, moved] of moves) { delete at(from.slice(0, -1))[from.at(-1)!]; at(to.slice(0, -1))[to.at(-1)!] = moved; }
-  return copy;
-}
 // A Cowtail urgency for one event type; off posts nothing.
 const delivery = (urgency: 'whenever' | 'today') => z.enum(['off', 'whenever', 'today', 'now']).default(urgency);
 const budget = z.object({ reservePercent: z.number().min(0).max(100), minRemainingPercent: z.number().min(0).max(100).default(0) }).strict();
 export const configSchema = z.preprocess(input => {
-  const value = migrateTracker(migrateLegacy(input));
+  const value = migrateConfigKeys(migrateLegacy(input));
   if (!value || typeof value !== 'object' || Array.isArray(value) || !('routing' in value)) return value;
   const { routing, models, quota, ...rest } = value as Record<string, unknown>;
   const oldRouting = z.object({ automaticModel: z.string(), fallbackModel: z.string().nullable(), discoveryModel: z.string(), fallbackAtRemainingPercent: z.number().min(0).max(100) }).strict().parse(routing);
@@ -107,7 +83,7 @@ export const configSchema = z.preprocess(input => {
   monitoringTimeoutMinutes: positive.default(DEFAULT_MONITORING_TIMEOUT_MINUTES),
   runtimeMode: z.enum(['full-access', 'auto', 'auto-accept-edits']),
   stateDir: absolute,
-  t3: z.object({ url: z.url(), credentialFile: absolute, milestones: z.boolean().optional(), autonomousThreadIds: z.array(z.string().min(1)).optional() }).strict(),
+  runtime: z.object({ kind: z.literal('t3'), url: z.url(), credentialFile: absolute, milestones: z.boolean().optional(), autonomousThreadIds: z.array(z.string().min(1)).optional() }).strict(),
   // The ticket tracker; `kind` picks the implementation (src/trackers.ts). Kanvil is the only one.
   // Accept and discard the retired readiness-label setting in existing installations.
   tracker: z.object({ kind: z.literal('kanvil'), url: origin('Kanvil'), workspaceId: z.string().min(1), readyLabel: z.string().optional() }).strict().transform(({ readyLabel, ...config }) => config),
@@ -137,7 +113,7 @@ export const configSchema = z.preprocess(input => {
   factorySkill: absolute,
   projects: z.array(z.object({
     name: z.string().min(1), enabled: z.boolean(), key: z.string().regex(/^[A-Z0-9]+$/),
-    trackerProjectId: z.string().min(1), trackerWorkspaceId: z.string().min(1).optional(), t3Id: z.string().min(1), repoPath: absolute,
+    trackerProjectId: z.string().min(1), trackerWorkspaceId: z.string().min(1).optional(), runtimeProjectId: z.string().min(1), repoPath: absolute,
     githubRepo: z.string().regex(/^[\w.-]+\/[\w.-]+$/), baseBranch: z.string().min(1),
     readyStatuses: z.array(z.enum(ticketStatuses).transform((value): string => value)).min(1), doneStatuses: z.array(z.enum(ticketStatuses).transform((value): string => value)).min(1),
     // Priority tiers, highest first. A bare label is a tier of one; labels in one tier share a rank and urgency orders them.
@@ -179,7 +155,7 @@ export const configSchema = z.preprocess(input => {
   if (new Set(ids).size !== ids.length || ids.includes('auto')) {
     ctx.addIssue({ code: 'custom', path: ['models'], message: 'Model IDs must be unique and cannot be auto' });
   }
-  for (const key of ['trackerProjectId', 't3Id', 'key'] as const) {
+  for (const key of ['trackerProjectId', 'runtimeProjectId', 'key'] as const) {
     if (new Set(c.projects.map(p => p[key])).size !== c.projects.length) ctx.addIssue({ code: 'custom', message: `Duplicate project ${key}` });
   }
   const upstreams = c.projects.flatMap(p => p.upstreams.map(u => u.repo));
@@ -194,7 +170,7 @@ export const configSchema = z.preprocess(input => {
   });
   if (new Set(inboxIds).size !== inboxIds.length) ctx.addIssue({ code: 'custom', message: 'Each inbox can feed only one project' });
   if (inboxIds.length && !c.triage) ctx.addIssue({ code: 'custom', path: ['triage'], message: 'Inboxes need triage.promptFile' });
-  const u = new URL(c.t3.url);
+  const u = new URL(c.runtime.url);
   if (!['http:', 'https:'].includes(u.protocol) || !loopback(u)) {
     ctx.addIssue({ code: 'custom', message: 'T3 must be a loopback HTTP(S) endpoint on this Mac' });
   }

@@ -21,7 +21,7 @@ const quotaProvider = (checkedAt: string, usedPercent = 10) => ({ instanceId: 'c
   { id: 'seven_day', usedPercent, windowDurationMins: 10080, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
 ] } });
 const promptFile = fileURLToPath(new URL('../prompts/inbox-triage.md', import.meta.url));
-const project = (key: string, repoPath: string, fields: Record<string, unknown> = {}) => ({ name: key, key, enabled: true, trackerProjectId: key, t3Id: key, repoPath, githubRepo: `fixture/${key.toLowerCase()}`, baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'], ...fields });
+const project = (key: string, repoPath: string, fields: Record<string, unknown> = {}) => ({ name: key, key, enabled: true, trackerProjectId: key, runtimeProjectId: key, repoPath, githubRepo: `fixture/${key.toLowerCase()}`, baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'], ...fields });
 const baseConfig = (dir: string, repoPath: string) => ({
   enabled: true, pollSeconds: 60, idleMinutes: 1, maxWaitingPRs: null, runtimeMode: 'full-access',
   discovery: { promptFile: join(dir, 'skill'), emptyCooldownHours: 24 },
@@ -860,7 +860,7 @@ test('Triage now runs one pass past the pause and reserve; the next automatic pa
   writeFileSync(file, JSON.stringify(paused));
   t.after(() => store.close());
   const provider = () => quotaProvider(new Date(Date.now() - 1000).toISOString(), 97);
-  Object.assign(internal, { store, t3: { providers: async () => [provider()], provider: async () => provider(), peekProvider: () => undefined } });
+  Object.assign(internal, { store, runtime: { providers: async () => [provider()], provider: async () => provider(), peekProvider: () => undefined } });
   t.mock.method(internal, 'configure', () => paused);
   t.mock.method(internal, 'ensureTracker', async () => f.kanvil);
   t.mock.method(internal, 'publishWork', () => {});

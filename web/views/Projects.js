@@ -1,11 +1,11 @@
 import { html, useEffect, useState } from "../lib/h.js";
-import { config, statusSection, needSection, jobs, history, sources, trackerName, selectedProject, actions, set, update } from "../lib/store.js";
+import { config, statusSection, needSection, jobs, history, sources, trackerName, selectedProject, actions, set, update, runtimeShortName } from "../lib/store.js";
 import { isOpen, isActive, ago, until, projectLink, repoLink, span } from "../lib/format.js";
 import { Button, Field, Input, Select, Segmented, Chips, Slots, Toggle, Range, Tag, Icon, Link, Facts, Dialog, Empty, Section, Page, RowBody, SortableList, RelativeTime } from "../ui/index.js";
 import { follow } from "../lib/router.js";
 
-const t3Options = (current) => {
-  const list = sources.value?.t3 ?? [];
+const runtimeOptions = (current) => {
+  const list = sources.value?.runtime ?? [];
   return [...(current && !list.some((p) => p.id === current) ? [[current, current]] : []), ...list.map((p) => [p.id, p.title])];
 };
 const columnOptions = (trackerProjectId) => (sources.value?.tracker.columns[trackerProjectId] ?? []).map((c) => [c.slug, c.name]);
@@ -103,44 +103,44 @@ function LabelLimits({ index, project }) {
 
 // New projects start from the T3 and tracker catalogs so nothing has to be typed.
 function AddProject({ open, onClose }) {
-  const [t3, setT3] = useState("");
+  const [runtime, setRuntime] = useState("");
   const [picked, setPicked] = useState("");
   const src = sources.value;
-  const taken = new Set(config.value.projects.flatMap((p) => [p.t3Id, p.trackerProjectId]));
-  const t3Choices = (src?.t3 ?? []).filter((p) => !taken.has(p.id)).map((p) => [p.id, p.title]);
-  const t3Project = src?.t3.find((p) => p.id === t3),
+  const taken = new Set(config.value.projects.flatMap((p) => [p.runtimeProjectId, p.trackerProjectId]));
+  const runtimeChoices = (src?.runtime ?? []).filter((p) => !taken.has(p.id)).map((p) => [p.id, p.title]);
+  const runtimeProject = src?.runtime.find((p) => p.id === runtime),
     trackerProject = src?.tracker.projects.find((p) => p.id === picked);
   const add = () => {
-    actions.addProject(t3Project, trackerProject);
-    setT3("");
+    actions.addProject(runtimeProject, trackerProject);
+    setRuntime("");
     setPicked("");
     onClose();
   };
   return html`<${Dialog} open=${open} onClose=${onClose} title="Add a project"
-    actions=${html`<${Button} variant="ghost" onClick=${onClose}>Cancel<//><${Button} variant="primary" disabled=${!t3Project && !trackerProject} onClick=${add}>Add project<//>`}>
+    actions=${html`<${Button} variant="ghost" onClick=${onClose}>Cancel<//><${Button} variant="primary" disabled=${!runtimeProject && !trackerProject} onClick=${add}>Add project<//>`}>
     ${src
-      ? html`<${Field} label="T3 project" hint="Sets the repository path T3 works in."><${Select} label="T3 project" value=${t3} options=${[["", "Choose"], ...t3Choices]} onChange=${setT3} /><//>
+      ? html`<${Field} label=${`${runtimeShortName()} project`} hint=${`Sets the repository path ${runtimeShortName()} works in.`}><${Select} label=${`${runtimeShortName()} project`} value=${runtime} options=${[["", "Choose"], ...runtimeChoices]} onChange=${setRuntime} /><//>
         <${TrackerPicker} value=${picked} onChange=${setPicked} onWorkspaceChange=${() => setPicked('')} exclude=${taken} />
-        ${(t3Project || trackerProject) && html`<${Facts} items=${[["Path", t3Project?.workspaceRoot], ["Tickets", trackerProject && `${trackerProject.slug}-…`], ["GitHub", trackerProject?.githubRepo]]} />`}`
-      : html`<p class="muted">Loading the T3 and ${trackerName()} catalogs…</p>`}
+        ${(runtimeProject || trackerProject) && html`<${Facts} items=${[["Path", runtimeProject?.workspaceRoot], ["Tickets", trackerProject && `${trackerProject.slug}-…`], ["GitHub", trackerProject?.githubRepo]]} />`}`
+      : html`<p class="muted">Loading the ${runtimeShortName()} and ${trackerName()} catalogs…</p>`}
   <//>`;
 }
 
 function Setup({ index, project }) {
   const p = ["projects", String(index)];
-  const t3Project = sources.value?.t3.find((x) => x.id === project.t3Id);
-  const pathMismatch = t3Project && t3Project.workspaceRoot !== project.repoPath;
+  const runtimeProject = sources.value?.runtime.find((x) => x.id === project.runtimeProjectId);
+  const pathMismatch = runtimeProject && runtimeProject.workspaceRoot !== project.repoPath;
   const columns = columnOptions(project.trackerProjectId);
   return html`<${Section} title="Repository">
       <div>
         <${Field} label="Name"><${Input} path=${[...p, "name"]} /><//>
         <${Field} label="GitHub owner/repo"><${Input} mono path=${[...p, "githubRepo"]} /><//>
-        <${Field} label="T3 project" hint="T3 creates each run's worktree from this project."><${Select} label="T3 project" value=${project.t3Id} options=${t3Options(project.t3Id)} onChange=${(v) => actions.linkT3(index, v)} /><//>
+        <${Field} label=${`${runtimeShortName()} project`} hint=${`${runtimeShortName()} creates each run's worktree from this project.`}><${Select} label=${`${runtimeShortName()} project`} value=${project.runtimeProjectId} options=${runtimeOptions(project.runtimeProjectId)} onChange=${(v) => actions.linkRuntime(index, v)} /><//>
         <${Field} label="Base branch"><${Input} mono path=${[...p, "baseBranch"]} /><//>
       </div>
-      <${Field} label="Repository path on your Mac" hint="Must match the T3 project's workspace root, or T3 cannot create worktrees for its runs."><${Input} mono path=${[...p, "repoPath"]} /><//>
-      ${pathMismatch && html`<p class="hint section-hint tone-attention">T3 works in <code>${t3Project.workspaceRoot}</code>. Dispatch fails until these match.
-        <${Button} variant="ghost" size="sm" onClick=${() => set([...p, "repoPath"], t3Project.workspaceRoot)}>Use T3's path<//></p>`}
+      <${Field} label="Repository path on your Mac" hint=${`Must match the ${runtimeShortName()} project's workspace root, or ${runtimeShortName()} cannot create worktrees for its runs.`}><${Input} mono path=${[...p, "repoPath"]} /><//>
+      ${pathMismatch && html`<p class="hint section-hint tone-attention">${runtimeShortName()} works in <code>${runtimeProject.workspaceRoot}</code>. Dispatch fails until these match.
+        <${Button} variant="ghost" size="sm" onClick=${() => set([...p, "repoPath"], runtimeProject.workspaceRoot)} >${`Use ${runtimeShortName()}'s path`}<//></p>`}
     <//>
     <${Section} title="Tickets">
       <div>
@@ -189,11 +189,11 @@ export function Projects({ lead } = {}) {
   const s = stats(current);
   const inUse = jobs.value.some((j) => j.projectId === current.trackerProjectId && isOpen(j));
   const discovery = (statusSection("discovery").value || []).find((d) => d.projectId === current.trackerProjectId);
-  const t3Project = sources.value?.t3.find((x) => x.id === current.t3Id);
-  const pathMismatch = t3Project && t3Project.workspaceRoot !== current.repoPath;
+  const runtimeProject = sources.value?.runtime.find((x) => x.id === current.runtimeProjectId);
+  const pathMismatch = runtimeProject && runtimeProject.workspaceRoot !== current.repoPath;
   const ranks = (current.priorityLabels ?? []).length, limits = Object.keys(current.labelLimits ?? {}).length;
   const View = views[view];
-  return html`<${Page} class="settings-page" title="Settings" hint=${`A project pairs a T3 project with a ${trackerName()} project.`} actions=${html`<${Button} variant="primary" size="sm" icon="plus" label="Add project" onClick=${() => setAdding(true)} />`}>
+  return html`<${Page} class="settings-page" title="Settings" hint=${`A project pairs a ${runtimeShortName()} project with a ${trackerName()} project.`} actions=${html`<${Button} variant="primary" size="sm" icon="plus" label="Add project" onClick=${() => setAdding(true)} />`}>
     ${lead}
     <${AddProject} open=${adding} onClose=${() => setAdding(false)} />
     <div class="split">

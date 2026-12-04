@@ -130,7 +130,7 @@ test("state is pushed over the event stream whenever the factory writes, and run
     history: () => [{ id: "a1", state: "complete" }],
     report: (id) => (id === "a1" ? { job: { id }, events: [], report: { status: "complete", reason: "done" } } : undefined),
     watch: (fn) => { const stop = store.watch(fn); return () => { stop(); (++closes === 1 ? unwatched : reclosed).resolve(); }; },
-    run: async (args) => { stopped.push(args.join(" ")); return { code: 0, data: args[0] === "sources" ? { t3: [], tracker: { name: "Kanvil", projects: [], columns: {}, labels: [] } } : { ok: true } }; },
+    run: async (args) => { stopped.push(args.join(" ")); return { code: 0, data: args[0] === "sources" ? { runtime: [], tracker: { name: "Kanvil", projects: [], columns: {}, labels: [] } } : { ok: true } }; },
   });
   await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${port}`;

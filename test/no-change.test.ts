@@ -1,3 +1,4 @@
+import { projectRuns, mockT3, v2Thread, v2Projection } from './v2-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs';
@@ -7,9 +8,8 @@ import { tmpdir } from 'node:os';
 import { reconcile } from '../src/scheduler.ts';
 import { Store, type Job } from '../src/store.ts';
 import type { Config } from '../src/config.ts';
-import type { T3 } from '../src/clients.ts';
+import type { T3 } from '../src/t3/clients.ts';
 import type { Tracker } from '../src/tracker.ts';
-import { v2Thread, v2Projection } from './v2-fixture.ts';
 
 // A reconcile run may also clear abandoned leftovers and leave its ticket open for a new start.
 const accepted = { 'superseded': 'done', 'done': 'done', 'cancelled': 'cancelled', 'complete-empty': 'done', 'missing-worktree': 'done', 'discarded-commit': 'done', 'reconcile-cleared': 'todo' } as const;
@@ -55,10 +55,10 @@ for (const scenario of [...Object.keys(accepted), ...Object.keys(rejected)] as (
     const branch = 'chore/FIX-1-factory';
     git(repo, 'update-ref', 'refs/remotes/origin/main', git(repo, 'rev-parse', 'HEAD')); git(repo, 'worktree', 'add', '-qb', branch, tree);
     const store = new Store(join(dir, 'state'));
-    const project = { trackerProjectId: 'project', t3Id: 't3-project', repoPath: repo, githubRepo: 'fixture/repo', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] };
+    const project = { trackerProjectId: 'project', runtimeProjectId: 't3-project', repoPath: repo, githubRepo: 'fixture/repo', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] };
     const c = { monitoringTimeoutMinutes: 30, kanvil: { workspaceId: 'workspace' }, projects: [project] } as unknown as Config;
     const job: Job = { id: 'job', kind: scenario.startsWith('reconcile') ? 'reconcile' : 'ticket', projectId: 'project', taskId: 'task', ticketKey: 'FIX-1', threadId: 'thread', messageId: 'initial', createdAt: '2026-01-01T00:00:00Z', completedAt: null, state: 'waiting', reason: 'Ticket cannot finish as no-work', lastPersonalActivity: null, reportPath: join(dir, 'report.json'), prUrls: [], command: { workspaceStrategy: { type: 'worktree', branch } } };
-    const thread = v2Thread({ id: job.threadId, projectId: project.t3Id, branch, worktreePath: tree, status: 'completed' });
+    const thread = v2Thread({ id: job.threadId, projectId: project.runtimeProjectId, branch, worktreePath: tree, status: 'completed' });
     if (scenario.includes('settled')) thread.settledOverride = 'settled';
     const superseded = scenario.startsWith('superseded');
     const report = { ...(superseded && scenario !== 'superseded-without-proof' ? { supersededBy: 'https://github.com/fixture/repo/pull/2' } : {}), jobId: job.id, status: ['complete-empty', 'held-complete'].includes(scenario) ? 'complete' : 'no-work', reason: 'Already delivered on main; evidence recorded on the ticket', prUrls: scenario === 'no-work-with-pr' ? ['https://github.com/fixture/repo/pull/1'] : [], createdTaskIds: [] };
@@ -67,8 +67,8 @@ for (const scenario of [...Object.keys(accepted), ...Object.keys(rejected)] as (
     const status = scenario in accepted ? accepted[scenario as keyof typeof accepted] : scenario === 'backlog' ? 'backlog' : ['still-ready', 'unlabeled', 'automation-disabled', 'held', 'held-complete', 'held-settled', 'archived', 'superseded-open-ticket'].includes(scenario) ? 'todo' : 'done';
     const kanvil = { config: c.tracker, task: async () => ({ id: 'task', projectId: 'project', number: 1, title: 'Fixture', createdAt: job.createdAt, priority: 'low', status, automationReady: scenario !== 'automation-disabled', holdReason: scenario.startsWith('held') ? 'Decision pending' : null, archived: scenario === 'archived', labels: [{ name: 'med' }, ...(scenario === 'unlabeled' ? [] : [{ name: 'sf' }])] }) } as unknown as Tracker;
     const threads = [thread];
-    const t3 = { shell: async () => ({ threads }), request: async () => ({ projection: v2Projection(thread) }), terminals: async () => [],
-      dispatch: async (command: any) => { thread.worktreePath = null; thread.branch = null; assert.equal(command.type, 'thread.metadata.update'); } } as unknown as T3;
+    const t3 = mockT3({ shell: async () => ({ threads }), request: async () => ({ projection: v2Projection(thread) }), terminals: async () => [],
+      dispatch: async (command: any) => { thread.worktreePath = null; thread.branch = null; assert.equal(command.type, 'thread.metadata.update'); } });
     try {
       const originalPath = process.env.PATH;
       if (superseded) {
@@ -112,13 +112,13 @@ esac
       if (scenario === 'discarded-commit') { writeFileSync(join(tree, 'file'), 'diagnostics\n'); git(tree, 'commit', '-qam', 'scratch'); git(tree, 'reset', '-q', '--hard', 'HEAD~1'); }
       if (scenario === 'missing-worktree-and-branch') git(repo, 'branch', '-D', branch);
       store.save(job);
-      await reconcile(c, store, t3, kanvil, threads);
+      await reconcile(c, store, t3, kanvil, projectRuns(threads));
       const saved = store.jobs()[0];
       if (scenario in accepted) {
         assert.deepEqual([saved.state, saved.reason, saved.prUrls], ['complete', report.reason, []], 'a verified no-change outcome finishes the job');
         assert.ok(saved.completedAt);
         // The existing cleanup cycle then removes the clean, released workspace.
-        for (let i = 0; i < 3; i++) await reconcile(c, store, t3, kanvil, threads);
+        for (let i = 0; i < 3; i++) await reconcile(c, store, t3, kanvil, projectRuns(threads));
         assert.equal(store.jobs()[0].workspaceCleanupError, undefined);
         assert.ok(store.jobs()[0].workspaceCleanedAt);
         assert.equal(existsSync(tree), false);

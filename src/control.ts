@@ -139,7 +139,7 @@ export function dispatchOptions(args: string[]): { manual: true; requestId?: str
 // Factory runs start their sessions in their worktree, so a dispatch sent from inside an unfinished run's worktree
 // is that run's, and a run may not lift limits or choose a model for the work it queues. A run launched since the last
 // reconcile has no snapshot yet, so live T3 bindings come first; a run whose worktree is still unknown refuses, and so does a failed read.
-export async function refuseRunCaller(command: ControlCommand, jobs: Job[], threads: () => Promise<{ id: string; worktreePath: string | null }[]>): Promise<ControlResult | undefined> {
+export async function refuseRunCaller(command: ControlCommand, jobs: Job[], threads: () => Promise<readonly { id: string; worktreePath: string | null }[]>): Promise<ControlResult | undefined> {
   if (command.type !== 'dispatch' || typeof command.callerCwd !== 'string') return undefined;
   const cwd = canonicalPath(command.callerCwd), unfinished = jobs.filter(j => j.state !== 'complete' && j.state !== 'dismissed');
   const live = unfinished.length ? await threads() : [];

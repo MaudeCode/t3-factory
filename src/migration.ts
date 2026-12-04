@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { Store, type Job, type SessionTicket, type SessionThread } from './store.ts';
+import type { Store, Job, SessionTicket, SessionThread } from './store.ts';
 import type { Ticket } from './tracker.ts';
 import { refreshTicket, REPORT_VERSION } from './session-tickets.ts';
 import { importedTickets } from './imported-tickets.ts';
@@ -52,4 +52,32 @@ export function migrateKaneoState(source: DatabaseSync, target: Store, tickets: 
     target.db.exec('COMMIT');
     return result;
   } catch (error) { target.db.exec('ROLLBACK'); throw error; }
+}
+
+type Path = (string | number)[];
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+// Legacy connector keys and the paths and values that replace them when reading or saving JSONC.
+export function legacyConfigKeys(value: unknown): [from: Path, to: Path, value: unknown][] {
+  if (!isRecord(value)) return [];
+  const moves: [Path, Path, unknown][] = [];
+  const move = (at: Path, row: Record<string, unknown>, from: string, to: string, map = (v: unknown) => v) => { if (from in row && !(to in row)) moves.push([[...at, from], [...at, to], map(row[from])]); };
+  move([], value, 't3', 'runtime', v => isRecord(v) ? { kind: 't3', ...v } : v);
+  move([], value, 'kanvil', 'tracker', v => isRecord(v) ? { kind: 'kanvil', ...v } : v);
+  if (Array.isArray(value.projects)) value.projects.forEach((p, i) => {
+    if (!isRecord(p)) return;
+    move(['projects', i], p, 't3Id', 'runtimeProjectId');
+    move(['projects', i], p, 'kanvilId', 'trackerProjectId');
+    move(['projects', i], p, 'kanvilWorkspaceId', 'trackerWorkspaceId');
+    if (isRecord(p.inbox)) move(['projects', i, 'inbox'], p.inbox, 'kanvilId', 'trackerProjectId');
+  });
+  return moves;
+}
+// Read existing files without editing them.
+export function migrateConfigKeys(value: unknown): unknown {
+  const moves = legacyConfigKeys(value);
+  if (!moves.length) return value;
+  const copy = structuredClone(value);
+  const at = (path: Path) => path.reduce<any>((row, key) => row[key], copy);
+  for (const [from, to, moved] of moves) { delete at(from.slice(0, -1))[from.at(-1)!]; at(to.slice(0, -1))[to.at(-1)!] = moved; }
+  return copy;
 }

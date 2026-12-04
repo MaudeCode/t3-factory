@@ -6,7 +6,7 @@ import type { Server } from 'node:http';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { loadConfig, type Config } from './config.ts';
 import { Store } from './store.ts';
-import { T3 } from './clients.ts';
+import { openRuntime, type Runtime } from './runtime.ts';
 import type { Tracker } from './tracker.ts';
 import { openTracker } from './trackers.ts';
 import { cycle, skips, reconcile, refreshInventory, pendingReviews, pendingRepairs, pruneActivityMarkers, cleanupNextWorkspace, log, verboseLog, quietDecision, nextDeadline, safeError, stopJob, dismissDeletedJob, cancelPlan, setPlanOverrides, orderPlans, refreshQuota, weeklyResets, TRIAGE_RESULTS, type CycleOptions, type Clients, type Decision } from './scheduler.ts';
@@ -24,7 +24,6 @@ import { admitTriage, inboxes, openReports, resolveReport, promotedTickets, tria
 const EVENT_SETTLE_MS = 25;
 /** Quota recovery retries after these delays, then every 30 seconds until a fresh reading arrives. */
 const QUOTA_RETRY_SECONDS = [1, 2, 5, 10, 30];
-const KINDS_WITHOUT_WORK = new Set(['snapshot', 'synchronized']);
 // Lanes a wake reason cannot give new input. Inbox triage reads Kanvil, config, allowance and stored triage events; a T3 thread changes none of them.
 const LANES_UNCHANGED_BY = new Map([['t3', ['inbox-triage']]]);
 /** A quiet lane with unchanged inputs still runs a full pass this often, so time policies such as quota reserves and run timeouts are rechecked. */
@@ -37,9 +36,9 @@ const INVENTORY_SPACING_MS = 30_000;
 
 export class FactoryService {
   private store!: Store;
-  private t3!: T3;
+  private runtime!: Runtime;
   private github?: GitHub;
-  private t3Settings = '';
+  private runtimeSettings = '';
   private configSnapshot?: string;
   private trackerSettings = '';
   private stream?: AbortController;
@@ -69,8 +68,7 @@ export class FactoryService {
   private statusTimer?: NodeJS.Timeout;
   private storedWork?: string;
   private readonly eventLoop = monitorEventLoopDelay({ resolution: 20 });
-  private readonly retiredClients = new Set<T3>();
-  private readonly threadWork = new Map<string, string>();
+  private readonly retiredClients = new Set<Runtime>();
   private readonly requests = new Map<string, Promise<ControlResult>>();
   private readonly uncertainRequests = new Set<string>();
   private stopped = false;
@@ -102,7 +100,7 @@ export class FactoryService {
     };
     this.cowtail = cowtailSettings(c);
     this.store.onEvent = new CowtailNotifier(this.store, () => this.cowtail).notify;
-    this.connectT3(c);
+    this.connectRuntime(c);
     this.control = serveControl(c.stateDir, (command, receivedAt) => this.handle(command, receivedAt));
     this.watcher = watch(dirname(this.configPath), (_, name) => this.onConfigChange(name));
     this.wake('start');
@@ -122,20 +120,19 @@ export class FactoryService {
   }
 
   // A new T3 client and shell stream whenever the connection settings change, so an edit applies without a restart.
-  private connectT3(c: Config) {
+  private connectRuntime(c: Config) {
     this.stream?.abort();
-    this.threadWork.clear();
-    const previous = this.t3;
+    const previous = this.runtime;
     if (previous) {
       this.retiredClients.add(previous);
       void Promise.allSettled([...this.operations.values()].map(item => item.done)).then(() => previous.close()).finally(() => this.retiredClients.delete(previous));
     }
-    this.t3 = new T3(c.t3, { persistent: true }); this.t3Settings = JSON.stringify(c.t3);
-    this.watchQuota(this.t3);
+    this.runtime = openRuntime(c, { persistent: true }); this.runtimeSettings = JSON.stringify(c.runtime);
+    this.watchQuota(this.runtime);
     if (this.stopped) return;
     const stream = new AbortController(); this.stream = stream;
     this.abort.signal.addEventListener('abort', () => stream.abort(), { once: true });
-    void this.t3.subscribe(item => this.onShellItem(item), stream.signal, error => log('t3-stream-error', { message: safeError(error) }));
+    void this.runtime.subscribeChanges(change => this.onRuntimeChange(change), stream.signal, error => log('t3-stream-error', { message: safeError(error) }));
   }
   stop() { return this.shutdown ??= this.shutdownService(); }
   private async shutdownService() {
@@ -150,34 +147,18 @@ export class FactoryService {
     await new Promise<void>(resolve => this.control ? this.control.close(() => resolve()) : resolve());
     await this.drainWork();
     await this.tracker?.then(k => k.close()).catch(() => {});
-    await this.t3.close();
+    await this.runtime.close();
     await Promise.allSettled([...this.retiredClients].map(client => client.close()));
     clearTimeout(this.statusTimer); this.eventLoop.disable();
     this.flushWork();
     this.store.close();
   }
 
-  // Invalidate reads on every change; wake background domains only for semantic thread changes.
-  private onShellItem(item: unknown) {
+  private onRuntimeChange(change: 'providers' | 'runs') {
     if (this.stopped) return;
-    const kind = item && typeof item === 'object' && 'kind' in item ? String((item as { kind: unknown }).kind) : '';
-    if (kind === 'providers.updated') {
+    if (change === 'providers') {
       for (const workKind of ['tickets', 'chains', 'upstream'] as const) this.scheduleAdmissions('providers', workKind);
       return;
-    }
-    if (KINDS_WITHOUT_WORK.has(kind)) return;
-    this.t3.invalidateShell();
-    if (kind === 'thread.removed' && item && typeof item === 'object' && 'threadId' in item) this.threadWork.delete(String(item.threadId));
-    if (kind === 'thread.updated' && item && typeof item === 'object' && 'thread' in item) {
-      const thread = item.thread;
-      if (thread && typeof thread === 'object' && 'id' in thread && typeof thread.id === 'string') {
-        // Streaming/visit counters change continually but do not alter admission or run state.
-        // Cleanup retains its stronger identity, including updatedAt, for destructive checks.
-        const { updatedAt, itemCount, visibleItemCount, latestVisibleMessage, lastVisitedAt, opens, ...work } = thread as Record<string, unknown>;
-        const identity = JSON.stringify(work), previous = this.threadWork.get(thread.id);
-        this.threadWork.set(thread.id, identity);
-        if (previous === identity) return;
-      }
     }
     if (!this.settle) this.settle = setTimeout(() => { this.settle = undefined; this.wake('t3'); }, EVENT_SETTLE_MS);
   }
@@ -191,12 +172,12 @@ export class FactoryService {
     this.timer ??= setTimeout(() => { this.timer = undefined; this.wake('timer'); }, this.pollSeconds * 1000);
     this.runLane('reconcile', async () => {
       const c = this.configure(), tracker = await this.ensureTracker(c);
-      await reconcile(c, this.store, this.t3, tracker, (await this.t3.shell()).threads, true, false);
+      await reconcile(c, this.store, this.runtime, tracker, (await this.runtime.snapshot()).runs, true, false);
       if (!this.stopped) this.scheduleAdmissions(reason, 'tickets');
     });
     this.runLane('inventory', async () => {
       const c = this.configure();
-      await refreshInventory(c, this.store, this.t3, await this.ensureTracker(c));
+      await refreshInventory(c, this.store, this.runtime, await this.ensureTracker(c));
       if (!this.stopped) this.scheduleAdmissions(reason, 'tickets');
     });
     this.scheduleAdmissions(reason, 'tickets');
@@ -209,7 +190,7 @@ export class FactoryService {
       await read(c, this.store, this.store.jobSummaries(jobs));
       if (!this.stopped) this.scheduleAdmissions(reason, 'upstream');
     });
-    if (reason === 'timer') this.runLane('activity-markers', () => pruneActivityMarkers(this.t3, this.store));
+    if (reason === 'timer') this.runLane('activity-markers', () => pruneActivityMarkers(this.runtime, this.store));
     if (!LANES_UNCHANGED_BY.get(reason)?.includes('inbox-triage')) this.triage();
     this.scheduleCleanup(true); this.scheduleCollection();
     const now = reason === 'start' || reason === 'config';
@@ -231,7 +212,7 @@ export class FactoryService {
         // ponytail: a result older than the newest 500 triage entries loses its reason and shows its label alone.
         this.store.set('triageReports', JSON.stringify(openReports(c, tracker, this.store.events(500, undefined, 'triage'), running)));
       };
-      const results = await triagePass(c, this.store, tracker, { force, budget: inFlight => admitTriage(this.configure(), this.t3, this.store, inFlight, force), signal: this.abort.signal, onRun: publish });
+      const results = await triagePass(c, this.store, tracker, { force, budget: inFlight => admitTriage(this.configure(), this.runtime, this.store, inFlight, force), signal: this.abort.signal, onRun: publish });
       if (results.length) { this.store.set('triageDecision', JSON.stringify({ at: new Date().toISOString(), results })); }
       // What the owner sent by hand goes on to promotion past the same limits: a forced pass that leaves an actionable report forces the next.
       if (force && results.some(r => r.outcome === 'triaged' && r.verdict === 'actionable')) { this.forceTriage = true; this.triage(); }
@@ -321,7 +302,7 @@ export class FactoryService {
       try {
         if (this.stopped) return;
         const c = this.configure(), tracker = await this.ensureTracker(c);
-        more = await cleanupNextWorkspace(c, this.store, this.t3, tracker, this.cleanupVisited, { signal: this.abort.signal });
+        more = await cleanupNextWorkspace(c, this.store, this.runtime, tracker, this.cleanupVisited, { signal: this.abort.signal });
       } catch (error) { log('workspace-maintenance-failed', { message: safeError(error) }); }
       finally {
         this.cleanupQueued = false;
@@ -348,7 +329,7 @@ export class FactoryService {
         if (this.stopped) return;
         this.store.set('cleanupCatalogAttempt', new Date().toISOString());
         this.store.set('cleanupCatalogRefresh', JSON.stringify({ refreshing: true }));
-        await refreshCleanupCatalog(this.configure(), this.store, this.t3, this.abort.signal);
+        await refreshCleanupCatalog(this.configure(), this.store, this.runtime, this.abort.signal);
       } catch (error) {
         if (!this.stopped) {
           this.store.set('cleanupCatalogRefresh', JSON.stringify({ refreshing: false, errors: [{ repository: 'Inventory', message: safeError(error) }] }));
@@ -370,7 +351,7 @@ export class FactoryService {
       try {
         if (this.stopped) return;
         const c = this.configure(), tracker = await this.ensureTracker(c);
-        more = await collectSessionTickets(c, this.store, this.t3, tracker);
+        more = await collectSessionTickets(c, this.store, this.runtime, tracker);
       } catch (error) {
         // A batch that could not even start (bad config, no tracker client) is a failure the page must show too.
         recordSessionTicketsFailure(this.store, [{ step: 'start', cause: safeError(error) }]);
@@ -400,13 +381,13 @@ export class FactoryService {
       return detail ? { code: 0, data: detail } : { code: 1, data: { notFound: true, message: 'Ticket not found' } };
     }
     if (command.type === 'job-stop') {
-      const result = await this.enqueue(() => this.store.exclusive([`job:${command.jobId}`], () => stopJob(this.configure(), this.store, this.t3, command.jobId)), true, { reason: 'job-stop' });
+      const result = await this.enqueue(() => this.store.exclusive([`job:${command.jobId}`], () => stopJob(this.configure(), this.store, this.runtime, command.jobId)), true, { reason: 'job-stop' });
       this.wake('job-stop');
       return { code: 0, data: result };
     }
     if (command.type === 'job-dismiss') {
       const c = this.configure();
-      const result = await this.enqueue(() => dismissDeletedJob(c, this.store, this.t3, () => this.ensureTracker(c), command.jobId, command.resetTicket), true, { reason: 'job-dismiss' });
+      const result = await this.enqueue(() => dismissDeletedJob(c, this.store, this.runtime, () => this.ensureTracker(c), command.jobId, command.resetTicket), true, { reason: 'job-dismiss' });
       return { code: 0, data: result };
     }
     if (command.type === 'session-dismiss') {
@@ -447,7 +428,7 @@ export class FactoryService {
           const c = this.configure();
           // Inspection also verifies tracker evidence when present. Lazy connection keeps inventory available during tracker outages.
           const lazy = { task: async (id: string) => (await this.ensureTracker(c)).task(id) } as Tracker;
-          return await manageCleanup(c, this.store, this.t3, lazy, input, command.operator ?? 'local operator', { signal: controller.signal });
+          return await manageCleanup(c, this.store, this.runtime, lazy, input, command.operator ?? 'local operator', { signal: controller.signal });
         });
         return { code: 0, data: result };
       } finally { if (inspectionId) this.inspections.delete(inspectionId); }
@@ -456,7 +437,7 @@ export class FactoryService {
       const result = await this.enqueue(queueWaitMs => this.pass(command.options as CycleOptions, 'once', queueWaitMs));
       return { code: result.reason === 'error' || (result as { triageSandbox?: { ok: boolean } }).triageSandbox?.ok === false ? 1 : 0, data: result };
     }
-    const refused = await refuseRunCaller(command, this.store.jobs(), async () => (await this.t3.shell(true, true)).threads);
+    const refused = await refuseRunCaller(command, this.store.jobs(), async () => (await this.runtime.snapshot(true, true)).runs);
     if (refused) return refused;
     return runManualRequest(loadConfig(this.configPath), this.store, command.options as CycleOptions, this.enqueue.bind(this), (options, wait) => this.pass(options, 'dispatch', wait), this.requests, operation => { if (operation.state === 'uncertain') this.uncertainRequests.add(operation.id); }, receivedAt);
   }
@@ -469,7 +450,7 @@ export class FactoryService {
     this.quotaTimer = setTimeout(() => void this.enqueue(async () => {
       if (this.stopped) return;
       let current: Config | undefined;
-      try { current = loadConfig(this.configPath); await refreshQuota(current, this.store, this.t3, () => loadConfig(this.configPath)); }
+      try { current = loadConfig(this.configPath); await refreshQuota(current, this.store, this.runtime, () => loadConfig(this.configPath)); }
       catch (error) { log('quota-refresh-failed', { message: safeError(error) }); }
       finally { this.scheduleQuota(current ?? c); } // an unreadable config keeps the last cadence rather than stopping the refreshes
     }, false, { reason: 'quota-refresh' }), Math.max(15, c.quota.maxAgeSeconds / 2) * 1000);
@@ -478,10 +459,10 @@ export class FactoryService {
   // One recovery lifecycle per provider instance. Failure reports from timers, streams and foreground
   // reads join the running lifecycle; only its own retry advances the backoff. A fresh reading ends it
   // and wakes admission through the normal lanes, which keep their current pauses and limits.
-  private watchQuota(t3: T3) {
+  private watchQuota(runtime: Runtime) {
     this.resetQuotaRecovery();
-    t3.onQuota = (instanceId, healthy) => {
-      if (this.stopped || t3 !== this.t3) return;
+    runtime.onQuota = (instanceId, healthy) => {
+      if (this.stopped || runtime !== this.runtime) return;
       if (healthy) this.recoverQuota(instanceId);
       else if (!this.quotaRecovery.has(instanceId)) { log('quota-recovery-started', { instanceId }); this.retryQuota(instanceId, { attempt: 0 }); }
     };
@@ -499,10 +480,10 @@ export class FactoryService {
   }
   private retryQuota(instanceId: string, entry: { attempt: number; timer?: NodeJS.Timeout }) {
     this.quotaRecovery.set(instanceId, entry);
-    const t3 = this.t3, delay = QUOTA_RETRY_SECONDS[Math.min(entry.attempt, QUOTA_RETRY_SECONDS.length - 1)] * 1000;
+    const t3 = this.runtime, delay = QUOTA_RETRY_SECONDS[Math.min(entry.attempt, QUOTA_RETRY_SECONDS.length - 1)] * 1000;
     entry.timer = setTimeout(() => void this.enqueue(async () => {
       entry.timer = undefined;
-      const current = () => !this.stopped && this.t3 === t3 && this.quotaRecovery.get(instanceId) === entry;
+      const current = () => !this.stopped && this.runtime === t3 && this.quotaRecovery.get(instanceId) === entry;
       if (!current()) return;
       let fresh = false;
       try {
@@ -545,7 +526,7 @@ export class FactoryService {
   // The settings on disk after any due schedule timer. Every admission and every launch's last check reads them here,
   // so nothing starts past a timer.
   private settings(): Config {
-    const c = loadConfig(this.configPath), scheduled = applySchedule(this.configPath, c, () => weeklyResets(c, this.store, this.t3));
+    const c = loadConfig(this.configPath), scheduled = applySchedule(this.configPath, c, () => weeklyResets(c, this.store, this.runtime));
     if (!scheduled) return c;
     this.store.record('schedule', scheduled.text); log('schedule', scheduled);
     return loadConfig(this.configPath);
@@ -556,7 +537,7 @@ export class FactoryService {
     this.pollSeconds = c.pollSeconds;
     this.cowtail = cowtailSettings(c);
     if (c.stateDir !== this.stateDir) throw new Error('stateDir changed while running; restart the service for a deliberate state migration');
-    if (JSON.stringify(c.t3) !== this.t3Settings) { log('t3-settings-changed'); this.connectT3(c); }
+    if (JSON.stringify(c.runtime) !== this.runtimeSettings) { log('t3-settings-changed'); this.connectRuntime(c); }
     const projects = c.projects.filter(p => p.trackerWorkspaceId && p.trackerWorkspaceId !== c.tracker.workspaceId).map(p => [p.trackerProjectId, p.trackerWorkspaceId]);
     const trackerSettings = JSON.stringify({ ...c.tracker, ...(projects.length ? { projects } : {}) });
     if (trackerSettings !== this.trackerSettings) { if (this.trackerSettings) log('kanvil-settings-changed'); this.dropTracker(); this.store.set('sessionCatalog', 'null'); this.trackerSettings = trackerSettings; }
@@ -565,7 +546,7 @@ export class FactoryService {
 
   // What admission decides from, apart from the clock. T3 or the tracker is undefined while it cannot report every change.
   private admissionInputs(c: Config, tracker: Tracker): AdmissionInputs {
-    return { t3: this.t3.admissionRevision(), tracker: tracker.synchronized ? tracker.revision : undefined, store: this.store.revision, config: JSON.stringify(c) };
+    return { t3: this.runtime.admissionRevision(), tracker: tracker.synchronized ? tracker.revision : undefined, store: this.store.revision, config: JSON.stringify(c) };
   }
   private logPass(lane: string | undefined, fields: { reason: string; outcome: string; ms: number; queueWaitMs: number; skipped?: true; miss?: string[] }) {
     const key = JSON.stringify([fields.reason, fields.outcome]), previous = lane && this.passLog.get(lane);
@@ -595,7 +576,7 @@ export class FactoryService {
         return held.decision;
       }
       const preview = options.manual && options.dryRun;
-      const result = await cycle(c, this.store, options, { t3: this.t3, tracker, github: this.github, deferCleanup: true, deferReconcile: true, backgroundInventory: true, workKind, providerDriver, decide: preview ? undefined : decide(), currentConfig: () => this.settings() });
+      const result = await cycle(c, this.store, options, { runtime: this.runtime, tracker, github: this.github, deferCleanup: true, deferReconcile: true, backgroundInventory: true, workKind, providerDriver, decide: preview ? undefined : decide(), currentConfig: () => this.settings() });
       if (preview) return result;
       for (const id of this.uncertainRequests) {
         const job = this.store.jobByRequest(id), operation = readOperation(c.stateDir, id);

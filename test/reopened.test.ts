@@ -1,3 +1,4 @@
+import { projectRuns, mockT3, v2Thread } from './v2-fixture.ts';
 import { mockTracker } from './tracker-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,10 +8,9 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { configSchema } from '../src/config.ts';
 import { Store, type Job } from '../src/store.ts';
-import { T3 } from '../src/clients.ts';
+import { T3 } from '../src/t3/clients.ts';
 import { Kanvil } from '../src/kanvil.ts';
 import { inventory, reconcile, readStatus } from '../src/scheduler.ts';
-import { v2Thread } from './v2-fixture.ts';
 import { parse } from 'jsonc-parser';
 
 for (const scenario of ['other-project', 'settled-discussion'] as const) test(`ticket references: ${scenario}`, async t => {
@@ -33,14 +33,14 @@ for (const scenario of ['other-project', 'settled-discussion'] as const) test(`t
   writeFileSync(join(dir, 'gh'), `#!/bin/sh\ncat ${JSON.stringify(join(dir, 'prs'))}\n`, { mode: 0o755 });
   const oldPath = process.env.PATH; process.env.PATH = `${dir}:${oldPath}`;
   const branch = `t3/${key.toLowerCase()}-scope`;
-  const thread = v2Thread({ title: `Clarify ${key} scope`, projectId: scenario === 'other-project' ? 'maintenance' : p.t3Id, settledOverride: 'settled' });
+  const thread = v2Thread({ title: `Clarify ${key} scope`, projectId: scenario === 'other-project' ? 'maintenance' : p.runtimeProjectId, settledOverride: 'settled' });
   if (scenario === 'settled-discussion') {
     git(repo, 'worktree', 'add', '-qb', branch, tree); thread.branch = branch; thread.worktreePath = tree;
   }
   const threads = [thread];
   const inspect = () => {
     writeFileSync(join(dir, 'prs'), JSON.stringify(openPR ? [{ title: key, headRefName: branch, body: '' }] : []));
-    return inventory(c, kanvil, threads, store.jobs(), store, key);
+    return inventory(c, kanvil, projectRuns(threads), store.jobs(), store, key);
   };
   const blocked = async (message: string) => assert.equal((await inspect()).selected, undefined, message);
   try {
@@ -48,7 +48,7 @@ for (const scenario of ['other-project', 'settled-discussion'] as const) test(`t
     if (scenario === 'other-project') {
       thread.status = 'running'; thread.activeRunId = 'run'; thread.branch = `fix/${key}-maintenance`;
       assert.equal((await inspect()).selected?.key, key, 'even active references in another project are unrelated');
-      thread.projectId = p.t3Id; await blocked('a reference in the ticket project remains protected');
+      thread.projectId = p.runtimeProjectId; await blocked('a reference in the ticket project remains protected');
       return;
     }
     thread.settledOverride = null; await blocked('unsettled threads remain protected'); thread.settledOverride = 'settled';
@@ -60,7 +60,7 @@ for (const scenario of ['other-project', 'settled-discussion'] as const) test(`t
     writeFileSync(join(tree, 'untracked'), 'work'); await blocked('untracked work remains protected'); rmSync(join(tree, 'untracked'));
     writeFileSync(join(tree, 'file'), 'dirty\n'); await blocked('modified work remains protected'); git(tree, 'checkout', '--', 'file');
     openPR = true; await blocked('open PRs still block an untouched discussion branch'); openPR = false;
-    threads.push(v2Thread({ id: 'shared', projectId: p.t3Id, worktreePath: tree, status: 'running', activeRunId: 'run' }));
+    threads.push(v2Thread({ id: 'shared', projectId: p.runtimeProjectId, worktreePath: tree, status: 'running', activeRunId: 'run' }));
     await blocked('another thread using the workspace remains protected'); threads.pop();
     writeFileSync(join(tree, 'file'), 'new work\n'); git(tree, 'commit', '-qam', 'new work'); await blocked('new commits remain protected');
     git(repo, 'update-ref', 'refs/remotes/origin/main', git(tree, 'rev-parse', 'HEAD')); await blocked('directly released commits do not make an implementation an untouched discussion');
@@ -82,7 +82,7 @@ for (const [settled, launched, pushedElsewhere] of [[false, false, false], [true
     model: { instanceId: 'claudeAgent', model: 'claude-opus-5' }, runtimeMode: 'full-access', stateDir: join(dir, 'state'),
     t3: { url: 'http://127.0.0.1', credentialFile: join(dir, 'token') }, tracker: { kind: 'kanvil', url: 'https://kanvil.example.test', workspaceId: 'workspace' },
     quota: { maxAgeSeconds: 300, fiveHourReservePercent: 40, weeklyReservePercent: 70 }, discovery: { promptFile: join(dir, 'prompt'), emptyCooldownHours: 24 }, factorySkill: join(dir, 'skill'),
-    projects: [{ name: 'Fixture', key: 'FIX', enabled: true, trackerProjectId: 'p', t3Id: 'tp', repoPath: repo, githubRepo: 'fixture/repo', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
+    projects: [{ name: 'Fixture', key: 'FIX', enabled: true, trackerProjectId: 'p', runtimeProjectId: 'tp', repoPath: repo, githubRepo: 'fixture/repo', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
   });
   writeFileSync(c.factorySkill, '# Software factory\nMerge without asking after review and CI.');
   const task = { id: 'task', projectId: 'p', number: 1, title: 'Reopened work', status: 'todo', priority: 'high', createdAt: '2026-01-01T00:00:00Z', labels: [{ name: 'sf' }, { name: 'med' }] };
@@ -100,17 +100,17 @@ for (const [settled, launched, pushedElsewhere] of [[false, false, false], [true
   store.db.prepare('UPDATE jobs SET task_id=? WHERE id=?').run(job.taskId, job.id); store.close(); // Old schema claimed completed tickets forever.
   store = new Store(c.stateDir); const kanvil = new Kanvil(c.tracker);
   let visible = true;
-  const inspect = () => inventory(c, kanvil, visible ? [thread] : [], store.jobs(), store, 'FIX-1');
+  const inspect = () => inventory(c, kanvil, projectRuns(visible ? [thread] : []), store.jobs(), store, 'FIX-1');
   try {
     if (settled) {
-      const t3 = { dispatch: async () => { throw new Error('Settling must not send a turn'); } } as unknown as T3;
+      const t3 = mockT3({ dispatch: async () => { throw new Error('Settling must not send a turn'); } });
       thread.status = 'running'; thread.activeRunId = 'run-2';
-      await reconcile(c, store, t3, kanvil, [thread]);
+      await reconcile(c, store, t3, kanvil, projectRuns([thread]));
       assert.notEqual(store.jobs()[0].state, 'dismissed', 'still-executing work must remain protected');
       thread.status = 'failed'; thread.activeRunId = null;
       task.status = 'done';
       writeFileSync(job.reportPath, JSON.stringify({ jobId: job.id, status: 'complete', reason: 'Merged', prUrls: ['https://github.com/fixture/repo/pull/1'], createdTaskIds: [] }));
-      await reconcile(c, store, t3, kanvil, [thread]);
+      await reconcile(c, store, t3, kanvil, projectRuns([thread]));
       assert.equal(store.jobs()[0].state, 'dismissed');
       assert.equal(readStatus(c, store).jobs.length, 0, 'settled runs disappear from factory status');
       assert.equal(store.db.prepare('SELECT task_id FROM jobs WHERE id=?').get(job.id)!.task_id, null);
@@ -160,7 +160,7 @@ test('a ticket closed without delivery can be dispatched again once ready', asyn
     model: { instanceId: 'claudeAgent', model: 'claude-opus-5' }, runtimeMode: 'full-access', stateDir: join(dir, 'state'),
     t3: { url: 'http://127.0.0.1', credentialFile: join(dir, 'token') }, tracker: { kind: 'kanvil', url: 'https://kanvil.example.test', workspaceId: 'workspace' },
     quota: { maxAgeSeconds: 300, fiveHourReservePercent: 40, weeklyReservePercent: 70 }, discovery: { promptFile: join(dir, 'prompt'), emptyCooldownHours: 24 }, factorySkill: join(dir, 'skill'),
-    projects: [{ name: 'Fixture', key: 'FIX', enabled: true, trackerProjectId: 'p', t3Id: 'tp', repoPath: repo, githubRepo: 'fixture/repo', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
+    projects: [{ name: 'Fixture', key: 'FIX', enabled: true, trackerProjectId: 'p', runtimeProjectId: 'tp', repoPath: repo, githubRepo: 'fixture/repo', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
   });
   const task = { id: 'task', projectId: 'p', number: 1, title: 'Reopened work', status: 'todo', priority: 'high', createdAt: '2026-01-01T00:00:00Z', labels: [{ name: 'sf' }, { name: 'med' }] };
   mockTracker(t, Kanvil.prototype, async (name: string) => {
@@ -172,13 +172,13 @@ test('a ticket closed without delivery can be dispatched again once ready', asyn
   const job: Job = { id: 'old-job', kind: 'ticket', projectId: 'p', taskId: 'task', ticketKey: 'FIX-1', threadId: 'old-thread', messageId: 'message', createdAt: '2026-01-01T00:00:00Z', completedAt: '2026-01-02T00:00:00Z', state: 'complete', reason: 'Superseded', lastPersonalActivity: null, reportPath: join(dir, 'report'), prUrls: [], command: { workspaceStrategy: { type: 'worktree', baseRef: 'main', branch, startFromOrigin: true } } };
   const thread = v2Thread({ id: job.threadId, title: 'Factory: FIX-1', projectId: 'tp', branch, worktreePath: tree, updatedAt: job.createdAt, latestUserMessageAt: job.createdAt, status: 'completed', latestRunCompletedAt: job.createdAt });
   const store = new Store(c.stateDir); store.save(job);
-  const inspect = () => inventory(c, new Kanvil(c.tracker), [thread], store.jobs(), store, 'FIX-1');
+  const inspect = () => inventory(c, new Kanvil(c.tracker), projectRuns([thread]), store.jobs(), store, 'FIX-1');
   try {
     assert.equal((await inspect()).selected?.key, 'FIX-1', 'a released, idle, clean history does not block the ready ticket');
     // Cleanup verified the head and unbound the thread, then the owner settled it before the directory was removed.
     store.save({ ...job, workspaceCleanup: { path: tree, branch, head: git(tree, 'rev-parse', 'HEAD') } });
     thread.branch = null; thread.worktreePath = null; thread.settledOverride = 'settled';
-    await reconcile(c, store, {} as T3, new Kanvil(c.tracker), [thread], false);
+    await reconcile(c, store, {} as T3, new Kanvil(c.tracker), projectRuns([thread]), false);
     assert.equal(store.jobs()[0].state, 'dismissed');
     assert.equal(store.jobs()[0].dismissedHead, undefined, 'the unbound thread has no worktree to read');
     assert.equal((await inspect()).selected?.key, 'FIX-1', 'the head cleanup verified releases a ticket settled mid-cleanup');

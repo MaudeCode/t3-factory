@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Socket } from 'node:net';
-import { T3 } from '../src/clients.ts';
+import { T3 } from '../src/t3/clients.ts';
 
 // The EventTarget fixture cannot exercise HTTP upgrades or native WebSocket state.
 async function nativeRpc(t: TestContext, first: 'reject' | 'timeout') {

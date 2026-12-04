@@ -9,6 +9,12 @@ import { loadConfig } from '../src/config.ts';
 import { promptFor, USER_REPORT_GUARD } from '../src/prompts.ts';
 import type { Job } from '../src/store.ts';
 
+test('an unchanged legacy config resolves the configured runtime and its project', () => {
+  const config = loadConfig(fileURLToPath(new URL('./fixtures/legacy-config.jsonc', import.meta.url)));
+  assert.deepEqual(config.runtime, { kind: 't3', url: 'http://127.0.0.1:3773', credentialFile: '/absolute/path/to/t3-session.json', autonomousThreadIds: [] });
+  assert.equal(config.projects[0].runtimeProjectId, 'YOUR_T3_PROJECT_ID');
+});
+
 test('ticket dispatch supplies the current skill and leaves merge policy to that skill', () => {
   const dir = mkdtempSync(join(tmpdir(), 'factory-prompt-'));
   const c = loadConfig(fileURLToPath(new URL('../config.example.jsonc', import.meta.url)));

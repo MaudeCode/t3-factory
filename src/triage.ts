@@ -8,7 +8,7 @@ import { join, matchesGlob, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import type { Config, Project } from './config.ts';
-import type { T3 } from './clients.ts';
+import type { Runtime } from './runtime.ts';
 import { stableRequestId, type Ticket, type Tracker } from './tracker.ts';
 import { readModelQuota } from './models.ts';
 import type { Reservations } from './store.ts';
@@ -593,21 +593,22 @@ export async function triagePass(c: Config, store: Store, tracker: TriageTracker
  * quota reading taken after it (forcing a refresh), and public reports cannot reuse one snapshot.
  * A forced admission (Triage now) skips the pause, the reserve and that freshness wait, but never runs on an exhausted allowance.
  */
-export async function admitTriage(c: Config, t3: Pick<T3, 'providers' | 'provider' | 'peekProvider'>, store: Store & { instanceReservations(instanceId: string): Reservations }, inFlight = 0, force = false): Promise<Admission> {
+export async function admitTriage(c: Config, t3: Pick<Runtime, 'providers' | 'provider' | 'peekProvider'>, store: Store & { instanceReservations(instanceId: string): Reservations }, inFlight = 0, force = false): Promise<Admission> {
   try {
     // Triage takes no T3 run slot, so Claude T3 concurrency does not gate it; the quota reserve does.
     if (!c.triage || !c.triage.enabled && !force) return { blocked: 'triage-disabled' };
+    if (!t3.provider) return { blocked: 'Inbox triage requires Claude quota reporting' };
     const providers = await t3.providers();
     const preset = c.models.find(m => providers.find(p => p.instanceId === m.model.instanceId)?.driver === 'claudeAgent');
     if (!preset) return { blocked: 'No Claude model is configured' };
     const key = `triageAdmittedAt:${preset.model.instanceId}`, last = store.get(key);
     // The last admission counts as a dispatch: a reading from before it is stale.
     const { lastCreatedAt = 0 } = store.instanceReservations(preset.model.instanceId), admitted = last && !force ? Date.parse(last) : 0;
-    const quota = await readModelQuota(t3 as T3, c, { lastCreatedAt: Math.max(lastCreatedAt, admitted) }, preset.id, force, false, force ? 0 : (inFlight + 1) * c.triage.quotaReservePercent);
+    const quota = await readModelQuota(t3, c, { lastCreatedAt: Math.max(lastCreatedAt, admitted) }, preset.id, force, false, force ? 0 : (inFlight + 1) * c.triage.quotaReservePercent);
     if (!quota.hasAllowance) return { blocked: 'quota-exhausted' };
     if (!force && !quota.allowed) return { blocked: 'quota-budget' };
     const completed = store.get(key);
-    if (!force && completed && Date.parse(quota.capturedAt) <= Date.parse(completed)) return { blocked: 'quota-before-triage-completion' };
+    if (!force && completed && Date.parse(quota.capturedAt ?? '') <= Date.parse(completed)) return { blocked: 'quota-before-triage-completion' };
     store.set(key, new Date().toISOString());
     return { model: preset.model.model, settled: () => store.set(key, new Date().toISOString()) };
   } catch (error) { return { blocked: safeError(error) }; }

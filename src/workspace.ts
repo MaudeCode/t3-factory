@@ -1,6 +1,4 @@
-import { z } from 'zod';
 import { readPhase } from './read-context.ts';
-import type { Thread } from './policy.ts';
 // Filesystem evidence shared by automatic maintenance and operator reviews. Never follows worktree symlinks.
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -9,7 +7,6 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { lstat, realpath, readdir, readlink, statfs, stat } from 'node:fs/promises';
 import { createReadStream, existsSync, realpathSync, promises as fsp } from 'node:fs';
 import { dirname, basename, join, resolve, sep } from 'node:path';
-import type { T3 } from './clients.ts';
 
 const exec = promisify(execFile);
 const workspaceGit = async (repo: string, args: string[], signal?: AbortSignal) => readPhase('git.workspace', async scoped =>
@@ -160,25 +157,4 @@ export async function removeWorkspace(repo: string, path: string, force = false,
   const after = await inspectWorkspace(repo, path, false, undefined, assigned);
   if (after.present || after.registered) throw new Error('Workspace removal is not confirmed; directory or Git registration remains');
   return { outcome: before.present ? 'removed' as const : 'already-absent' as const, physicalRemoval: before.present, registrationRemoved: before.registered };
-}
-
-// The bounded projection is authoritative for queued work that a settled shell can hide. Contents are never returned.
-export async function verifyIdleProjection(t3: T3, thread: Thread, confirmedCommandStop = false) {
-  const { projection: p } = z.object({ projection: z.object({
-    thread: z.object({ id: z.string(), projectId: z.string(), worktreePath: z.string().nullable(), branch: z.string().nullable() }).passthrough(),
-    runs: z.array(z.object({ status: z.string() })),
-    runtimeRequests: z.array(z.object({ status: z.string(), resolvedAt: z.string().nullable() })),
-    messages: z.array(z.object({ role: z.string(), createdAt: z.string() })),
-    turnItems: z.array(z.object({ type: z.string(), status: z.string() })),
-    providerThreads: z.array(z.object({ pendingBackgroundTasks: z.array(z.object({ kind: z.string() })).nullish() })),
-    subagents: z.array(z.object({ status: z.string() })),
-  }).passthrough() }).parse(await t3.request(`/api/orchestration/threads/${encodeURIComponent(thread.id)}/bounded`));
-  if (p.thread.id !== thread.id || p.thread.projectId !== thread.projectId || p.thread.worktreePath !== thread.worktreePath || p.thread.branch !== thread.branch) throw new Error('Bounded ownership differs from shell');
-  // Confirmed normal-maintenance stops can leave historical command items. Force reviews never get this waiver.
-  const final = ['completed', 'failed', 'interrupted', 'cancelled', 'rolled_back'];
-  if (p.runs.some(r => !final.includes(r.status)) || p.runtimeRequests.some(r => r.status === 'pending') ||
-      p.turnItems.some(i => !final.includes(i.status) && i.type !== 'todo_list' && !(confirmedCommandStop && i.type === 'command_execution')) ||
-      p.providerThreads.some(p => p.pendingBackgroundTasks?.length) || p.subagents.some(s => !final.includes(s.status))) throw new Error('Bounded thread has active, queued or pending work');
-  if (p.messages.some(m => m.role === 'user' && Date.parse(m.createdAt) > Date.parse(thread.latestUserMessageAt ?? '1970-01-01'))) throw new Error('Thread resumed during inspection');
-  return createHash('sha256').update(JSON.stringify(p)).digest('hex');
 }
