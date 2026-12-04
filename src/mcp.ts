@@ -116,6 +116,7 @@ async function callTool(stateDir: string, tool: Tool, args: unknown, config: () 
 export async function handleMcp(stateDir: string, message: McpMessage, config: () => Config, transport: 'stdio' | 'http' | 'http-modern' = 'stdio', granted?: readonly Permission[]) {
   const available: Record<string, Tool> = transport === 'stdio' ? tools : httpTools;
   const modern = transport === 'http-modern';
+  const cacheHints = modern ? { ttlMs: 0, cacheScope: 'private' } : {};
   const reply = (result: object) => ({ jsonrpc: '2.0', id: message.id, result: modern ? { resultType: 'complete', ...result } : result });
   if (message.id === undefined) return undefined;
   if (message.method === 'initialize' && !modern) {
@@ -124,9 +125,14 @@ export async function handleMcp(stateDir: string, message: McpMessage, config: (
     return reply({ protocolVersion, capabilities, serverInfo });
   }
   if (message.method === 'server/discover' && modern)
-    return reply({ supportedVersions, capabilities, _meta: { 'io.modelcontextprotocol/serverInfo': serverInfo } });
+    return reply({ supportedVersions, capabilities, _meta: { 'io.modelcontextprotocol/serverInfo': serverInfo }, ...cacheHints });
   if (message.method === 'ping') return reply({});
-  if (message.method === 'tools/list') return reply({ tools: Object.entries(available).map(([name, tool]) => ({ name, description: tool.description, inputSchema: z.toJSONSchema(tool.input, { io: 'input' }) })) });
+  if (message.method === 'tools/list') {
+    const catalog = Object.entries(available).map(([name, tool]) => ({
+      name, description: tool.description, inputSchema: z.toJSONSchema(tool.input, { io: 'input' }),
+    }));
+    return reply({ tools: catalog, ...cacheHints });
+  }
   if (message.method === 'tools/call') {
     const name = message.params?.name;
     if (typeof name === 'string' && Object.hasOwn(available, name)) {

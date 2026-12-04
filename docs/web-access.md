@@ -57,6 +57,8 @@ Each MCP client signs in at `/mcp` with its own Factory API token. Create tokens
 
 In a client that supports Streamable HTTP and bearer tokens, set the server URL to `https://factory.example.com/mcp`, using your actual Factory origin. Configure the client to send `Authorization: Bearer <token>` with every MCP request. The same URL works in OIDC and pairing deployments.
 
+When moving Codex from stdio to a shared HTTP registration, replace the local stdio entry before enabling HTTP under the same name. Codex can merge the two configurations and reject startup. Verify the new registration in a fresh session by listing the Factory tools and running `factory_status`.
+
 A token is `t3f_` followed by 43 base64url characters. Factory stores only its SHA-256 hash and shows the secret once, when the token is created or regenerated. Logs show any such value as `[redacted token]`. A token's row on the page shows its name, permissions, when it was created and when it was last used; use is recorded at most once a minute.
 
 ### Permissions

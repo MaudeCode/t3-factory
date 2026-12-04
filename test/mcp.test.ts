@@ -358,7 +358,14 @@ test('current Streamable HTTP clients discover tools without an initialize hands
   assert.equal(discovered.result.resultType, 'complete');
   assert.ok(discovered.result.supportedVersions.includes(version));
   assert.deepEqual(discovered.result.capabilities, { tools: {} });
-  const call = rpc(2, 'tools/call', { name: 'get_ticket', arguments: { key: 'fix-7' }, _meta });
+  assert.equal(discovered.result.ttlMs, 0);
+  assert.equal(discovered.result.cacheScope, 'private');
+  const listed = await (await post(rpc(2, 'tools/list', { _meta }), headers('tools/list'))).json();
+  assert.equal(listed.result.resultType, 'complete');
+  assert.equal(listed.result.ttlMs, 0);
+  assert.equal(listed.result.cacheScope, 'private');
+  assert.deepEqual(listed.result.tools.map((tool: { name: string }) => tool.name), toolNames);
+  const call = rpc(3, 'tools/call', { name: 'get_ticket', arguments: { key: 'fix-7' }, _meta });
   const mismatched = await post(call, { ...headers('tools/call'), 'Mcp-Name': 'stop_run' });
   assert.equal(mismatched.status, 400);
   assert.equal((await mismatched.json()).error.code, -32020);
