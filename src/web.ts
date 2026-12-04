@@ -20,7 +20,8 @@ import { join, extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hookPath, type milestoneHooks } from "./milestones.ts";
 import { oidcSchema, type createOidc } from "./oidc.ts";
-import { overrideLimitsSchema, dispatchProviderSchema } from "./config.ts";
+import { handleHttpMcp } from "./mcp.ts";
+import { overrideLimitsSchema, dispatchProviderSchema, type Config } from "./config.ts";
 import { spawn } from "node:child_process";
 import { z } from "zod";
 
@@ -158,6 +159,8 @@ function equal(a: string, b: string) {
     y = Buffer.from(b);
   return x.length === y.length && timingSafeEqual(x, y);
 }
+const hasJsonBody = (req: IncomingMessage) =>
+  req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() === "application/json";
 function saveJSON(path: string, data: unknown) {
   writeFileSync(`${path}.tmp`, JSON.stringify(data), { mode: 0o600 });
   renameSync(`${path}.tmp`, path);
@@ -189,6 +192,7 @@ function shown<T extends { status?: object }>(state: T, held: Set<string>) {
 export function createFactoryWeb(options: {
   config: WebConfig;
   secret: string;
+  mcp?: { token: string; config: () => Config };
   milestone?: NonNullable<ReturnType<typeof milestoneHooks>>["receive"];
   oidc?: Awaited<ReturnType<typeof createOidc>>;
   dataDir: string;
@@ -326,7 +330,7 @@ export function createFactoryWeb(options: {
     res.end(JSON.stringify(body));
   };
   const rawBody = async (req: IncomingMessage) => {
-    if (req.headers["content-type"]?.split(";")[0] !== "application/json")
+    if (!hasJsonBody(req))
       throw new Error("Expected application/json");
     const chunks: Buffer[] = [];
     let length = 0;
@@ -356,6 +360,28 @@ export function createFactoryWeb(options: {
       !options.oidc &&
       equal(req.headers.authorization ?? "", `Bearer ${secret}`);
     try {
+      if (path === "/mcp") {
+        if (!options.mcp) return json(res, 404, { message: "Not found" });
+        if (req.headers.origin !== undefined && !allowedOrigins.includes(req.headers.origin))
+          return json(res, 403, { message: "Origin is not allowed" });
+        const token = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
+        if (!token || !equal(token, options.mcp.token)) {
+          res.setHeader("WWW-Authenticate", 'Bearer realm="t3-factory-mcp"');
+          return json(res, 401, { message: "Factory MCP bearer token required" });
+        }
+        if (req.method !== "POST") {
+          res.setHeader("Allow", "POST");
+          return json(res, 405, { message: "Use POST for Factory MCP" });
+        }
+        if (!hasJsonBody(req))
+          return json(res, 415, { message: "Expected application/json" });
+        const reply = await handleHttpMcp(dataDir, req.headers, (await rawBody(req)).toString(), options.mcp.config);
+        if (reply.status === 202) {
+          res.writeHead(202);
+          return res.end();
+        }
+        return json(res, reply.status, reply.body);
+      }
       if (path === hookPath && req.method === "POST" && options.milestone) {
         const reply = options.milestone(req.headers, await rawBody(req));
         return json(res, reply.status, reply.body);
@@ -757,5 +783,14 @@ export function webSettings(env = process.env) {
     throw new Error(
       "Set FACTORY_WEB_SESSION_SECRET to at least 32 random characters",
     );
-  return { config, secret, oidc };
+  const mcpToken = env.FACTORY_MCP_TOKEN || undefined;
+  if (mcpToken) {
+    if (!/^[a-f0-9]{64}$/i.test(mcpToken) || mcpToken === secret)
+      throw new Error("Set FACTORY_MCP_TOKEN to a separate 32-byte random value encoded as hex");
+    const origin = new URL(config.publicOrigin);
+    if (origin.protocol !== "https:" &&
+        (!config.host.startsWith("127.") || !/^(?:127\.|localhost$|\[::1\]$)/.test(origin.hostname)))
+      throw new Error("Factory MCP requires HTTPS or a loopback address");
+  }
+  return { config, secret, oidc, mcpToken };
 }

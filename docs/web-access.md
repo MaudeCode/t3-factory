@@ -51,6 +51,14 @@ Open the resulting one-use link within ten minutes. The device receives a 30-day
 
 Private HTTP origins are accepted in pairing mode, but HTTPS protects the session on the network. OIDC mode requires an HTTPS public origin.
 
+## Connect a remote MCP client
+
+Generate a dedicated token with `openssl rand -hex 32` and set `FACTORY_MCP_TOKEN` in the Factory web service's environment or its private `.env` file. Restart the web service to apply the setting. Without the token, `/mcp` is disabled. Set an HTTPS public origin for use from another computer. HTTP is available for loopback development.
+
+In a client that supports Streamable HTTP and bearer tokens, set the server URL to `https://factory.example.com/mcp`, using your actual Factory origin. Configure the client to send `Authorization: Bearer <token>` with every MCP request. The same URL works in OIDC and pairing deployments. Rotate the token by replacing it on the server and in your clients, then restarting the web service.
+
+The token grants access to Factory's MCP tools, including dispatch, stop and dismiss. Remote dispatch uses automatic model selection and honors the scheduler's limits. Owner-only model, provider and limit overrides are available through the local stdio server with its worktree checks. If the connection drops after sending a dispatch, check Factory status before submitting it again.
+
 ## HTTPS and DNS
 
 You can use an existing reverse proxy. Route the configured hostname to the machine running the factory and proxy to `FACTORY_WEB_HOST:FACTORY_WEB_PORT`, preserving the original Host header. Keep the backend on loopback when the proxy runs on that machine. A private DNS record is enough for local access; external access is a separate networking decision.
