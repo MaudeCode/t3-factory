@@ -21,7 +21,9 @@
     // Non-Factory autonomous workflows that should not block personal idle.
     "autonomousThreadIds": []
   },
-  "kanvil": {
+  // The ticket tracker. "kind" picks the implementation; "kanvil" is the only one.
+  "tracker": {
+    "kind": "kanvil",
     "url": "https://kanvil.example.com",
     "workspaceId": "YOUR_WORKSPACE_ID"
   },
@@ -85,7 +87,7 @@
       "name": "Example application",
       "enabled": true,
       "key": "APP",
-      "kanvilId": "YOUR_KANVIL_PROJECT_ID",
+      "trackerProjectId": "YOUR_TRACKER_PROJECT_ID",
       "t3Id": "YOUR_T3_PROJECT_ID",
       "repoPath": "/absolute/path/to/repository",
       "githubRepo": "OWNER/REPOSITORY",
@@ -94,13 +96,13 @@
       "doneStatuses": ["done"],
       // Ranks, highest first; labels listed together share a rank, e.g. [["user-report", "sec"], "agent-compat"].
       "priorityLabels": [],
-      // Optional: untrusted reports in another Kanvil project, triaged against this project and its repository.
+      // Optional: untrusted reports in another tracker project, triaged against this project and its repository.
       // "scopes": ["app", "web"],
-      // "inbox": { "kanvilId": "YOUR_INBOX_KANVIL_PROJECT_ID", "label": "intake" },
+      // "inbox": { "trackerProjectId": "YOUR_INBOX_TRACKER_PROJECT_ID", "label": "intake" },
       // Optional inbox promotion limit: omit or null for unlimited, 0 to pause, N per rolling 24 hours.
-      // "inbox": { "kanvilId": "YOUR_INBOX_KANVIL_PROJECT_ID", "label": "intake", "maxPromotionsPerDay": 5 },
+      // "inbox": { "trackerProjectId": "YOUR_INBOX_TRACKER_PROJECT_ID", "label": "intake", "maxPromotionsPerDay": 5 },
       // When the intake holds every new report, name that hold so promotion can ignore it:
-      // "inbox": { "kanvilId": "YOUR_INBOX_KANVIL_PROJECT_ID", "label": "intake", "intakeHold": "Untrusted intake: human triage required" },
+      // "inbox": { "trackerProjectId": "YOUR_INBOX_TRACKER_PROJECT_ID", "label": "intake", "intakeHold": "Untrusted intake: human triage required" },
       // Workflow files whose failed runs on baseBranch start a repair, e.g. main CI and the release workflow.
       // "repairPromptFile" overrides repair.promptFile for this project.
       "repairWorkflows": ["ci.yml", "release.yml"],

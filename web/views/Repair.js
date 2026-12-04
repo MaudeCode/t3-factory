@@ -42,7 +42,7 @@ export function Repair({ lead } = {}) {
       <${Field} label="Look for runs every" hint="A running run is followed on every pass, and a merge by the factory is checked on the next."><${Range} label="Check interval" path=${["repair", "checkMinutes"]} min="5" max="240" step="5" format=${minutes} /><//>
     <//>
     <${Section} title="Watched workflows">
-      ${c.projects.map((p, i) => html`<${Field} group key=${p.kanvilId || i} label=${p.name}><${Chips} label=${`${p.name} workflows`} path=${["projects", String(i), "repairWorkflows"]} custom="Add a workflow" /><//>`)}
+      ${c.projects.map((p, i) => html`<${Field} group key=${p.trackerProjectId || i} label=${p.name}><${Chips} label=${`${p.name} workflows`} path=${["projects", String(i), "repairWorkflows"]} custom="Add a workflow" /><//>`)}
       ${rows.length ? rows.map((r) => html`<${WorkflowRow} key=${`${r.projectId}:${r.workflow}`} row=${r} />`) : html`<${Empty}>No workflow is watched yet.<//>`}
     <//>
     <${RunGroup} title="Repairs" list=${repairs} empty="No repairs yet." />

@@ -40,11 +40,37 @@ function migrateLegacy(value: unknown): unknown {
     discoveryModel: 'opus', fallbackAtRemainingPercent: preferred?.minRemainingPercent ?? 15,
   } };
 }
+type Path = (string | number)[];
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+// Before the tracker interface the file named Kanvil directly: a top-level `kanvil` block and per-project `kanvilId`,
+// `kanvilWorkspaceId` and `inbox.kanvilId`. Each legacy key in a parsed file, with the key and value that replace it.
+export function legacyTrackerKeys(value: unknown): [from: Path, to: Path, value: unknown][] {
+  if (!isRecord(value)) return [];
+  const moves: [Path, Path, unknown][] = [];
+  const move = (at: Path, row: Record<string, unknown>, from: string, to: string, map = (v: unknown) => v) => { if (from in row && !(to in row)) moves.push([[...at, from], [...at, to], map(row[from])]); };
+  move([], value, 'kanvil', 'tracker', v => isRecord(v) ? { kind: 'kanvil', ...v } : v);
+  if (Array.isArray(value.projects)) value.projects.forEach((p, i) => {
+    if (!isRecord(p)) return;
+    move(['projects', i], p, 'kanvilId', 'trackerProjectId');
+    move(['projects', i], p, 'kanvilWorkspaceId', 'trackerWorkspaceId');
+    if (isRecord(p.inbox)) move(['projects', i, 'inbox'], p.inbox, 'kanvilId', 'trackerProjectId');
+  });
+  return moves;
+}
+// An existing file keeps loading: its legacy keys read as the tracker keys that replace them.
+function migrateTracker(value: unknown): unknown {
+  const moves = legacyTrackerKeys(value);
+  if (!moves.length) return value;
+  const copy = structuredClone(value);
+  const at = (path: Path) => path.reduce<any>((row, key) => row[key], copy);
+  for (const [from, to, moved] of moves) { delete at(from.slice(0, -1))[from.at(-1)!]; at(to.slice(0, -1))[to.at(-1)!] = moved; }
+  return copy;
+}
 // A Cowtail urgency for one event type; off posts nothing.
 const delivery = (urgency: 'whenever' | 'today') => z.enum(['off', 'whenever', 'today', 'now']).default(urgency);
 const budget = z.object({ reservePercent: z.number().min(0).max(100), minRemainingPercent: z.number().min(0).max(100).default(0) }).strict();
 export const configSchema = z.preprocess(input => {
-  const value = migrateLegacy(input);
+  const value = migrateTracker(migrateLegacy(input));
   if (!value || typeof value !== 'object' || Array.isArray(value) || !('routing' in value)) return value;
   const { routing, models, quota, ...rest } = value as Record<string, unknown>;
   const oldRouting = z.object({ automaticModel: z.string(), fallbackModel: z.string().nullable(), discoveryModel: z.string(), fallbackAtRemainingPercent: z.number().min(0).max(100) }).strict().parse(routing);
@@ -82,8 +108,9 @@ export const configSchema = z.preprocess(input => {
   runtimeMode: z.enum(['full-access', 'auto', 'auto-accept-edits']),
   stateDir: absolute,
   t3: z.object({ url: z.url(), credentialFile: absolute, milestones: z.boolean().optional(), autonomousThreadIds: z.array(z.string().min(1)).optional() }).strict(),
+  // The ticket tracker; `kind` picks the implementation (src/trackers.ts). Kanvil is the only one.
   // Accept and discard the retired readiness-label setting in existing installations.
-  kanvil: z.object({ url: origin('Kanvil'), workspaceId: z.string().min(1), readyLabel: z.string().optional() }).strict().transform(({ readyLabel, ...config }) => config),
+  tracker: z.object({ kind: z.literal('kanvil'), url: origin('Kanvil'), workspaceId: z.string().min(1), readyLabel: z.string().optional() }).strict().transform(({ readyLabel, ...config }) => config),
   // Phone notifications; COWTAIL_TOKEN in the factory .env holds the source's token.
   // Each Factory event type's Cowtail urgency, or off.
   cowtail: z.object({
@@ -110,7 +137,7 @@ export const configSchema = z.preprocess(input => {
   factorySkill: absolute,
   projects: z.array(z.object({
     name: z.string().min(1), enabled: z.boolean(), key: z.string().regex(/^[A-Z0-9]+$/),
-    kanvilId: z.string().min(1), kanvilWorkspaceId: z.string().min(1).optional(), t3Id: z.string().min(1), repoPath: absolute,
+    trackerProjectId: z.string().min(1), trackerWorkspaceId: z.string().min(1).optional(), t3Id: z.string().min(1), repoPath: absolute,
     githubRepo: z.string().regex(/^[\w.-]+\/[\w.-]+$/), baseBranch: z.string().min(1),
     readyStatuses: z.array(z.enum(ticketStatuses).transform((value): string => value)).min(1), doneStatuses: z.array(z.enum(ticketStatuses).transform((value): string => value)).min(1),
     // Priority tiers, highest first. A bare label is a tier of one; labels in one tier share a rank and urgency orders them.
@@ -127,12 +154,12 @@ export const configSchema = z.preprocess(input => {
     repairPromptFile: absolute.optional(),
     // Allowed native scopes, for example the triage output's scope allowlist.
     scopes: z.array(z.string().trim().min(1)).refine(scopes => new Set(scopes).size === scopes.length, 'Scopes must be unique').optional(),
-    // A Kanvil project of untrusted reports about this project; triage targets this project and its repository.
+    // A tracker project of untrusted reports about this project; triage targets this project and its repository.
     // Promotion: at most `maxPromotionsPerDay` reports per rolling 24 hours (null or absent is unlimited, 0 pauses);
     // `sensitivePaths` globs replace the built-in list of paths whose change needs the owner. `intakeHold` is the holdReason the
     // intake puts on every report; promotion ignores exactly that one, and any other hold stops it.
     inbox: z.object({
-      kanvilId: z.string().min(1), label: z.string().trim().min(1).default('intake'),
+      trackerProjectId: z.string().min(1), label: z.string().trim().min(1).default('intake'),
       maxPromotionsPerDay: z.number().int().min(0).nullable().optional(), sensitivePaths: z.array(z.string().trim().min(1)).optional(),
       intakeHold: z.string().trim().min(1).optional(),
     }).strict().optional(),
@@ -152,17 +179,17 @@ export const configSchema = z.preprocess(input => {
   if (new Set(ids).size !== ids.length || ids.includes('auto')) {
     ctx.addIssue({ code: 'custom', path: ['models'], message: 'Model IDs must be unique and cannot be auto' });
   }
-  for (const key of ['kanvilId', 't3Id', 'key'] as const) {
+  for (const key of ['trackerProjectId', 't3Id', 'key'] as const) {
     if (new Set(c.projects.map(p => p[key])).size !== c.projects.length) ctx.addIssue({ code: 'custom', message: `Duplicate project ${key}` });
   }
   const upstreams = c.projects.flatMap(p => p.upstreams.map(u => u.repo));
   if (new Set(upstreams).size !== upstreams.length) ctx.addIssue({ code: 'custom', message: 'Each upstream repository can be watched by only one project' });
   if (upstreams.length && !c.upstream) ctx.addIssue({ code: 'custom', path: ['upstream'], message: 'Watched upstreams need upstream.promptFile' });
   // Inbox tickets are never dispatched: an inbox cannot be a delivery project, and feeds exactly one project.
-  const inboxIds = c.projects.flatMap(p => p.inbox ? [p.inbox.kanvilId] : []);
+  const inboxIds = c.projects.flatMap(p => p.inbox ? [p.inbox.trackerProjectId] : []);
   c.projects.forEach((p, i) => {
     if (!p.inbox) return;
-    if (c.projects.some(other => other.kanvilId === p.inbox!.kanvilId)) ctx.addIssue({ code: 'custom', path: ['projects', i, 'inbox', 'kanvilId'], message: 'An inbox project cannot also be a delivery project' });
+    if (c.projects.some(other => other.trackerProjectId === p.inbox!.trackerProjectId)) ctx.addIssue({ code: 'custom', path: ['projects', i, 'inbox', 'trackerProjectId'], message: 'An inbox project cannot also be a delivery project' });
     if (!p.scopes?.length) ctx.addIssue({ code: 'custom', path: ['projects', i, 'scopes'], message: 'A project with an inbox needs scopes' });
   });
   if (new Set(inboxIds).size !== inboxIds.length) ctx.addIssue({ code: 'custom', message: 'Each inbox can feed only one project' });

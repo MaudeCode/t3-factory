@@ -4,7 +4,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, type Job, type SessionTicket } from '../src/store.ts';
-import { Kanvil, type T3, type Task } from '../src/clients.ts';
+import type { T3 } from '../src/clients.ts';
+import { Kanvil } from '../src/kanvil.ts';
+import type { Ticket } from '../src/tracker.ts';
 import type { Config } from '../src/config.ts';
 import { collectSessionTickets, REPORT_VERSION, sessionTicketStatus } from '../src/session-tickets.ts';
 import { ReadContext, readPhase } from '../src/read-context.ts';
@@ -56,12 +58,12 @@ test('restored session projections refresh through one SSE snapshot instead of a
     if (url.pathname.endsWith('/workflow')) return Response.json([{ category: 'todo', name: 'To do', position: 0 }]);
     ticketReads++; return Response.json({ error: { code: 'unauthorized' } }, { status: 401 });
   });
-  const client = new Kanvil({ url: 'https://tracker.example.test', workspaceId: 'workspace' });
+  const client = new Kanvil({ kind: 'kanvil', url: 'https://tracker.example.test', workspaceId: 'workspace' });
   const ready = Promise.withResolvers<void>();
   const stream = client.subscribe(() => ready.resolve(), new AbortController().signal);
   try {
     await ready.promise;
-    const config = { kanvil: client.config, projects: [{ kanvilId: project.id, name: project.name, enabled: true, readyStatuses: ['todo'] }] } as Config;
+    const config = { tracker: client.config, projects: [{ trackerProjectId: project.id, name: project.name, enabled: true, readyStatuses: ['todo'] }] } as Config;
     await collectSessionTickets(config, store, { sessions: async () => [] } as unknown as T3, client, { refreshes: 410 });
     const status = sessionTicketStatus(config, store);
     assert.equal(status.error, null, 'bulk restoration must not reproduce HTTP 401 collection failures');
@@ -82,7 +84,7 @@ test('state migration preserves session evidence and tombstones while replacing 
   target.record('current-event', 'New journal');
   source.saveSessionThread({ id: 'thread', projectId: 't3-project', title: 'Source', createdAt: row.createdAt, updatedAt: row.refreshedAt, lastOrdinal: 90, reportVersion: REPORT_VERSION, upstreamReview: false, pending: [] });
   const { migrateKaneoState } = await import('../src/migration.ts');
-  const native: Task = { id: 'native-ticket', projectId: 'native-project', key: 'FIX-3', number: 3, title: 'Imported', priority: 'medium', status: 'todo', labels: [{ name: 'sf' }], difficulty: 'med', automationReady: true, holdReason: null, archived: false, parentId: null, createdAt: '2026-10-26T01:00:00Z', description: '\n---\nKaneo source: FIX-8\nSource task ID: old-ticket\nSource created: 2026-01-01T01:00:00Z\nSource state: to-do' };
+  const native: Ticket = { id: 'native-ticket', projectId: 'native-project', key: 'FIX-3', number: 3, title: 'Imported', priority: 'medium', status: 'todo', labels: [{ name: 'sf' }], difficulty: 'med', automationReady: true, holdReason: null, archived: false, parentId: null, createdAt: '2026-10-26T01:00:00Z', description: '\n---\nKaneo source: FIX-8\nSource task ID: old-ticket\nSource created: 2026-01-01T01:00:00Z\nSource state: to-do' };
   const result = migrateKaneoState(source.db, target, [native], { 'old-project': 'native-project' });
   assert.equal(result.sessionTickets, 1);
   const migrated = target.sessionTicket('native-ticket')!;
@@ -106,7 +108,7 @@ test('state migration preserves session evidence and tombstones while replacing 
   const kanvil = { realtime: true, revision: 0, ensureProjectStream: async (id: string) => { calls.push(id); }, tasks: async () => [native],
     projects: async () => [{ id: 'native-project', name: 'Fixture', slug: 'FIX' }], columns: async () => [{ slug: 'todo', isFinal: false }],
     task: async (_id: string, _project: string, cached: boolean) => { assert.equal(cached, true, 'restored rows share project snapshots instead of issuing a burst of authenticated reads'); return native; } } as unknown as Kanvil;
-  const config = { kanvil: { workspaceId: 'workspace' }, projects: [{ kanvilId: 'native-project', name: 'Fixture', enabled: true, readyStatuses: ['todo'] }] } as Config;
+  const config = { tracker: { kind: 'kanvil', url: 'https://tracker.example.test', workspaceId: 'workspace' }, projects: [{ trackerProjectId: 'native-project', name: 'Fixture', enabled: true, readyStatuses: ['todo'] }] } as Config;
   await collectSessionTickets(config, target, t3, kanvil);
   const status = sessionTicketStatus(config, target);
   assert.equal(status.error, null, 'restored cursors avoid the failing historical HTTP lookup path');

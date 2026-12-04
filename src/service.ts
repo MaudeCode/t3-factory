@@ -6,7 +6,9 @@ import type { Server } from 'node:http';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { loadConfig, type Config } from './config.ts';
 import { Store } from './store.ts';
-import { T3, Kanvil } from './clients.ts';
+import { T3 } from './clients.ts';
+import type { Tracker } from './tracker.ts';
+import { openTracker } from './trackers.ts';
 import { cycle, skips, reconcile, refreshInventory, pendingReviews, pendingRepairs, pruneActivityMarkers, cleanupNextWorkspace, log, verboseLog, quietDecision, nextDeadline, safeError, stopJob, dismissDeletedJob, cancelPlan, setPlanOverrides, orderPlans, refreshQuota, weeklyResets, TRIAGE_RESULTS, type CycleOptions, type Clients, type Decision } from './scheduler.ts';
 import { collectSessionTickets, dismissSessionTicket, recordSessionTicketsFailure } from './session-tickets.ts';
 import { refuseRunCaller, serveControl, type ControlCommand, type ControlResult } from './control.ts';
@@ -27,7 +29,7 @@ const KINDS_WITHOUT_WORK = new Set(['snapshot', 'synchronized']);
 const LANES_UNCHANGED_BY = new Map([['t3', ['inbox-triage']]]);
 /** A quiet lane with unchanged inputs still runs a full pass this often, so time policies such as quota reserves and run timeouts are rechecked. */
 const QUIET_RECHECK_SECONDS = 300;
-type AdmissionInputs = { t3: string | undefined; kanvil: number | undefined; store: number; config: string };
+type AdmissionInputs = { t3: string | undefined; tracker: number | undefined; store: number; config: string };
 /** Without verbose logging, a pass is logged when its wake reason or outcome changes, or when it takes longer than this. */
 const SLOW_PASS_MS = 5_000;
 // Background cleanup-catalog refreshes start at most this often; reads overlay live job state meanwhile.
@@ -39,9 +41,9 @@ export class FactoryService {
   private github?: GitHub;
   private t3Settings = '';
   private configSnapshot?: string;
-  private kanvilSettings = '';
+  private trackerSettings = '';
   private stream?: AbortController;
-  private kanvil?: Promise<Kanvil>; // one service-owned client and subscription shared by every caller
+  private tracker?: Promise<Tracker>; // one service-owned client and subscription shared by every caller
   private control?: Server;
   private watcher?: FSWatcher;
   private timer?: NodeJS.Timeout;
@@ -78,7 +80,8 @@ export class FactoryService {
   private readonly configPath: string;
   private pollSeconds = 60;
   private cowtail?: CowtailSettings;
-  constructor(configPath: string) { this.configPath = configPath; }
+  private readonly openTracker: typeof openTracker;
+  constructor(configPath: string, options: { openTracker?: typeof openTracker } = {}) { this.configPath = configPath; this.openTracker = options.openTracker ?? openTracker; }
 
   async start() {
     const c = loadConfig(this.configPath);
@@ -146,7 +149,7 @@ export class FactoryService {
     this.watcher?.close();
     await new Promise<void>(resolve => this.control ? this.control.close(() => resolve()) : resolve());
     await this.drainWork();
-    await this.kanvil?.then(k => k.close()).catch(() => {});
+    await this.tracker?.then(k => k.close()).catch(() => {});
     await this.t3.close();
     await Promise.allSettled([...this.retiredClients].map(client => client.close()));
     clearTimeout(this.statusTimer); this.eventLoop.disable();
@@ -187,13 +190,13 @@ export class FactoryService {
     // Ordinary events cannot postpone this fallback indefinitely.
     this.timer ??= setTimeout(() => { this.timer = undefined; this.wake('timer'); }, this.pollSeconds * 1000);
     this.runLane('reconcile', async () => {
-      const c = this.configure(), kanvil = await this.ensureKanvil(c);
-      await reconcile(c, this.store, this.t3, kanvil, (await this.t3.shell()).threads, true, false);
+      const c = this.configure(), tracker = await this.ensureTracker(c);
+      await reconcile(c, this.store, this.t3, tracker, (await this.t3.shell()).threads, true, false);
       if (!this.stopped) this.scheduleAdmissions(reason, 'tickets');
     });
     this.runLane('inventory', async () => {
       const c = this.configure();
-      await refreshInventory(c, this.store, this.t3, await this.ensureKanvil(c));
+      await refreshInventory(c, this.store, this.t3, await this.ensureTracker(c));
       if (!this.stopped) this.scheduleAdmissions(reason, 'tickets');
     });
     this.scheduleAdmissions(reason, 'tickets');
@@ -221,14 +224,14 @@ export class FactoryService {
       this.forceTriage = false;
       const c = this.configure();
       if (!inboxes(c).length) { this.store.set('triageStreams', '[]'); this.store.set('triageReports', '[]'); return; }
-      const kanvil = await this.ensureKanvil(c);
+      const tracker = await this.ensureTracker(c);
       const publish = (running?: Parameters<typeof triageQueue>[2]) => {
-        this.store.set('triageStreams', JSON.stringify(triageQueue(c, kanvil, running)));
-        this.store.set('triagePromoted', JSON.stringify(promotedTickets(c, kanvil, this.store.events(TRIAGE_RESULTS, undefined, 'triage'))));
+        this.store.set('triageStreams', JSON.stringify(triageQueue(c, tracker, running)));
+        this.store.set('triagePromoted', JSON.stringify(promotedTickets(c, tracker, this.store.events(TRIAGE_RESULTS, undefined, 'triage'))));
         // ponytail: a result older than the newest 500 triage entries loses its reason and shows its label alone.
-        this.store.set('triageReports', JSON.stringify(openReports(c, kanvil, this.store.events(500, undefined, 'triage'), running)));
+        this.store.set('triageReports', JSON.stringify(openReports(c, tracker, this.store.events(500, undefined, 'triage'), running)));
       };
-      const results = await triagePass(c, this.store, kanvil, { force, budget: inFlight => admitTriage(this.configure(), this.t3, this.store, inFlight, force), signal: this.abort.signal, onRun: publish });
+      const results = await triagePass(c, this.store, tracker, { force, budget: inFlight => admitTriage(this.configure(), this.t3, this.store, inFlight, force), signal: this.abort.signal, onRun: publish });
       if (results.length) { this.store.set('triageDecision', JSON.stringify({ at: new Date().toISOString(), results })); }
       // What the owner sent by hand goes on to promotion past the same limits: a forced pass that leaves an actionable report forces the next.
       if (force && results.some(r => r.outcome === 'triaged' && r.verdict === 'actionable')) { this.forceTriage = true; this.triage(); }
@@ -317,8 +320,8 @@ export class FactoryService {
       let more = false;
       try {
         if (this.stopped) return;
-        const c = this.configure(), kanvil = await this.ensureKanvil(c);
-        more = await cleanupNextWorkspace(c, this.store, this.t3, kanvil, this.cleanupVisited, { signal: this.abort.signal });
+        const c = this.configure(), tracker = await this.ensureTracker(c);
+        more = await cleanupNextWorkspace(c, this.store, this.t3, tracker, this.cleanupVisited, { signal: this.abort.signal });
       } catch (error) { log('workspace-maintenance-failed', { message: safeError(error) }); }
       finally {
         this.cleanupQueued = false;
@@ -366,8 +369,8 @@ export class FactoryService {
       let more = false;
       try {
         if (this.stopped) return;
-        const c = this.configure(), kanvil = await this.ensureKanvil(c);
-        more = await collectSessionTickets(c, this.store, this.t3, kanvil);
+        const c = this.configure(), tracker = await this.ensureTracker(c);
+        more = await collectSessionTickets(c, this.store, this.t3, tracker);
       } catch (error) {
         // A batch that could not even start (bad config, no tracker client) is a failure the page must show too.
         recordSessionTicketsFailure(this.store, [{ step: 'start', cause: safeError(error) }]);
@@ -385,7 +388,7 @@ export class FactoryService {
     if (command.type === 'wake') { this.wake(command.reason ?? 'command'); return { code: 0, data: { ok: true } }; }
     if (command.type === 'triage-run') { this.forceTriage = true; this.triage(); return { code: 0, data: { queued: true } }; }
     if (command.type === 'triage-report') {
-      const c = this.configure(), result = await resolveReport(c, this.store, await this.ensureKanvil(c), command.ticketId, command.action);
+      const c = this.configure(), result = await resolveReport(c, this.store, await this.ensureTracker(c), command.ticketId, command.action);
       // A decision that was written and sent with the override is forced like Triage now, so the report reaches its ticket past the pause and the reserve.
       if (result && command.override && command.action !== 'close') this.forceTriage = true;
       this.triage();
@@ -393,7 +396,7 @@ export class FactoryService {
     }
     if (command.type === 'ticket') {
       // A read for the web app's ticket panel; nothing is queued and no state changes.
-      const c = this.configure(), detail = await ticketDetail(c, await this.ensureKanvil(c), command.key, !command.agent);
+      const c = this.configure(), detail = await ticketDetail(c, await this.ensureTracker(c), command.key, !command.agent);
       return detail ? { code: 0, data: detail } : { code: 1, data: { notFound: true, message: 'Ticket not found' } };
     }
     if (command.type === 'job-stop') {
@@ -403,7 +406,7 @@ export class FactoryService {
     }
     if (command.type === 'job-dismiss') {
       const c = this.configure();
-      const result = await this.enqueue(() => dismissDeletedJob(c, this.store, this.t3, () => this.ensureKanvil(c), command.jobId, command.resetTicket), true, { reason: 'job-dismiss' });
+      const result = await this.enqueue(() => dismissDeletedJob(c, this.store, this.t3, () => this.ensureTracker(c), command.jobId, command.resetTicket), true, { reason: 'job-dismiss' });
       return { code: 0, data: result };
     }
     if (command.type === 'session-dismiss') {
@@ -443,7 +446,7 @@ export class FactoryService {
           controller.signal.throwIfAborted();
           const c = this.configure();
           // Inspection also verifies tracker evidence when present. Lazy connection keeps inventory available during tracker outages.
-          const lazy = { task: async (id: string) => (await this.ensureKanvil(c)).task(id) } as Kanvil;
+          const lazy = { task: async (id: string) => (await this.ensureTracker(c)).task(id) } as Tracker;
           return await manageCleanup(c, this.store, this.t3, lazy, input, command.operator ?? 'local operator', { signal: controller.signal });
         });
         return { code: 0, data: result };
@@ -512,12 +515,13 @@ export class FactoryService {
     }, false, { reason: 'quota-recovery' }), delay);
   }
 
-  private ensureKanvil(c: Config): Promise<Kanvil> {
+  private ensureTracker(c: Config): Promise<Tracker> {
     return readPhase('kanvil.connect', async signal => {
-      this.kanvil ??= new ReadContext().run(async () => {
-        const client = new Kanvil(c.kanvil, c.projects);
+      this.tracker ??= new ReadContext().run(async () => {
+        const client = this.openTracker(c);
         await client.connect(this.abort.signal);
-        void client.subscribe(event => {
+        // Without a push feed the pollSeconds timer is the only wake: every pass then reads the tracker.
+        void client.subscribe?.(event => {
           if (this.stopped) return;
           if (!event || /^(project|workspace|workflow)\./.test(event.type)) this.store.set('sessionCatalog', 'null');
           // Refresh a collected row as soon as its native ticket changes.
@@ -527,14 +531,14 @@ export class FactoryService {
         }, this.abort.signal, error => log('kanvil-stream-error', { message: safeError(error) }));
         return client;
       });
-      const pending = this.kanvil;
-      void pending.catch(() => { if (this.kanvil === pending) this.kanvil = undefined; });
+      const pending = this.tracker;
+      void pending.catch(() => { if (this.tracker === pending) this.tracker = undefined; });
       return waitFor(pending, signal);
     });
   }
   // Closing aborts the HTTP stream before settings are replaced.
-  private async dropKanvil() {
-    const dead = this.kanvil; this.kanvil = undefined;
+  private async dropTracker() {
+    const dead = this.tracker; this.tracker = undefined;
     await dead?.then(k => k.close()).catch(() => {});
   }
 
@@ -553,15 +557,15 @@ export class FactoryService {
     this.cowtail = cowtailSettings(c);
     if (c.stateDir !== this.stateDir) throw new Error('stateDir changed while running; restart the service for a deliberate state migration');
     if (JSON.stringify(c.t3) !== this.t3Settings) { log('t3-settings-changed'); this.connectT3(c); }
-    const projects = c.projects.filter(p => p.kanvilWorkspaceId && p.kanvilWorkspaceId !== c.kanvil.workspaceId).map(p => [p.kanvilId, p.kanvilWorkspaceId]);
-    const kanvilSettings = JSON.stringify({ ...c.kanvil, ...(projects.length ? { projects } : {}) });
-    if (kanvilSettings !== this.kanvilSettings) { if (this.kanvilSettings) log('kanvil-settings-changed'); this.dropKanvil(); this.store.set('sessionCatalog', 'null'); this.kanvilSettings = kanvilSettings; }
+    const projects = c.projects.filter(p => p.trackerWorkspaceId && p.trackerWorkspaceId !== c.tracker.workspaceId).map(p => [p.trackerProjectId, p.trackerWorkspaceId]);
+    const trackerSettings = JSON.stringify({ ...c.tracker, ...(projects.length ? { projects } : {}) });
+    if (trackerSettings !== this.trackerSettings) { if (this.trackerSettings) log('kanvil-settings-changed'); this.dropTracker(); this.store.set('sessionCatalog', 'null'); this.trackerSettings = trackerSettings; }
     return c;
   }
 
-  // What admission decides from, apart from the clock. T3 or Kanvil is undefined while it cannot report every change.
-  private admissionInputs(c: Config, kanvil: Kanvil): AdmissionInputs {
-    return { t3: this.t3.admissionRevision(), kanvil: kanvil.synchronized ? kanvil.revision : undefined, store: this.store.revision, config: JSON.stringify(c) };
+  // What admission decides from, apart from the clock. T3 or the tracker is undefined while it cannot report every change.
+  private admissionInputs(c: Config, tracker: Tracker): AdmissionInputs {
+    return { t3: this.t3.admissionRevision(), tracker: tracker.synchronized ? tracker.revision : undefined, store: this.store.revision, config: JSON.stringify(c) };
   }
   private logPass(lane: string | undefined, fields: { reason: string; outcome: string; ms: number; queueWaitMs: number; skipped?: true; miss?: string[] }) {
     const key = JSON.stringify([fields.reason, fields.outcome]), previous = lane && this.passLog.get(lane);
@@ -577,10 +581,10 @@ export class FactoryService {
     let c: Config | undefined;
     try {
       c = this.configure();
-      const kanvil = await backgroundRead(() => this.ensureKanvil(c!));
+      const tracker = await backgroundRead(() => this.ensureTracker(c!));
       // A quiet lane whose inputs have not changed would decide the same: return that decision until a deadline.
-      const inputs = lane ? this.admissionInputs(c, kanvil) : undefined, held = lane ? this.quiet.get(lane) : undefined;
-      const live = inputs?.t3 !== undefined && inputs.kanvil !== undefined;
+      const inputs = lane ? this.admissionInputs(c, tracker) : undefined, held = lane ? this.quiet.get(lane) : undefined;
+      const live = inputs?.t3 !== undefined && inputs.tracker !== undefined;
       if (lane) this.quiet.delete(lane);
       // Why a held decision was dropped: the inputs that changed, or its deadline.
       const changed = held && inputs && (Object.keys(inputs) as (keyof AdmissionInputs)[]).filter(key => inputs[key] !== held.inputs[key]);
@@ -591,7 +595,7 @@ export class FactoryService {
         return held.decision;
       }
       const preview = options.manual && options.dryRun;
-      const result = await cycle(c, this.store, options, { t3: this.t3, kanvil, github: this.github, deferCleanup: true, deferReconcile: true, backgroundInventory: true, workKind, providerDriver, decide: preview ? undefined : decide(), currentConfig: () => this.settings() });
+      const result = await cycle(c, this.store, options, { t3: this.t3, tracker, github: this.github, deferCleanup: true, deferReconcile: true, backgroundInventory: true, workKind, providerDriver, decide: preview ? undefined : decide(), currentConfig: () => this.settings() });
       if (preview) return result;
       for (const id of this.uncertainRequests) {
         const job = this.store.jobByRequest(id), operation = readOperation(c.stateDir, id);

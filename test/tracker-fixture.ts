@@ -1,10 +1,11 @@
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { Kanvil, KanvilTaskNotFound, taskSchema, type Task } from '../src/clients.ts';
+import { Kanvil } from '../src/kanvil.ts';
+import { TicketNotFound, ticketSchema, type Ticket, type Tracker } from '../src/tracker.ts';
 
 // Scheduler scenarios share an in-memory tracker boundary. HTTP/SSE contracts are tested separately.
-export function mockTracker(t: TestContext, target: Kanvil, read: (name: string, args: any) => Promise<any>) {
-  const task = (row: any, labels = row?.labels ?? []): Task => taskSchema.parse({
+export function mockTracker(t: TestContext, target: Tracker, read: (name: string, args: any) => Promise<any>) {
+  const task = (row: any, labels = row?.labels ?? []): Ticket => ticketSchema.parse({
     readiness: { ready: true, reasons: [] }, difficulty: labels.find((l: any) => ['low', 'med', 'high'].includes(l.name))?.name ?? null,
     automationReady: true, holdReason: null, archived: false, parentId: null, ...row, labels,
   });
@@ -12,7 +13,7 @@ export function mockTracker(t: TestContext, target: Kanvil, read: (name: string,
     const rows = await read('labels', {});
     return new Map<string, { name: string }[]>(rows.filter((r: any) => r.taskId && !r.deletionStartedAt).map((r: any) => [r.taskId, rows.filter((l: any) => l.taskId === r.taskId && !l.deletionStartedAt).map((l: any) => ({ name: l.name }))]));
   };
-  t.mock.method(target, 'subscribe', async (_onChange: unknown, signal: AbortSignal) => { if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true })); });
+  if (target.subscribe) t.mock.method(target as Required<Tracker>, 'subscribe', async (_onChange: unknown, signal: AbortSignal) => { if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true })); });
   t.mock.method(target, 'task', async (id: string, projectId?: string) => {
     const row = await read(/^[A-Z0-9]+-\d+$/.test(id) ? 'ticketByKey' : 'ticket', /^[A-Z0-9]+-\d+$/.test(id) ? { ticketId: id, projectId: projectId ?? id.split('-')[0] } : { taskId: id });
     let associated: Map<string, {name: string}[]> | undefined;
@@ -20,7 +21,7 @@ export function mockTracker(t: TestContext, target: Kanvil, read: (name: string,
     return task(row, associated?.get(row.id) ?? row.labels ?? []);
   });
   t.mock.method(target, 'tasks', async (projectId: string, statuses?: string[]) => {
-    const associated = await labels(), rows: Task[] = [];
+    const associated = await labels(), rows: Ticket[] = [];
     for (const status of statuses?.length ? statuses : [undefined]) {
       let page = 1, totalPages = 1;
       do {
@@ -34,10 +35,10 @@ export function mockTracker(t: TestContext, target: Kanvil, read: (name: string,
   });
   if ('findTask' in target) t.mock.method(target, 'findTask', async (key: string, projectId: string) => {
     const row = (await target.tasks(projectId)).find(row => row.number === Number(key.split('-').at(-1)));
-    if (!row) throw new KanvilTaskNotFound('Fixture ticket not found');
+    if (!row) throw new TicketNotFound('Fixture ticket not found');
     return row;
   });
-  t.mock.method(target, 'eligibleTask', async (row: Task) => row);
+  t.mock.method(target, 'eligibleTask', async (row: Ticket) => row);
   t.mock.method(target, 'relations', (id: string) => read('relations', { taskId: id }));
   t.mock.method(target, 'columns', (projectId: string) => read('columns', { projectId }));
   t.mock.method(target, 'projects', () => read('projects', {}));
@@ -71,7 +72,7 @@ export function fixture(t: TestContext, read: (url: URL, init?: RequestInit) => 
     } }), { headers: { 'content-type': 'text/event-stream' } });
     return read(url, init);
   });
-  const client = new Kanvil({ url: 'https://tracker.example.test', workspaceId: 'workspace' });
+  const client = new Kanvil({ kind: 'kanvil', url: 'https://tracker.example.test', workspaceId: 'workspace' });
   t.after(() => client.close());
   return { client, calls };
 }

@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { applyEdits, modify, parse } from 'jsonc-parser';
-import { configSchema, loadConfig, defaultConfigPath, type Config } from './config.ts';
+import { configSchema, loadConfig, defaultConfigPath, legacyTrackerKeys, type Config } from './config.ts';
 
 const formattingOptions = { insertSpaces: true, tabSize: 2 };
 const replace = (file: string, text: string) => { writeFileSync(`${file}.tmp`, text, { mode: 0o600 }); renameSync(`${file}.tmp`, file); };
@@ -35,6 +35,11 @@ export function saveSettings(input: unknown, file = process.env.T3_FACTORY_CONFI
   const next = configSchema.parse(config), previous = configSchema.parse(base);
   if (JSON.stringify(loadConfig(file)) !== JSON.stringify(previous)) throw new Error('Settings changed since this window opened. Reload before saving.');
   let text = readFileSync(file, 'utf8');
+  // A file still naming Kanvil directly takes the tracker keys first, so the edits below land on the keys the schema reads.
+  for (const [from, to, value] of legacyTrackerKeys(parse(text))) {
+    text = applyEdits(text, modify(text, to, value, { formattingOptions }));
+    text = applyEdits(text, modify(text, from, undefined, { formattingOptions }));
+  }
   // Edits descend into the parsed values only where the file holds the same shape: a value the schema normalized
   // (a bare priority label read as a rank of one) is replaced whole rather than indexed into.
   const update = (before: unknown, after: unknown, path: (string | number)[], stored: unknown) => {

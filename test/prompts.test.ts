@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +15,7 @@ test('ticket dispatch supplies the current skill and leaves merge policy to that
   c.factorySkill = join(dir, 'SKILL.md');
   c.discovery.promptFile = join(dir, 'discovery.md');
   const project = c.projects[0];
-  const job: Job = { id: 'job', kind: 'ticket', projectId: project.kanvilId, taskId: 'task', ticketKey: 'APP-1', threadId: 'thread', messageId: 'message', createdAt: '2026-01-01T00:00:00Z', state: 'dispatching', reason: '', lastPersonalActivity: null, reportPath: join(dir, 'report.json'), command: null, prUrls: [], completedAt: null };
+  const job: Job = { id: 'job', kind: 'ticket', projectId: project.trackerProjectId, taskId: 'task', ticketKey: 'APP-1', threadId: 'thread', messageId: 'message', createdAt: '2026-01-01T00:00:00Z', state: 'dispatching', reason: '', lastPersonalActivity: null, reportPath: join(dir, 'report.json'), command: null, prUrls: [], completedAt: null };
   const skill = '# Software factory\n\nMerge without asking after local review, Codex review, and green CI.\nInvoke $ios-phone-validation and wait for the user device verdict.\nPreserve human validation and Hold.\nMonitor CI with gh pr checks --watch.\n';
   try {
     writeFileSync(c.factorySkill, skill);
@@ -52,7 +53,7 @@ test('ticket dispatch supplies the current skill and leaves merge policy to that
     const updated = skill.replace('green CI', 'green CI on the exact current head');
     writeFileSync(c.factorySkill, updated);
     assert.ok(promptFor(job, project, c).includes(updated.trim()), 'skill edits apply on the next dispatch without restarting Factory');
-    project.kanvilWorkspaceId = 'other-workspace';
+    project.trackerWorkspaceId = 'other-workspace';
     assert.match(promptFor(job, project, c), /Kanvil workspace: other-workspace\n/, 'the worker receives its project workspace');
     writeFileSync(c.factorySkill, ' \n');
     assert.throws(() => promptFor(job, project, c), /skill.*empty/i);
@@ -68,7 +69,7 @@ test('a ticket promoted from a user report carries the delivery guard; other tic
   const c = loadConfig(fileURLToPath(new URL('../config.example.jsonc', import.meta.url)));
   c.factorySkill = join(dir, 'SKILL.md');
   const project = c.projects[0];
-  const job: Job = { id: 'job', kind: 'ticket', projectId: project.kanvilId, taskId: 'task', ticketKey: 'APP-1', threadId: 'thread', messageId: 'message', createdAt: '2026-01-01T00:00:00Z', state: 'dispatching', reason: '', lastPersonalActivity: null, reportPath: join(dir, 'report.json'), command: null, prUrls: [], completedAt: null };
+  const job: Job = { id: 'job', kind: 'ticket', projectId: project.trackerProjectId, taskId: 'task', ticketKey: 'APP-1', threadId: 'thread', messageId: 'message', createdAt: '2026-01-01T00:00:00Z', state: 'dispatching', reason: '', lastPersonalActivity: null, reportPath: join(dir, 'report.json'), command: null, prUrls: [], completedAt: null };
   try {
     writeFileSync(c.factorySkill, '# Software factory\n');
     const guarded = promptFor({ ...job, labels: ['bug', 'sf', 'from-user-report'] }, project, c);
@@ -87,12 +88,12 @@ test('a reconcile run names its ticket and the earlier work, and holds the four 
   const c = loadConfig(fileURLToPath(new URL('../config.example.jsonc', import.meta.url)));
   c.factorySkill = join(dir, 'SKILL.md');
   const project = c.projects[0];
-  const job: Job = { id: 'job', kind: 'reconcile', projectId: project.kanvilId, taskId: 'task-7', ticketKey: 'APP-7', threadId: 'thread', messageId: 'message', createdAt: '2026-01-01T00:00:00Z', state: 'dispatching', reason: '', lastPersonalActivity: null, reportPath: join(dir, 'report.json'), command: null, prUrls: [], completedAt: null,
+  const job: Job = { id: 'job', kind: 'reconcile', projectId: project.trackerProjectId, taskId: 'task-7', ticketKey: 'APP-7', threadId: 'thread', messageId: 'message', createdAt: '2026-01-01T00:00:00Z', state: 'dispatching', reason: '', lastPersonalActivity: null, reportPath: join(dir, 'report.json'), command: null, prUrls: [], completedAt: null,
     reconcile: { title: 'Export the ledger', reason: 'Existing Git branch references this ticket', threads: ['thread-old'], refs: ['refs/heads/feat/APP-7-factory-1a2b3c4d'], openPR: true } };
   try {
     writeFileSync(c.factorySkill, '# Software factory\n');
     const prompt = promptFor(job, project, c, true);
-    assert.ok(prompt.includes(`Reconcile APP-7 (Export the ledger): ${c.kanvil.url}/projects/${project.kanvilId}/tickets/task-7`));
+    assert.ok(prompt.includes(`Reconcile APP-7 (Export the ledger): ${c.tracker.url}/projects/${project.trackerProjectId}/tickets/task-7`));
     for (const evidence of ['Existing Git branch references this ticket', 'thread-old', 'refs/heads/feat/APP-7-factory-1a2b3c4d', 'An open pull request mentions APP-7']) assert.ok(prompt.includes(evidence), evidence);
     assert.match(prompt, /already merged on the release branch.*close it in a configured done status/s);
     assert.match(prompt, /unmerged branch or open pull request.*deliver it/is);
@@ -103,5 +104,22 @@ test('a reconcile run names its ticket and the earlier work, and holds the four 
     assert.match(prompt, /Never force-delete a remote branch or close a pull request without recording why on the ticket/);
     assert.match(prompt, /<software-factory-skill>/);
     assert.match(prompt, /"no-work"/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// Digests of the prompts a Kanvil project received before the tracker interface; the tracker's rules must not change a byte.
+test('a Kanvil project receives byte-identical delivery, investigate and discovery prompts', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-prompt-'));
+  const c = loadConfig(fileURLToPath(new URL('./fixtures/legacy-config.jsonc', import.meta.url)));
+  c.factorySkill = join(dir, 'SKILL.md'); c.discovery.promptFile = join(dir, 'discovery.md');
+  const project = c.projects[0];
+  const job: Job = { id: 'job', kind: 'ticket', projectId: 'P', taskId: 'task', ticketKey: 'APP-1', threadId: 'thread', messageId: 'message', createdAt: '2026-01-01T00:00:00Z', state: 'dispatching', reason: '', lastPersonalActivity: null, reportPath: join(dir, 'report.json'), command: null, prUrls: [], completedAt: null, modelSelection: { instanceId: 'codex', model: 'm', options: [] } };
+  const digest = (prompt: string) => createHash('sha256').update(prompt.replaceAll(dir, '<dir>')).digest('hex');
+  try {
+    writeFileSync(c.factorySkill, '# Skill\n'); writeFileSync(c.discovery.promptFile, 'Discovery instructions');
+    assert.equal(digest(promptFor(job, project, c)), '752c293be459f883d45523e19ce84a217dcbfea8f53d7fc21c7c6de84f7a3007', 'delivery');
+    const reconcile = { title: 'T', reason: 'R', threads: [], refs: [], openPR: false, investigateState: true as const };
+    assert.equal(digest(promptFor({ ...job, kind: 'reconcile', reconcile }, project, c)), 'bb870555047b6de6067a34ed0787c8e39c6daf7c656136de2d283e07a0d4b957', 'investigate');
+    assert.equal(digest(promptFor({ ...job, kind: 'discovery' }, project, c)), 'a4604b3ce07e403c5ae9abc2b081591370d09403df1d0d5bc1f41284fc085e3e', 'discovery');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -298,7 +298,7 @@ export function UpNext({ limit = 5, children, filters, query = "", start }) {
     tickets = (q?.tickets ?? []).filter(visible),
     held = (q?.held ?? []).filter(visible),
     all = limit === Infinity;
-  const project = (id) => c.projects.find((p) => p.kanvilId === id);
+  const project = (id) => c.projects.find((p) => p.trackerProjectId === id);
   return html`<${Section} title="Up next" count=${q ? tickets.length : null} aside=${children}>
     ${!q
       ? html`<${Empty}>The queue has not been read yet.<//>`

@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ticketDetail, epicDetail } from '../src/ticket-detail.ts';
-import { KanvilTaskNotFound } from '../src/clients.ts';
+import { TicketNotFound } from '../src/tracker.ts';
 
-const config = { kanvil: { url: 'https://tracker.example/' }, projects: [{ key: 'APP', kanvilId: 'p-app' }] } as never;
+const config = { tracker: { kind: 'kanvil', url: 'https://tracker.example/' }, projects: [{ key: 'APP', trackerProjectId: 'p-app' }] } as never;
 const task = (id: string, extra: Record<string, unknown> = {}) => ({
   id, projectId: 'p-app', key: id.toUpperCase(), number: 1, title: `Title of ${id}`, description: 'Body', priority: 'high', status: 'todo', createdAt: '2026-01-01T00:00:00Z',
   labels: [{ name: 'feat' }], difficulty: 'med', automationReady: false, holdReason: 'On hold', kind: 'feature', scopes: ['web'], epicId: 'e1',
@@ -16,7 +16,7 @@ function tracker() {
   const tasks: Record<string, ReturnType<typeof task>> = { 'APP-1': task('app-1'), 'app-1': task('app-1'), blocker: task('blocker', { key: 'APP-2', status: 'done' }), dependent: task('dependent', { key: 'APP-3' }), elsewhere: task('elsewhere', { key: 'LIB-7', projectId: 'p-lib' }) };
   return {
     reads,
-    task: async (id: string) => { reads.push(id); if (id === 'hidden') throw new Error('Kanvil request failed (HTTP 403, forbidden)'); if (!tasks[id]) throw new KanvilTaskNotFound('missing'); return tasks[id]; },
+    task: async (id: string) => { reads.push(id); if (id === 'hidden') throw new Error('Kanvil request failed (HTTP 403, forbidden)'); if (!tasks[id]) throw new TicketNotFound('missing'); return tasks[id]; },
     relations: async () => [
       { sourceTaskId: 'blocker', targetTaskId: 'app-1', relationType: 'blocks' }, { sourceTaskId: 'hidden', targetTaskId: 'app-1', relationType: 'blocks' },
       { sourceTaskId: 'app-1', targetTaskId: 'dependent', relationType: 'blocks' }, { sourceTaskId: 'app-1', targetTaskId: 'elsewhere', relationType: 'blocks' }, { sourceTaskId: 'app-1', targetTaskId: 'other', relationType: 'related' },
@@ -46,9 +46,9 @@ test('a key outside the configured projects, a malformed key and a missing ticke
 });
 
 test('a report in a configured inbox is read and marked; a key that resolves outside Factory is not found', async () => {
-  const withInbox = { kanvil: { url: 'https://tracker.example/' }, projects: [{ key: 'APP', kanvilId: 'p-app', inbox: { kanvilId: 'p-in' } }] } as never;
+  const withInbox = { tracker: { kind: 'kanvil', url: 'https://tracker.example/' }, projects: [{ key: 'APP', trackerProjectId: 'p-app', inbox: { trackerProjectId: 'p-in' } }] } as never;
   const kanvil = {
-    task: async (id: string) => { if (id === 'IN-1') return task('in-1', { key: 'IN-1', projectId: 'p-in', epicId: undefined }); if (id === 'LIB-1') return task('lib-1', { key: 'LIB-1', projectId: 'p-lib' }); throw new KanvilTaskNotFound('missing'); },
+    task: async (id: string) => { if (id === 'IN-1') return task('in-1', { key: 'IN-1', projectId: 'p-in', epicId: undefined }); if (id === 'LIB-1') return task('lib-1', { key: 'LIB-1', projectId: 'p-lib' }); throw new TicketNotFound('missing'); },
     relations: async () => [], epics: async () => [],
   } as never;
   const report = await ticketDetail(withInbox, kanvil, 'in-1');
@@ -57,7 +57,7 @@ test('a report in a configured inbox is read and marked; a key that resolves out
 });
 
 test('an agent read never returns a reporter-written inbox report', async () => {
-  const withInbox = { kanvil: { url: 'https://tracker.example/' }, projects: [{ key: 'APP', kanvilId: 'p-app', inbox: { kanvilId: 'p-in' } }] } as never;
+  const withInbox = { tracker: { kind: 'kanvil', url: 'https://tracker.example/' }, projects: [{ key: 'APP', trackerProjectId: 'p-app', inbox: { trackerProjectId: 'p-in' } }] } as never;
   const kanvil = { task: async () => task('in-1', { key: 'IN-1', projectId: 'p-in', epicId: undefined }), relations: async () => [], epics: async () => [] } as never;
   assert.equal(await ticketDetail(withInbox, kanvil, 'IN-1', false), null);
 });
@@ -77,6 +77,6 @@ test('an Epic detail projects only safe workspace fields, resolves names, and st
   });
   assert.equal(await epicDetail(config, client, '../state'), null);
   assert.equal(read, 'e1', 'a malformed ID never reaches the tracker');
-  assert.equal(await epicDetail(config, { epic: async () => { throw new KanvilTaskNotFound('missing'); } } as never, 'missing'), null);
+  assert.equal(await epicDetail(config, { epic: async () => { throw new TicketNotFound('missing'); } } as never, 'missing'), null);
   await assert.rejects(epicDetail(config, { epic: async () => { throw new Error('Unavailable'); } } as never, 'e1'), /Unavailable/);
 });

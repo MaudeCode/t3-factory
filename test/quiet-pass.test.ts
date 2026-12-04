@@ -71,11 +71,11 @@ test('a repeated quiet pass with unchanged inputs makes no reads and returns the
 // Each input that drops the held decision, and the components its pass line names in `miss`.
 for (const [input, miss, change] of [
   ['the T3 admission revision', ['t3'], f => { f.inputs.views++; }],
-  ['a Kanvil ticket version', ['kanvil'], f => { f.tasks[0].version = 2; f.kanvil.revision++; }],
+  ['a Kanvil ticket version', ['tracker'], f => { f.tasks[0].version = 2; f.kanvil.revision++; }],
   ['a job write', ['store'], f => { f.store.save({ id: 'other', kind: 'ticket', projectId: 'FIX', taskId: 'other', ticketKey: 'FIX-9', threadId: 'thread-other', messageId: 'm', createdAt: new Date().toISOString(), completedAt: new Date().toISOString(), state: 'complete', reason: 'Done', lastPersonalActivity: null, reportPath: '/dev/null', prUrls: [], command: {} }); }],
   ['the prepared Up next list', ['store'], f => { f.store.set('upNext', JSON.stringify({ tickets: [], held: [] })); }],
   ['the configuration', ['config'], f => { writeFileSync(process.env.T3_FACTORY_CONFIG!, JSON.stringify({ ...f.c, idleMinutes: 2 })); }],
-  ['T3 and Kanvil together', ['t3', 'kanvil'], f => { f.inputs.views++; f.kanvil.revision++; }],
+  ['T3 and Kanvil together', ['t3', 'tracker'], f => { f.inputs.views++; f.kanvil.revision++; }],
 ] satisfies [string, string[], (f: ReturnType<typeof quietLane>) => unknown][]) test(`changing ${input} makes the next pass run in full and names ${miss.join(' and ')} in miss`, async t => {
   const f = quietLane(t);
   await f.pass(); await f.pass();
@@ -461,7 +461,7 @@ test('two lanes that start A then B select B when B finishes first', async t => 
 for (const cause of ['an unreadable configuration', 'a failed tracker connection'] as const) test(`${cause} before the cycle is still recorded as an error decision`, async t => {
   const f = quietLane(t);
   if (cause === 'an unreadable configuration') writeFileSync(process.env.T3_FACTORY_CONFIG!, '{');
-  else f.internal.kanvil = Promise.reject(new Error('fixture tracker offline'));
+  else f.internal.tracker = Promise.reject(new Error('fixture tracker offline'));
   await assert.rejects(f.pass());
   const decision = f.store.currentDecision();
   assert.equal(decision?.reason, 'error');

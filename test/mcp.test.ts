@@ -118,7 +118,7 @@ async function httpEndpoint(t: import('node:test').TestContext, origin = 'https:
       res.on('data', chunk => chunks.push(chunk));
       res.on('error', reject);
       res.on('end', () => resolve(new Response(res.statusCode === 204 ? null : Buffer.concat(chunks).toString(), {
-        status: res.statusCode, headers: Object.entries(res.headers).map(([key, value]) => [key, String(value)]),
+        status: res.statusCode, headers: Object.entries(res.headers).map(([key, value]): [string, string] => [key, String(value)]),
       })));
     });
     req.on('error', reject);

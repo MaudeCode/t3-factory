@@ -67,7 +67,7 @@ export function runManualRequest(c: Config, store: Store, options: CycleOptions,
     const stage = deadline instanceof ManualDeadline ? deadline.stage : readFailure(error)?.stage ?? context.stage;
     const message = safeError(deadline);
     log('manual-request-failed', { requestId: id, stage, message, launched: context.launched });
-    const ticketKey = options.ticket?.trim().toUpperCase(), projectId = ticketKey && c.projects.find(p => ticketKey.startsWith(`${p.key}-`))?.kanvilId;
+    const ticketKey = options.ticket?.trim().toUpperCase(), projectId = ticketKey && c.projects.find(p => ticketKey.startsWith(`${p.key}-`))?.trackerProjectId;
     // The journal entry is a notice only: failing to write it must not keep the request from settling.
     if (!options.dryRun) try {
       store.record('dispatch.failed', `Dispatch of ${ticketKey || options.upstream || options.epic || options.reconcile || 'a run'} failed`,

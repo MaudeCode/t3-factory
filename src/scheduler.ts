@@ -12,7 +12,9 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { automationHold, taskDifficulty, taskHold } from './policy.ts';
-import { T3, Kanvil, KanvilTaskNotFound, listTasks, relationsSchema, stableRequestId, type Task, type Epic } from './clients.ts';
+import { T3 } from './clients.ts';
+import { TicketNotFound, epicCatalog, listTickets, relationsSchema, stableRequestId, type Ticket, type Epic, type Tracker } from './tracker.ts';
+import { openTracker } from './trackers.ts';
 import { commandWait, executing, providerExecuting, subagentDescendants, waiting, stalledMonitor, DEFAULT_MONITORING_TIMEOUT_MINUTES, ticketDifficulty, ticketLabelRank, branchKind, compareTicketPriority, mentionsTicket, threadsReferencingTicket, selectTicket, queueOrder, acceptsDifficulty, selectAssignment, type Thread, type Candidate, type TicketPriority } from './policy.ts';
 import { Store, assignedBranch, jobLabel, planTickets, cleanupActionPending, type Job, type Plan, type PlanTicket, type Decision, type TicketLaunchBlock } from './store.ts';
 import { promptFor } from './prompts.ts';
@@ -39,7 +41,7 @@ const reportSchema = z.object({
   range: z.object({ base: z.string().min(1), candidate: z.string().min(1) }).strict().optional(),
 }).strict();
 function projectFor(c: Config, job: Job): Project {
-  const p = c.projects.find(p => p.kanvilId === job.projectId);
+  const p = c.projects.find(p => p.trackerProjectId === job.projectId);
   if (!p) throw new Error(`Keep project ${job.projectId} configured while its jobs are unfinished; disable it instead of removing it`);
   return p;
 }
@@ -188,12 +190,12 @@ const runListSchema = z.array(z.object({ databaseId: z.number(), status: z.strin
 type WorkflowRun = { id: number; status: string; conclusion: string; sha: string; url: string; createdAt: string; failedJobs?: string[] };
 interface WorkflowWatch { checkedAt?: number; error?: string; following?: WorkflowRun | null; finished?: WorkflowRun | null; passedAt?: string | null }
 type RepairJobs = Pick<Job, 'id' | 'kind' | 'projectId' | 'repair' | 'state' | 'completedAt' | 'dismissedAt'>[];
-const watchKey = (project: Project, workflow: string) => `repairWatch:${project.kanvilId}:${workflow}`;
+const watchKey = (project: Project, workflow: string) => `repairWatch:${project.trackerProjectId}:${workflow}`;
 const readWatch = (store: Store, project: Project, workflow: string): WorkflowWatch => JSON.parse(store.get(watchKey(project, workflow)) ?? '{}');
 // The single reading of a watched workflow's stored state against the repair rules; dispatch and status both use it.
 function repairState(c: Config, project: Project, workflow: string, store: Store, jobs: RepairJobs, now = Date.now()) {
   const watch = readWatch(store, project, workflow);
-  const owned = jobs.filter(j => j.kind === 'repair' && j.projectId === project.kanvilId && j.repair?.workflow === workflow);
+  const owned = jobs.filter(j => j.kind === 'repair' && j.projectId === project.trackerProjectId && j.repair?.workflow === workflow);
   const active = owned.some(j => !['complete', 'dismissed'].includes(j.state));
   const ended = (j: typeof owned[number]) => Date.parse(j.completedAt ?? j.dismissedAt ?? '') || 0;
   const last = owned.filter(ended).toSorted((a, b) => ended(b) - ended(a))[0];
@@ -232,7 +234,7 @@ export async function pendingRepairs(c: Config, store: Store, jobs: RepairJobs, 
     await backgroundCheckpoint();
     const watch = readWatch(store, project, workflow), checkedAt = watch.checkedAt ?? 0;
     const { cooldownEndsAt } = repairState(c, project, workflow, store, jobs, now);
-    const expected = Date.parse(store.get(`repairExpect:${project.kanvilId}`) ?? '') || 0;
+    const expected = Date.parse(store.get(`repairExpect:${project.trackerProjectId}`) ?? '') || 0;
     // A failed read holds admission (see repairState) and is retried on the next pass.
     const due = !checkedAt || ((!!watch.following || !!watch.error) && now - checkedAt >= FOLLOW_SECONDS * 1000) || expected > checkedAt
       || (checkedAt < cooldownEndsAt && cooldownEndsAt <= now) || now - checkedAt >= c.repair.checkMinutes * 60_000;
@@ -327,10 +329,10 @@ async function untouchedHead(project: Project, branch: string, worktreePath?: st
 }
 // A delivered ticket is closed in a done status. One closed without delivery may also be cancelled (a duplicate,
 // superseded, or cancelled by the owner) whatever the project's done statuses say.
-const ticketClosed = (project: Project, task: Task, delivered: boolean) => project.doneStatuses.includes(task.status) || !delivered && task.status === 'cancelled';
+const ticketClosed = (project: Project, task: Ticket, delivered: boolean) => project.doneStatuses.includes(task.status) || !delivered && task.status === 'cancelled';
 // A hold is unfinished work, even when the agent removed the ticket from the ready queue.
 // A reconcile that cleared abandoned leftovers leaves its ticket open so it can start again.
-async function verifyClosedWithoutDelivery(project: Project, task: Task, job: Job, thread: Thread, mayStayOpen: boolean, supersededBy?: string) {
+async function verifyClosedWithoutDelivery(project: Project, task: Ticket, job: Job, thread: Thread, mayStayOpen: boolean, supersededBy?: string) {
   if ((!mayStayOpen || supersededBy) && !ticketClosed(project, task, false)) {
     throw new Error('Ticket remains unfinished; keep this job awaiting-human until the blocker is resolved');
   }
@@ -373,7 +375,7 @@ export function readCompletionReport(job: Job) {
   if (report.jobId !== job.id) throw new Error('Completion report job ID mismatch');
   return report;
 }
-export async function verifyCompletionReport(c: Config, kanvil: Kanvil, job: Job, t: Thread, report: z.infer<typeof reportSchema>) {
+export async function verifyCompletionReport(c: Config, tracker: Tracker, job: Job, t: Thread, report: z.infer<typeof reportSchema>) {
   const project = projectFor(c, job);
   const ticketJob = job.kind === 'ticket' || job.kind === 'reconcile';
   if (report.supersededBy && (!ticketJob || report.status !== 'no-work' || report.prUrls.length)) {
@@ -381,7 +383,7 @@ export async function verifyCompletionReport(c: Config, kanvil: Kanvil, job: Job
   }
   if (ticketJob) {
     if (report.status !== 'complete' && report.prUrls.length) throw new Error('Ticket cannot finish as no-work');
-    const task = await kanvil.task(job.taskId!, project.kanvilId);
+    const task = await tracker.task(job.taskId!, project.trackerProjectId);
     if (!report.prUrls.length) await verifyClosedWithoutDelivery(project, task, job, t, job.kind === 'reconcile', report.supersededBy);
     else {
       if (!ticketClosed(project, task, true)) throw new Error('Ticket not yet verified Done in Kanvil');
@@ -395,8 +397,8 @@ export async function verifyCompletionReport(c: Config, kanvil: Kanvil, job: Job
     // An upstream review that created nothing reports no-work, so a truncated report cannot mark a release reviewed.
     if (job.kind === 'upstream' && report.status === 'complete' && !report.createdTaskIds.length) throw new Error('Upstream review reported complete without created tickets; report no-work if none were needed');
     for (const id of report.createdTaskIds) {
-      const task = await kanvil.task(id, project.kanvilId);
-      if (task.projectId !== project.kanvilId) throw new Error(`${job.kind === 'upstream' ? 'Upstream review' : job.kind === 'repair' ? 'Repair' : 'Discovery'} report includes another project`);
+      const task = await tracker.task(id, project.trackerProjectId);
+      if (task.projectId !== project.trackerProjectId) throw new Error(`${job.kind === 'upstream' ? 'Upstream review' : job.kind === 'repair' ? 'Repair' : 'Discovery'} report includes another project`);
       if (job.kind === 'upstream' && Date.parse(task.createdAt) < Date.parse(job.createdAt)) throw new Error('Upstream review report lists a ticket created before the review started');
     }
   }
@@ -419,7 +421,7 @@ async function dismissJob(store: Store, job: Job, reason: string, at?: { branch:
   store.save(job); log('job-dismissed', { jobId: job.id, threadId: job.threadId });
 }
 
-export async function reconcile(c: Config, store: Store, t3: T3, kanvil: Kanvil, threads: Thread[], allowMonitorStop = true, allowCleanup = true) {
+export async function reconcile(c: Config, store: Store, t3: T3, tracker: Tracker, threads: Thread[], allowMonitorStop = true, allowCleanup = true) {
   let listed: Promise<Thread[]> | undefined;
   const byId = new Map(threads.map(t => [t.id, t]));
   await readAll(store.jobSummaries('unsettled').map(original => store.exclusive([`job:${original.id}`], async () => {
@@ -434,7 +436,7 @@ export async function reconcile(c: Config, store: Store, t3: T3, kanvil: Kanvil,
       }
       return;
     }
-    if (t && allowMonitorStop && allowCleanup && cleanupPending(job)) await cleanupCompletedWorkspace(c, store, t3, kanvil, job);
+    if (t && allowMonitorStop && allowCleanup && cleanupPending(job)) await cleanupCompletedWorkspace(c, store, t3, tracker, job);
     if (job.state === 'dismissed') return;
     if (t?.settledOverride === 'settled' && !executing(t, c.monitoringTimeoutMinutes)) {
       try {
@@ -442,7 +444,7 @@ export async function reconcile(c: Config, store: Store, t3: T3, kanvil: Kanvil,
         if (job.state !== 'complete' || existsSync(job.reportPath)) {
           const report = readCompletionReport(job);
           if (report.status === 'awaiting-human') throw new Error(report.reason);
-          if (job.state !== 'complete') await verifyCompletionReport(c, kanvil, job, t, report);
+          if (job.state !== 'complete') await verifyCompletionReport(c, tracker, job, t, report);
         }
       } catch (error) { waitForReport(job, t, store, error); store.save(job); return; }
       await dismissJob(store, job, 'Dismissed by settling the task in T3', t); return;
@@ -460,7 +462,7 @@ export async function reconcile(c: Config, store: Store, t3: T3, kanvil: Kanvil,
         if (job.taskId && !release) return;
         try {
           if (await t3.threadMissing(job.threadId) !== true) return;
-          if (job.taskId) await returnTicketToReady(c, kanvil, job, UNCONFIRMED_LAUNCH);
+          if (job.taskId) await returnTicketToReady(c, tracker, job, UNCONFIRMED_LAUNCH);
           await dismissJob(store, job, UNCONFIRMED_LAUNCH);
           store.record('job.dismiss', UNCONFIRMED_LAUNCH, { ticketKey: job.ticketKey, projectId: job.projectId }, job.id);
         } catch (error) { log('unconfirmed-launch-reconcile-failed', { jobId: job.id, error: safeError(error) }); }
@@ -510,7 +512,7 @@ export async function reconcile(c: Config, store: Store, t3: T3, kanvil: Kanvil,
         job.prUrls = report.prUrls;
         if (report.status === 'awaiting-human') { job.state = 'waiting'; job.reason = report.reason; }
         else {
-          await verifyCompletionReport(c, kanvil, job, t, report);
+          await verifyCompletionReport(c, tracker, job, t, report);
           // Its merge starts a run of each watched workflow, so the next pass reads them.
           if (report.prUrls.length) store.set(`repairExpect:${job.projectId}`, new Date().toISOString());
           if (job.kind === 'repair') job.repair = { ...job.repair!, repaired: report.repairedJobs, unrepaired: report.unrepairedJobs };
@@ -538,23 +540,23 @@ async function settleFinished(t3: T3, job: Job, t: Thread) {
 // One existing cleanup step per job per sweep. Re-read durable state after every queued command;
 // intermediate steps resume on the next pass, even after a service restart. Factory jobs go first;
 // then the catalog's merged unused worktrees, one removal per step.
-export async function cleanupNextWorkspace(c: Config, store: Store, t3: T3, kanvil: Kanvil, visited: Set<string>, boundary: Parameters<typeof reclaimUnusedWorkspace>[5] = {}): Promise<boolean> {
+export async function cleanupNextWorkspace(c: Config, store: Store, t3: T3, tracker: Tracker, visited: Set<string>, boundary: Parameters<typeof reclaimUnusedWorkspace>[5] = {}): Promise<boolean> {
   const job = store.jobSummaries('unsettled').find(job => !visited.has(job.id) && cleanupPending(job));
-  if (!job) return reclaimUnusedWorkspace(c, store, t3, kanvil, visited, boundary);
+  if (!job) return reclaimUnusedWorkspace(c, store, t3, tracker, visited, boundary);
   visited.add(job.id);
   const path = job.workspaceCleanup?.path ?? job.thread?.worktreePath ?? job.dismissedWorktreePath;
   await store.exclusive([`job:${job.id}`, ...path ? [`path:${canonicalPath(path)}`] : []], async () => {
     const current = store.job(job.id);
-    if (current && cleanupPending(current)) await cleanupCompletedWorkspace(c, store, t3, kanvil, current);
+    if (current && cleanupPending(current)) await cleanupCompletedWorkspace(c, store, t3, tracker, current);
   });
   return true;
 }
 
-export async function verifyCleanupHead(c: Config, store: Store, kanvil: Kanvil, job: Job, threads: Thread[], branch: string, path: string): Promise<string> {
+export async function verifyCleanupHead(c: Config, store: Store, tracker: Tracker, job: Job, threads: Thread[], branch: string, path: string): Promise<string> {
   const project = projectFor(c, job);
   let head: string;
   if (job.kind === 'ticket' && job.prUrls.length) {
-    const task = await kanvil.task(job.taskId!, project.kanvilId);
+    const task = await tracker.task(job.taskId!, project.trackerProjectId);
     if (!ticketClosed(project, task, true)) throw new Error('Ticket is no longer Done');
     const history = await historicalArtifacts(project, [{ ...job, state: 'complete' }], threads, branch, store);
     if (!history.branches.has(branch)) throw new Error('Workspace head is not verified merged');
@@ -571,7 +573,7 @@ export async function verifyCleanupHead(c: Config, store: Store, kanvil: Kanvil,
   return head;
 }
 
-export async function cleanupCompletedWorkspace(c: Config, store: Store, t3: T3, kanvil: Kanvil, job: Job, boundary: { processes?: typeof processWorkspaces; actionId?: string } = {}) {
+export async function cleanupCompletedWorkspace(c: Config, store: Store, t3: T3, tracker: Tracker, job: Job, boundary: { processes?: typeof processWorkspaces; actionId?: string } = {}) {
   let mutationUncertain = false;
   const mutate = async (work: () => Promise<unknown>) => { mutationUncertain = true; await work(); mutationUncertain = false; };
   const identity = (j: Job) => JSON.stringify([j.threadId, j.projectId, j.taskId, j.messageId, j.command, j.reportPath, j.state, j.createdAt]);
@@ -588,7 +590,7 @@ export async function cleanupCompletedWorkspace(c: Config, store: Store, t3: T3,
     if (store.cleanupActions().some(a => a.id !== boundary.actionId && [job.workspaceCleanup?.path, job.thread?.worktreePath, job.dismissedWorktreePath].some(p => p && cleanupActionPending(a, p)))) throw new Error('Operator cleanup outcome is uncertain; preserve workspace pending inspection');
     // A recorded workspace that is neither on disk nor registered leaves nothing to clean; verifying it every retry only churns.
     const recorded = [...new Set([job.workspaceCleanup?.path, job.thread?.worktreePath, job.dismissedWorktreePath].filter((p): p is string => !!p).map(canonicalPath))];
-    const configured = c.projects.find(p => p.kanvilId === job.projectId);
+    const configured = c.projects.find(p => p.trackerProjectId === job.projectId);
     const registered = recorded.length && configured ? (await worktrees(configured.repoPath)).map(t => canonicalPath(t.path)) : [];
     if (recorded.length && recorded.every(p => !existsSync(p) && !registered.includes(p))) {
       store.record('cleanup.confirmed', 'Already-absent workspace finalized', { path: recorded[0], outcome: 'already-absent', physicalRemoval: false }, job.id);
@@ -608,9 +610,9 @@ export async function cleanupCompletedWorkspace(c: Config, store: Store, t3: T3,
       reportWrittenAt = statSync(job.reportPath).mtimeMs;
       const report = readCompletionReport(job);
       if (report.status === 'awaiting-human') throw new Error('Completion is awaiting human input');
-      await verifyCompletionReport(c, kanvil, job, thread, report);
+      await verifyCompletionReport(c, tracker, job, thread, report);
       if (job.kind === 'ticket') {
-        const task = await kanvil.task(job.taskId!, project.kanvilId);
+        const task = await tracker.task(job.taskId!, project.trackerProjectId);
         if (!ticketClosed(project, task, report.prUrls.length > 0)) throw new Error('Ticket is no longer Done');
       }
       checkOwner();
@@ -648,7 +650,7 @@ export async function cleanupCompletedWorkspace(c: Config, store: Store, t3: T3,
     const subagents = subagentDescendants(fresh.threads, thread.id);
     if (shared(fresh.threads, subagents)) throw new Error('Workspace is shared with another thread');
     if (subagents.some(t => busy(t) || resumed(t))) throw new Error('Workspace is shared with an active subagent');
-    const head = await verifyCleanupHead(c, store, kanvil, job, fresh.threads, branch, path);
+    const head = await verifyCleanupHead(c, store, tracker, job, fresh.threads, branch, path);
     if (pending && pending.head !== head) throw new Error('Verified workspace head changed');
     if (checkout) {
       if ((await dirtyEntries(path)).length || await git(path, ['rev-parse', 'HEAD']) !== head || (checkoutBranch !== branch && checkoutBranch !== 'HEAD')) throw new Error('Preserve dirty or changed workspace');
@@ -672,7 +674,7 @@ export async function cleanupCompletedWorkspace(c: Config, store: Store, t3: T3,
             bounded.turnItems.some(i => !['completed', 'failed', 'cancelled', 'interrupted'].includes(i.status) && !['command_execution', 'todo_list'].includes(i.type)) ||
             bounded.providerThreads.some(p => p.pendingBackgroundTasks?.some(t => t.kind !== 'command')) ||
             bounded.subagents.some(a => !['completed', 'failed', 'cancelled', 'interrupted'].includes(a.status))) throw new Error('Bounded thread has new or non-command work');
-        await verifyCompletionReport(c, kanvil, job, thread, readCompletionReport(job));
+        await verifyCompletionReport(c, tracker, job, thread, readCompletionReport(job));
         if (readFileSync(job.reportPath, 'utf8') !== reportText || (await dirtyEntries(path)).length || await git(path, ['rev-parse', 'HEAD']) !== head || await git(path, ['rev-parse', '--abbrev-ref', 'HEAD']) !== checkoutBranch) throw new Error('Completion report or workspace changed before command stop');
         const latest = await t3.shell(true), confirmed = latest.threads.find(t => t.id === thread.id), children = subagentDescendants(latest.threads, thread.id);
         checkOwner();
@@ -758,7 +760,7 @@ export function nextDeadline(c: Config, store: Store, decision: Outcome & { quot
   const resets = (d: typeof decision): (string | undefined)[] => [d.quota, ...((d.streams ?? []) as typeof decision[]).map(s => s.quota)].flatMap(q => q?.windows?.map(w => w.resetsAt) ?? [])
     .concat(((d.dispatches ?? []) as typeof decision[]).flatMap(resets));
   const idle = ['claudeAgent', 'codex'].map(driver => Date.parse(store.get(activityClock(driver)) ?? '') + c.idleMinutes * 60_000);
-  const cooldowns = c.projects.map(project => Number(store.get(`discoveryAfter:${project.kanvilId}`) ?? 0));
+  const cooldowns = c.projects.map(project => Number(store.get(`discoveryAfter:${project.trackerProjectId}`) ?? 0));
   return Math.min(...[...resets(decision).map(at => Date.parse(at ?? '')), ...idle, ...cooldowns].filter(at => at > now));
 }
 export async function personalActivity(t3: T3, threads: Thread[], jobs: Job[], store: Store, monitoringTimeoutMinutes = DEFAULT_MONITORING_TIMEOUT_MINUTES, driver = 'claudeAgent', instances = new Map<string, string>(), persist = true) {
@@ -986,76 +988,76 @@ function runningPlanHold(store: Store) {
   const active = activeEpicPlans(store);
   const queued = new Set(store.plans('active').filter(plan => plan.queued).flatMap(plan => planTickets(plan).map(ticket => ticket.id)));
   const epics = new Set(active.map(plan => plan.epic!.id)), tickets = new Set(active.flatMap(plan => plan.tickets.map(ticket => ticket.id)));
-  return (ticket: Pick<Task, 'id' | 'epicId'>) => queued.has(ticket.id) ? 'Waits for its queued run' : tickets.has(ticket.id) || ticket.epicId && epics.has(ticket.epicId) ? 'Runs with its Epic' : '';
+  return (ticket: Pick<Ticket, 'id' | 'epicId'>) => queued.has(ticket.id) ? 'Waits for its queued run' : tickets.has(ticket.id) || ticket.epicId && epics.has(ticket.epicId) ? 'Runs with its Epic' : '';
 }
 // An archived Epic can never start, so its members are not held for it. An unreadable catalog holds every member.
-const unstartedEpicHold = (epics: Epic[] | undefined) => (ticket: Pick<Task, 'epicId'>) =>
+const unstartedEpicHold = (epics: Epic[] | undefined) => (ticket: Pick<Ticket, 'epicId'>) =>
   ticket.epicId && !epics?.find(epic => epic.id === ticket.epicId)?.archived ? 'Waits for its Epic to start' : '';
 // Why unnamed scheduling leaves a ticket to its Epic. `epics` is the catalog read when the setting is on.
 function epicHold(c: Config, store: Store, epics?: Epic[]) {
   const running = runningPlanHold(store), unstarted = unstartedEpicHold(epics);
-  return (ticket: Pick<Task, 'id' | 'epicId'>) => running(ticket) || (c.holdEpicTicketsUntilStarted ? unstarted(ticket) : '');
+  return (ticket: Pick<Ticket, 'id' | 'epicId'>) => running(ticket) || (c.holdEpicTicketsUntilStarted ? unstarted(ticket) : '');
 }
 
-function ticketStateBlock(project: Project, task: Task, owned?: Pick<Job, 'state'>) {
+function ticketStateBlock(project: Project, task: Ticket, owned?: Pick<Job, 'state'>) {
   return !project.readyStatuses.includes(task.status) ? `Ticket is ${task.status}; it must be in ${project.readyStatuses.join(' or ')}`
     : owned ? `Ticket already has a ${owned.state} factory run` : taskHold(task);
 }
 
-export async function inventory(c: Config, kanvil: Kanvil, threads: Thread[], jobs: Job[], store: Store, ticketKey?: string, { cancelledFinished = false, persist = true } = {}) {
+export async function inventory(c: Config, tracker: Tracker, threads: Thread[], jobs: Job[], store: Store, ticketKey?: string, { cancelledFinished = false, persist = true } = {}) {
   // A project's switch stops only work the factory picks itself; a named ticket comes from any configured project.
   const projects = ticketKey ? c.projects : c.projects.filter(p => p.enabled);
-  const heldForEpic = ticketKey ? () => '' : epicHold(c, store, c.holdEpicTicketsUntilStarted ? await kanvil.epics().catch(() => undefined) : undefined);
-  const all = new Map<string, Task>();
+  const heldForEpic = ticketKey ? () => '' : epicHold(c, store, c.holdEpicTicketsUntilStarted ? await epicCatalog(tracker).catch(() => undefined) : undefined);
+  const all = new Map<string, Ticket>();
   const listedProjects = ticketKey ? projects.filter(p => ticketKey.startsWith(`${p.key}-`)) : projects;
   // Only ready columns can yield work; a named ticket is read from every column so its real status can be reported.
   await readAll(listedProjects.map(async p => {
     try {
-      const tasks = ticketKey ? [await kanvil.findTask(ticketKey, p.kanvilId)] : await listTasks(kanvil, p.kanvilId, p.readyStatuses);
+      const tasks = ticketKey ? [await tracker.findTask(ticketKey, p.trackerProjectId)] : await listTickets(tracker, p.trackerProjectId, p.readyStatuses);
       for (const task of tasks) all.set(task.id, task);
-    } catch (error) { if (!(ticketKey && error instanceof KanvilTaskNotFound)) throw error; }
+    } catch (error) { if (!(ticketKey && error instanceof TicketNotFound)) throw error; }
   }));
   const owned = taskOwners(jobs);
   const ready: Candidate[] = [], skipped: Skipped[] = [];
   const potential = [...all.values()].filter(t => {
-    const p = projects.find(p => p.kanvilId === t.projectId)!;
+    const p = projects.find(p => p.trackerProjectId === t.projectId)!;
     const key = `${p.key}-${t.number}`;
     if (ticketKey && key !== ticketKey) return false;
     const reason = ticketStateBlock(p, t, owned.get(t.id));
     if (reason && ticketKey) skipped.push({ key, reason, id: t.id });
     return !reason;
   });
-  if (ticketKey && ![...all.values()].some(t => `${projects.find(p => p.kanvilId === t.projectId)!.key}-${t.number}` === ticketKey)) skipped.push({ key: ticketKey, reason: 'Ticket was not found in its project' });
+  if (ticketKey && ![...all.values()].some(t => `${projects.find(p => p.trackerProjectId === t.projectId)!.key}-${t.number}` === ticketKey)) skipped.push({ key: ticketKey, reason: 'Ticket was not found in its project' });
   // Caches hold promises so concurrent lookups of one task share a single read.
-  const finalStatuses = new Map<string, Promise<string[]>>(c.projects.map(p => [p.kanvilId, Promise.resolve(cancelledFinished ? [...p.doneStatuses, 'cancelled'] : p.doneStatuses)]));
-  const fetched = new Map<string, Promise<Task>>();
-  const getTask = (id: string): Promise<Task> => {
+  const finalStatuses = new Map<string, Promise<string[]>>(c.projects.map(p => [p.trackerProjectId, Promise.resolve(cancelledFinished ? [...p.doneStatuses, 'cancelled'] : p.doneStatuses)]));
+  const fetched = new Map<string, Promise<Ticket>>();
+  const getTask = (id: string): Promise<Ticket> => {
     const known = all.get(id);
     if (known) return Promise.resolve(known);
-    return cachedRead(fetched, id, () => kanvil.task(id, undefined, true).then(task => { all.set(id, task); return task; }));
+    return cachedRead(fetched, id, () => tracker.task(id, undefined, true).then(task => { all.set(id, task); return task; }));
   };
   const isDone = async (id: string) => {
     const task = await getTask(id);
-    const statuses = await cachedRead(finalStatuses, task.projectId, () => kanvil.columns(task.projectId).then(r => z.array(z.object({ slug: z.string(), isFinal: z.boolean() }).passthrough()).parse(r).filter(c => c.isFinal).map(c => c.slug)));
+    const statuses = await cachedRead(finalStatuses, task.projectId, () => tracker.columns(task.projectId).then(r => z.array(z.object({ slug: z.string(), isFinal: z.boolean() }).passthrough()).parse(r).filter(c => c.isFinal).map(c => c.slug)));
     return statuses.includes(task.status);
   };
   const relationCache = new Map<string, Promise<z.infer<typeof relationsSchema>>>();
-  const nativeLeaf = (task: Task) => task.version !== undefined && task.readiness?.ready === true;
+  const nativeLeaf = (task: Ticket) => task.version !== undefined && task.readiness?.ready === true;
   const relationsFor = (id: string) => cachedRead(relationCache, id, async () => {
     const task = await getTask(id);
-    return relationsSchema.parse(await kanvil.relations(id, false, !nativeLeaf(task), task));
+    return relationsSchema.parse(await tracker.relations(id, false, !nativeLeaf(task), task));
   });
   // Drain each project's independent artifact reads before moving on to ticket batches.
-  const needed = [...new Set(potential.map(t => t.projectId))].map(id => projects.find(p => p.kanvilId === id)!);
+  const needed = [...new Set(potential.map(t => t.projectId))].map(id => projects.find(p => p.trackerProjectId === id)!);
   const refs = new Map<string, string>(), prs = new Map<string, Awaited<ReturnType<typeof openPullRequests>>>();
   await readAll(needed.map(async p => {
     const [branches, pulls] = await backgroundRead(() => readAll([repositoryRead(store, `refs:${p.repoPath}`, () => git(p.repoPath, ['for-each-ref', '--format=%(refname)\t%(objectname)', 'refs/heads', 'refs/remotes'])), openPullRequests(p, store)]));
-    refs.set(p.kanvilId, branches); prs.set(p.kanvilId, pulls);
+    refs.set(p.trackerProjectId, branches); prs.set(p.trackerProjectId, pulls);
   }));
   const limit = readLimiter();
   const { blockersOf, openChildren } = dependencyRules(relationsFor, isDone, limit);
-  const priorityFor = (task: Task, project: Project): TicketPriority => ({ priority: task.priority, labelRank: ticketLabelRank(task.labels ?? [], project.priorityLabels) });
-  const inheritedPriority = async (task: Task, project: Project): Promise<TicketPriority> => {
+  const priorityFor = (task: Ticket, project: Project): TicketPriority => ({ priority: task.priority, labelRank: ticketLabelRank(task.labels ?? [], project.priorityLabels) });
+  const inheritedPriority = async (task: Ticket, project: Project): Promise<TicketPriority> => {
     let priority = priorityFor(task, project);
     const pending = [task.id], visited = new Set<string>();
     while (pending.length) {
@@ -1065,7 +1067,7 @@ export async function inventory(c: Config, kanvil: Kanvil, threads: Thread[], jo
       for (const relation of await limit(() => relationsFor(id))) {
         if (relation.relationType !== 'blocks' || relation.sourceTaskId !== id) continue;
         const dependent = await limit(() => getTask(relation.targetTaskId)).catch(() => undefined);
-        const owner = dependent && projects.find(p => p.kanvilId === dependent.projectId);
+        const owner = dependent && projects.find(p => p.trackerProjectId === dependent.projectId);
         if (!dependent || !owner || owner.doneStatuses.includes(dependent.status)) continue;
         const downstream = priorityFor(dependent, owner);
         if (compareTicketPriority(downstream, priority) < 0) priority = downstream;
@@ -1076,8 +1078,8 @@ export async function inventory(c: Config, kanvil: Kanvil, threads: Thread[], jo
   };
   // Tickets are examined concurrently (bounded) and recorded in their original order.
   type Verdict = Skipped | { candidate: Candidate };
-  const examine = async (t: Task): Promise<Verdict> => {
-    const p = projects.find(p => p.kanvilId === t.projectId)!;
+  const examine = async (t: Ticket): Promise<Verdict> => {
+    const p = projects.find(p => p.trackerProjectId === t.projectId)!;
     const key = `${p.key}-${t.number}`;
     const hold = taskHold(t);
     if (hold) return { key, id: t.id, reason: hold };
@@ -1098,10 +1100,10 @@ export async function inventory(c: Config, kanvil: Kanvil, threads: Thread[], jo
     if (reason) return { key, id: t.id, reason };
     // Earlier work holds the rest back. The code and evidence let the owner start a reconcile run from the row.
     let artifacts = { branches: new Map<string, string>(), inactiveThreads: new Set<string>(), openPR: false };
-    try { artifacts = await ticketArtifacts(p, key, t.id, threads, jobs, store, Promise.resolve(prs.get(p.kanvilId)!), persist); }
+    try { artifacts = await ticketArtifacts(p, key, t.id, threads, jobs, store, Promise.resolve(prs.get(p.trackerProjectId)!), persist); }
     catch { reason = 'Previous work could not be verified; inspect its PR and worktree before restarting'; }
     const live = threadsReferencingTicket(threads, p.t3Id, key).filter(thread => !artifacts.inactiveThreads.has(thread.id)).map(thread => thread.id);
-    const named = conflictingRefs(key, refs.get(p.kanvilId)!, artifacts.branches);
+    const named = conflictingRefs(key, refs.get(p.trackerProjectId)!, artifacts.branches);
     if (!reason && live.length) reason = 'Existing T3 thread or branch references this ticket';
     if (!reason) {
       if (named.length) reason = 'Existing Git branch references this ticket';
@@ -1125,16 +1127,16 @@ export async function inventory(c: Config, kanvil: Kanvil, threads: Thread[], jo
       skipped.push({ ...v, ticket: { id: task.id, key: v.key, projectId: task.projectId, title: task.title, createdAt: task.createdAt, priority: task.priority, difficulty, automationReady: task.automationReady, ...v.ticket, labels: task.labels ?? [] } });
     }
   }
-  return { ready, skipped, selected: selectTicket(ready, store.get('lastProject'), projects.map(p => p.kanvilId)) };
+  return { ready, skipped, selected: selectTicket(ready, store.get('lastProject'), projects.map(p => p.trackerProjectId)) };
 }
 
 // Queue display is independent of provider admission and completion verification.
-export async function refreshInventory(c: Config, store: Store, t3: T3, kanvil: Kanvil) {
-  await publishQueue(c, store, kanvil, await inventory(c, kanvil, (await t3.shell()).threads, store.jobs(), store));
+export async function refreshInventory(c: Config, store: Store, t3: T3, tracker: Tracker) {
+  await publishQueue(c, store, tracker, await inventory(c, tracker, (await t3.shell()).threads, store.jobs(), store));
 }
-async function publishQueue(c: Config, store: Store, kanvil: Kanvil, queue: Pick<Queue, 'ready' | 'skipped'>) {
+async function publishQueue(c: Config, store: Store, tracker: Tracker, queue: Pick<Queue, 'ready' | 'skipped'>) {
   store.set('upNext', JSON.stringify(upNext(c, store, queue)));
-  await refreshEpics(c, store, kanvil);
+  await refreshEpics(c, store, tracker);
 }
 
 export interface Skipped extends TicketLaunchBlock { key: string; id?: string; blockedBy?: string[]; ticket?: Candidate }
@@ -1163,9 +1165,9 @@ function dependencyRules(rels: (id: string) => Promise<z.infer<typeof relationsS
   };
   return { blockersOf, openChildren };
 }
-// A long-lived caller (the service) keeps one T3 client and one connected Kanvil client across passes;
+// A long-lived caller (the service) keeps one T3 client and one connected tracker client across passes;
 // a one-shot caller leaves these out and the pass opens and closes its own.
-export interface Clients { t3?: T3; kanvil?: Kanvil; github?: Pick<GitHub, 'pullRequests'>; deferCleanup?: boolean; deferReconcile?: boolean; backgroundInventory?: boolean; workKind?: 'tickets' | 'upstream' | 'chains'; providerDriver?: string; currentConfig?: () => Config; decide?: ReturnType<Store['decisionRecorder']> }
+export interface Clients { t3?: T3; tracker?: Tracker; github?: Pick<GitHub, 'pullRequests'>; deferCleanup?: boolean; deferReconcile?: boolean; backgroundInventory?: boolean; workKind?: 'tickets' | 'upstream' | 'chains'; providerDriver?: string; currentConfig?: () => Config; decide?: ReturnType<Store['decisionRecorder']> }
 export type { Decision } from './store.ts';
 type Queue = Awaited<ReturnType<typeof inventory>>;
 
@@ -1214,7 +1216,7 @@ function labelCapacity(c: Config, jobs: Pick<Job, 'state' | 'threadId' | 'projec
     }
   }
   return (ticket: { projectId: string; labels?: { name: string }[] }) => {
-    const limits = c.projects.find(project => project.kanvilId === ticket.projectId)?.labelLimits ?? {};
+    const limits = c.projects.find(project => project.trackerProjectId === ticket.projectId)?.labelLimits ?? {};
     return ticket.labels?.map(label => label.name).find(name => {
       if (!(name in limits)) return false;
       const setting = limits[name], full = typeof setting !== 'number' && setting.mode === 'full';
@@ -1312,28 +1314,28 @@ async function queueManual(c: Config, store: Store, options: CycleOptions, clien
   const outcomes = [result, ...(result.dispatches as Decision[] | undefined ?? [])];
   const hold = outcomes.find(outcome => limitHold(outcome.reason) || outcome.reason === 'no-ready-model' && (outcome.streams as { reason: string; models: { reason: string }[] }[] | undefined)?.some(stream => limitHold(stream.reason) || stream.models.some(model => limitHold(model.reason))));
   if (readContext()?.launched || outcomes.some(outcome => outcome.reason === 'dispatched') || !hold) return result;
-  const t3 = clients.t3 ?? new T3(c.t3), kanvil = clients.kanvil ?? new Kanvil(c.kanvil, c.projects);
-  if (!clients.kanvil) await kanvil.connect();
+  const t3 = clients.t3 ?? new T3(c.t3), tracker = clients.tracker ?? openTracker(c);
+  if (!clients.tracker) await tracker.connect();
   try {
     const [shell, providers] = await readAll([t3.shell(), t3.providers()]);
     const instances = new Map(providers.map(provider => [provider.instanceId, provider.driver]));
-    const inventoryNow = await inventory(c, kanvil, shell.threads, store.jobs(), store, options.ticket?.trim().toUpperCase());
+    const inventoryNow = await inventory(c, tracker, shell.threads, store.jobs(), store, options.ticket?.trim().toUpperCase());
     const models = c.models.filter(model => options.model && options.model !== 'auto' ? model.id === options.model : (model.automatic || !!options.provider) && (!options.provider || instances.get(model.model.instanceId) === options.provider));
     // Provider capacity can refuse before quota is read; only existing hard allowance may become queued intent.
     const compatible = models.filter(model => inventoryNow.ready.some(ticket => acceptsDifficulty(model, ticket)));
     const quotas = (await readAll([...Map.groupBy(compatible, model => model.model.instanceId).values()].map(models => readModelQuotas(t3, c, store.instanceReservations(models[0].model.instanceId), models.map(model => model.id))))).flat();
     const allowance = new Set(quotas.filter(result => result.quota?.hasAllowance).map(result => result.id));
-    const candidate = selectTicket(inventoryNow.ready.filter(ticket => models.some(model => allowance.has(model.id) && acceptsDifficulty(model, ticket))), store.get('lastProject'), c.projects.filter(project => project.enabled).map(project => project.kanvilId));
+    const candidate = selectTicket(inventoryNow.ready.filter(ticket => models.some(model => allowance.has(model.id) && acceptsDifficulty(model, ticket))), store.get('lastProject'), c.projects.filter(project => project.enabled).map(project => project.trackerProjectId));
     if (!candidate) return result;
-    const task = await kanvil.task(candidate.id), target = await taskReader(c, kanvil).node(task);
+    const task = await tracker.task(candidate.id), target = await taskReader(c, tracker).node(task);
     const prior = queuedPlan(store, target.key);
     if (prior) return queued(prior);
     // Recheck ownership after the reads, then save without yielding to another admission.
     if (store.isLocked(`ticket:${target.id}`) || taskOwners(store.activeJobs()).has(target.id) || automationHold(task)) return result;
     target.note = String(hold.message ?? hold.reason);
-    const { plan } = await beginPlan(c, store, t3, kanvil, instances, shell.threads, options, skips(options), { target, tickets: [], queued: true }, clients.currentConfig, clients.decide);
+    const { plan } = await beginPlan(c, store, t3, tracker, instances, shell.threads, options, skips(options), { target, tickets: [], queued: true }, clients.currentConfig, clients.decide);
     return queued(plan);
-  } finally { if (!clients.kanvil) await kanvil.close(); }
+  } finally { if (!clients.tracker) await tracker.close(); }
 }
 
 async function cycleNow(c: Config, store: Store, options: CycleOptions, clients: Clients): Promise<Decision> {
@@ -1348,18 +1350,18 @@ async function cycleNow(c: Config, store: Store, options: CycleOptions, clients:
     return result;
   };
   const skip = skips(options);
-  const t3 = clients.t3 ?? new T3(c.t3), kanvil = clients.kanvil ?? new Kanvil(c.kanvil, c.projects), ownsKanvil = !clients.kanvil;
+  const t3 = clients.t3 ?? new T3(c.t3), tracker = clients.tracker ?? openTracker(c), ownsTracker = !clients.tracker;
   const publishStreams = preview ? undefined : streamUpdate(store, clients.workKind === 'upstream' ? 'upstreamStreams' : 'streams', clients.providerDriver ? [clients.providerDriver] : undefined);
   let [shell, providers] = await backgroundRead(() => { return readAll([t3.shell(), t3.providers()]); });
   await backgroundCheckpoint();
   const instances = new Map(providers.map(p => [p.instanceId, p.driver]));
-  if (ownsKanvil) await kanvil.connect();
+  if (ownsTracker) await tracker.connect();
   try {
-    if (options.epic) return await startEpic(c, store, t3, kanvil, instances, shell.threads, options, skip, decision, clients.currentConfig, clients.decide);
-    if (!options.manual && !clients.deferReconcile) await reconcile(c, store, t3, kanvil, shell.threads, !options.dryRun && !options.doctor, !clients.deferCleanup);
+    if (options.epic) return await startEpic(c, store, t3, tracker, instances, shell.threads, options, skip, decision, clients.currentConfig, clients.decide);
+    if (!options.manual && !clients.deferReconcile) await reconcile(c, store, t3, tracker, shell.threads, !options.dryRun && !options.doctor, !clients.deferCleanup);
     // Chains the user started run whether or not automation is on; they take their slots first.
     if (!options.manual && !options.doctor && !options.dryRun && (!clients.workKind || clients.workKind === 'chains')) {
-      const dispatches = await runPlans(c, store, t3, kanvil, instances, shell.threads, undefined, clients.providerDriver, clients.currentConfig, clients.decide);
+      const dispatches = await runPlans(c, store, t3, tracker, instances, shell.threads, undefined, clients.providerDriver, clients.currentConfig, clients.decide);
       if (clients.workKind === 'chains') return decision(dispatches.some(result => result.reason === 'dispatched') ? 'dispatched' : 'plans-checked', { dispatches });
     }
     const jobs = store.jobs();
@@ -1416,23 +1418,23 @@ async function cycleNow(c: Config, store: Store, options: CycleOptions, clients:
     try {
       if (!options.upstream && !options.reconcile && clients.workKind !== 'upstream' && (ticketsOn || !clients.workKind)) {
         const hints = clients.backgroundInventory && !options.ticket && !options.doctor ? preparedInventory(c, store) : undefined;
-        queue = hints ?? await inventory(c, kanvil, shell.threads, store.jobs(), store, options.ticket?.trim().toUpperCase(), { persist: !preview });
+        queue = hints ?? await inventory(c, tracker, shell.threads, store.jobs(), store, options.ticket?.trim().toUpperCase(), { persist: !preview });
       }
     }
     catch (error) { if (ticketsOn) throw error; queueRead = false; log('queue-read-failed', { message: safeError(error) }); }
     if (options.manual && options.ticket && !queue.ready.length) {
-      const chained = await chainResponse(c, store, t3, kanvil, instances, shell.threads, options, queue, skip, decision, clients.currentConfig, clients.decide);
+      const chained = await chainResponse(c, store, t3, tracker, instances, shell.threads, options, queue, skip, decision, clients.currentConfig, clients.decide);
       if (chained) return chained;
     }
     await backgroundCheckpoint();
     // The service inventory lane owns this catalogue. Other lanes may read a scoped
     // or empty queue; publishing those would hide ready tickets from manual starts.
-    if (!preview && !clients.backgroundInventory && !options.ticket && !options.upstream && queueRead) await publishQueue(c, store, kanvil, queue);
+    if (!preview && !clients.backgroundInventory && !options.ticket && !options.upstream && queueRead) await publishQueue(c, store, tracker, queue);
     // Fully paused: provider status, quota, and the queue stay fresh, nothing is dispatched. With only reviews on, only reviews dispatch.
     if (!ticketsOn && !reviewsOn && !repairsOn) { saveStreams(); return decision('disabled', { streams, eligible: queue.ready.length }); }
     // Repairs and upstream reviews are bounded and time-sensitive, so they go ahead of ticket work; a red base branch goes first.
     const refreshSources = !clients.workKind && !options.dryRun && !options.doctor;
-    const cleanupRun = options.reconcile ? await pendingReconcile(c, store, kanvil, shell.threads, store.jobs(), options.reconcile, !preview) : undefined;
+    const cleanupRun = options.reconcile ? await pendingReconcile(c, store, tracker, shell.threads, store.jobs(), options.reconcile, !preview) : undefined;
     if (cleanupRun && 'reason' in cleanupRun) return decision(cleanupRun.reason, { message: cleanupRun.message });
     const reviews = cleanupRun ? [cleanupRun] : options.upstream ? (await pendingReviews(c, store, store.jobSummaries('upstream'), Date.now(), false)).filter(r => r.upstream?.repo === options.upstream!.toLowerCase()) : [
       ...options.manual || (!repairsOn && !options.doctor) ? [] : await pendingRepairs(c, store, store.jobSummaries('repair'), Date.now(), refreshSources),
@@ -1460,22 +1462,22 @@ async function cycleNow(c: Config, store: Store, options: CycleOptions, clients:
       if (options.manual) await backgroundCheckpoint();
       const labelOpen = labelAvailability();
       const review = reviews[0];
-      const assignment = review ? undefined : selectAssignment(candidates.filter(ticket => labelOpen(ticket) && !store.isLocked(`ticket:${ticket.id}`)), readyModels, busy, planningLastProject, c.projects.filter(p => p.enabled).map(p => p.kanvilId));
+      const assignment = review ? undefined : selectAssignment(candidates.filter(ticket => labelOpen(ticket) && !store.isLocked(`ticket:${ticket.id}`)), readyModels, busy, planningLastProject, c.projects.filter(p => p.enabled).map(p => p.trackerProjectId));
       const discovery = ticketsOn && !review && !options.manual && !queue.ready.length && !skipped.some(s => /difficulty/.test(s.reason));
       const selected = assignment ?? (review ? readyModels.find(free) ?? idleModels.find(free) : discovery ? readyModels.find(free) : undefined);
       if (!selected) break;
       const skipProjects = new Set(claimedProjects);
       if (discovery) {
         const target = c.projects.filter(project => discoveryAvailable(project, jobs, store, skipProjects))
-          .toSorted((a, b) => Number(store.get(`discoveryLast:${a.kanvilId}`) ?? 0) - Number(store.get(`discoveryLast:${b.kanvilId}`) ?? 0))[0];
+          .toSorted((a, b) => Number(store.get(`discoveryLast:${a.trackerProjectId}`) ?? 0) - Number(store.get(`discoveryLast:${b.trackerProjectId}`) ?? 0))[0];
         if (!target) break;
-        claimedProjects.add(target.kanvilId);
+        claimedProjects.add(target.trackerProjectId);
       }
       const stream = streams.find(s => s.driver === selected.driver)!;
       const scoped: Queue = { ready: assignment ? queue.ready.filter(t => t.id === assignment.ticket.id) : [], skipped: queue.skipped, selected: undefined };
       const attempt = async (): Promise<Decision> => {
         try {
-          const result = await dispatchOne(c, store, { ...options, doctor: false, dryRun: options.dryRun || options.doctor, model: selected.preset.id, ticket: assignment?.ticket.key }, { driver: selected.driver, instanceDrivers: instances, skipProjects, inspect: options.doctor, review, shell, queue: scoped, t3, kanvil, currentConfig: clients.currentConfig, unnamed: !options.ticket }, clients);
+          const result = await dispatchOne(c, store, { ...options, doctor: false, dryRun: options.dryRun || options.doctor, model: selected.preset.id, ticket: assignment?.ticket.key }, { driver: selected.driver, instanceDrivers: instances, skipProjects, inspect: options.doctor, review, shell, queue: scoped, t3, tracker, currentConfig: clients.currentConfig, unnamed: !options.ticket }, clients);
           stream.reason = result.reason;
           if ('quota' in result) stream.quota = result.quota as typeof stream.quota;
           if (result.reason === 'dispatched' || result.reason === 'would-dispatch') (result.reason === 'dispatched' ? stream.active : stream.planned).push(assignment?.ticket.key ?? jobLabel({ ticketKey: review?.reconcile?.ticketKey ?? null, upstream: review?.upstream, repair: review?.repair }));
@@ -1524,21 +1526,21 @@ async function cycleNow(c: Config, store: Store, options: CycleOptions, clients:
     // A named review or reconcile ends on its own attempt, so its refusal keeps that attempt's explanation.
     const named = (options.upstream || options.reconcile) && results.at(-1)?.message ? { message: results.at(-1)!.message } : {};
     return decision(reason, { streams, dispatches: results, skipped, eligible: queue.ready.length, ...named, ...triageSandbox ? { triageSandbox } : {} });
-  } finally { if (ownsKanvil) await kanvil.close(); }
+  } finally { if (ownsTracker) await tracker.close(); }
 }
 
 function discoveryAvailable(project: Project, jobs: Job[], store: Store, skipProjects = new Set<string>()) {
-  return project.enabled && !skipProjects.has(project.kanvilId) && !jobs.some(job => job.projectId === project.kanvilId && job.kind === 'discovery' && !['complete', 'dismissed'].includes(job.state)) && Number(store.get(`discoveryAfter:${project.kanvilId}`) ?? 0) <= Date.now();
+  return project.enabled && !skipProjects.has(project.trackerProjectId) && !jobs.some(job => job.projectId === project.trackerProjectId && job.kind === 'discovery' && !['complete', 'dismissed'].includes(job.state)) && Number(store.get(`discoveryAfter:${project.trackerProjectId}`) ?? 0) <= Date.now();
 }
 
 // A reconcile starts only for an identified ticket the queue refuses, and never beside another open run for it.
-async function pendingReconcile(c: Config, store: Store, kanvil: Kanvil, threads: Thread[], jobs: Pick<Job, 'state' | 'ticketKey'>[], key: string, persist: boolean): Promise<PendingReview | { reason: string; message: string }> {
+async function pendingReconcile(c: Config, store: Store, tracker: Tracker, threads: Thread[], jobs: Pick<Job, 'state' | 'ticketKey'>[], key: string, persist: boolean): Promise<PendingReview | { reason: string; message: string }> {
   const ticketKey = key.trim().toUpperCase(), project = c.projects.find(p => ticketKey.startsWith(`${p.key}-`));
   if (!/^[A-Z0-9]+-\d+$/.test(ticketKey) || !project) throw new Error('Ticket project is not configured in the factory settings');
   if (jobs.some(job => job.ticketKey === ticketKey && !['complete', 'dismissed'].includes(job.state))) return { reason: 'reconcile-running', message: `${ticketKey} already has an open run.` };
-  const held = (await inventory(c, kanvil, threads, store.jobs(), store, ticketKey, { persist })).skipped.find(s => s.key === ticketKey);
+  const held = (await inventory(c, tracker, threads, store.jobs(), store, ticketKey, { persist })).skipped.find(s => s.key === ticketKey);
   if (!held?.id) return { reason: 'reconcile-not-needed', message: held?.reason ?? `${ticketKey} can start normally.` };
-  const task = held.ticket ?? await kanvil.task(held.id, project.kanvilId);
+  const task = held.ticket ?? await tracker.task(held.id, project.trackerProjectId);
   const evidence = held.evidence ?? { threads: [], refs: [], openPR: false };
   return { project, reconcile: { taskId: held.id, ticketKey, title: task.title ?? '', labels: (task.labels ?? []).map(label => label.name), reason: held.reason, ...evidence, ...(held.conflict ? {} : { investigateState: true }) } };
 }
@@ -1557,13 +1559,13 @@ function preparedInventory(c: Config, store: Store): Queue | undefined {
     const parsed = rowSchema.safeParse(row);
     if (!parsed.success) return; // Older projections are warmed once, not silently reinterpreted.
     const task = parsed.data;
-    if (owned.has(task.id) || running(task) || task.after.length || !c.projects.some(project => project.enabled && project.kanvilId === task.projectId && task.key.startsWith(project.key + '-'))) continue;
+    if (owned.has(task.id) || running(task) || task.after.length || !c.projects.some(project => project.enabled && project.trackerProjectId === task.projectId && task.key.startsWith(project.key + '-'))) continue;
     ready.push({ ...task, labelRank: task.labelRank ?? undefined, labels: task.labels.map(name => ({ name })) });
   }
   return { ready, skipped: rows.data.held, selected: undefined };
 }
 
-async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?: { driver: string; instanceDrivers: Map<string, string>; skipProjects: Set<string>; inspect?: boolean; review?: PendingReview; shell?: Awaited<ReturnType<T3['shell']>>; queue?: Queue; t3?: T3; kanvil?: Kanvil; currentConfig?: () => Config; unnamed?: boolean }, clients: Clients = {}, activePlanId?: string, previewPlan?: { epic: boolean; jobs: Parameters<typeof fullLabel>[1] }): Promise<Decision> {
+async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?: { driver: string; instanceDrivers: Map<string, string>; skipProjects: Set<string>; inspect?: boolean; review?: PendingReview; shell?: Awaited<ReturnType<T3['shell']>>; queue?: Queue; t3?: T3; tracker?: Tracker; currentConfig?: () => Config; unnamed?: boolean }, clients: Clients = {}, activePlanId?: string, previewPlan?: { epic: boolean; jobs: Parameters<typeof fullLabel>[1] }): Promise<Decision> {
   const preview = options.manual && options.dryRun;
   const recordDecision = clients.decide ?? store.decisionRecorder({ workKind: clients.workKind ?? 'tickets', providerDriver: clients.providerDriver, manual: options.manual && !options.continuation });
   const preset = options.model && options.model !== 'auto' ? c.models.find(p => p.id === options.model) : undefined;
@@ -1590,11 +1592,11 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
     const live = shell.projects.find(x => x.id === p.t3Id);
     if (!live || live.workspaceRoot !== p.repoPath) throw new Error(`T3 project mapping mismatch for ${p.name}`);
   }
-  const kanvil = plan?.kanvil ?? clients.kanvil ?? new Kanvil(c.kanvil, c.projects), ownsKanvil = !(plan?.kanvil ?? clients.kanvil);
-  if (ownsKanvil) await kanvil.connect();
+  const tracker = plan?.tracker ?? clients.tracker ?? openTracker(c), ownsTracker = !(plan?.tracker ?? clients.tracker);
+  if (ownsTracker) await tracker.connect();
   let prepared: Awaited<ReturnType<T3['prepareLaunch']>> | undefined, releaseTicket: (() => void) | undefined, clearPreparation: (() => void) | undefined;
   try {
-    if (!plan && !options.manual && !clients.deferReconcile) await reconcile(c, store, t3, kanvil, shell.threads, !options.dryRun && !options.doctor, !clients.deferCleanup);
+    if (!plan && !options.manual && !clients.deferReconcile) await reconcile(c, store, t3, tracker, shell.threads, !options.dryRun && !options.doctor, !clients.deferCleanup);
     const jobs = store.jobs();
     const running = jobs.filter(j => ['running', 'dispatching'].includes(j.state));
     const parked = jobs.filter(j => j.state === 'waiting');
@@ -1606,12 +1608,12 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
     const providerBusy = driver && busyProviders(jobs, shell.threads, instances, c.monitoringTimeoutMinutes, c.concurrency, undefined, options).has(driver);
     const providerHold = () => decision(c.concurrency[driver === 'codex' ? 'codex' : 'claude'] === 0 ? 'provider-disabled' : 'provider-running', { driver });
     if (providerBusy && !ticketKey) return providerHold();
-    const cleanupRun = !plan?.review && options.reconcile ? await pendingReconcile(c, store, kanvil, shell.threads, jobs, options.reconcile, !preview) : undefined;
+    const cleanupRun = !plan?.review && options.reconcile ? await pendingReconcile(c, store, tracker, shell.threads, jobs, options.reconcile, !preview) : undefined;
     if (cleanupRun && 'reason' in cleanupRun) return decision(cleanupRun.reason, { message: cleanupRun.message });
     const review = plan?.review ?? cleanupRun ?? (options.upstream ? (await pendingReviews(c, store, jobs, Date.now(), false)).find(r => r.upstream?.repo === options.upstream!.toLowerCase()) : undefined);
     if (options.upstream && !review) return decision('upstream-not-due', { message: 'This repository has no review due. Refresh its status before trying again.' });
     // A review needs no ticket queue, so ticket-only reads cannot block it.
-    const queue = plan?.queue ?? (clients.backgroundInventory && options.manual && !ticketKey && !review && !options.doctor ? preparedInventory(c, store) : undefined) ?? (review && !plan?.inspect ? { ready: [], skipped: [], selected: undefined } as Queue : await inventory(c, kanvil, shell.threads, jobs, store, ticketKey, { cancelledFinished, persist: !preview }));
+    const queue = plan?.queue ?? (clients.backgroundInventory && options.manual && !ticketKey && !review && !options.doctor ? preparedInventory(c, store) : undefined) ?? (review && !plan?.inspect ? { ready: [], skipped: [], selected: undefined } as Queue : await inventory(c, tracker, shell.threads, jobs, store, ticketKey, { cancelledFinished, persist: !preview }));
     const discovery = !ticketKey && !options.manual && !review;
     if (discovery && (queue.ready.length || queue.skipped.some(s => /difficulty/.test(s.reason)))) return decision('ticket-work-takes-priority');
     queue.ready = queue.ready.filter(t => acceptsDifficulty(preset, t));
@@ -1623,7 +1625,7 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
       queue.ready = open;
     }
     if (!discovery && !review && !queue.ready.length) {
-      const chained = options.manual && ticketKey ? await chainResponse(c, store, t3, kanvil, instances, shell.threads, options, queue, skip, decision, clients.currentConfig ?? plan?.currentConfig, recordDecision) : undefined;
+      const chained = options.manual && ticketKey ? await chainResponse(c, store, t3, tracker, instances, shell.threads, options, queue, skip, decision, clients.currentConfig ?? plan?.currentConfig, recordDecision) : undefined;
       return chained ?? decision('no-eligible-ticket', { ticket: ticketKey, skipped: queue.skipped, message: 'Ticket must be classified, within the model difficulty limit, SF-ready, unblocked, and not already owned.' });
     }
     if (providerBusy) return providerHold();
@@ -1653,7 +1655,7 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
       const current = store.activeJobs(), owned = taskOwners(current);
       const full = labelGated && !ticketKey ? labelCapacity(c, [...current, ...preparingLabels(store)], shell.threads) : undefined;
       const candidates = queue.ready.filter(candidate => !owned.has(candidate.id) && (!reservePreparation || !store.isLocked(`ticket:${candidate.id}`)) && !full?.(candidate));
-      const ticket = selectTicket(candidates, store.get('lastProject'), c.projects.filter(project => project.enabled).map(project => project.kanvilId));
+      const ticket = selectTicket(candidates, store.get('lastProject'), c.projects.filter(project => project.enabled).map(project => project.trackerProjectId));
       if (ticket && reservePreparation) {
         const release = store.tryLock(`ticket:${ticket.id}`); if (!release) return;
         const preparations = ticketPreparations.get(store) ?? new Map<string, Candidate>(); ticketPreparations.set(store, preparations); preparations.set(ticket.id, ticket);
@@ -1669,17 +1671,17 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
 
     let project: Project | undefined;
     if (review) project = review.project;
-    else if (queue.selected) project = c.projects.find(p => p.kanvilId === queue.selected!.projectId);
+    else if (queue.selected) project = c.projects.find(p => p.trackerProjectId === queue.selected!.projectId);
     else {
       project = c.projects.filter(p => discoveryAvailable(p, jobs, store, plan?.skipProjects))
-        .toSorted((a, b) => Number(store.get(`discoveryLast:${a.kanvilId}`) ?? 0) - Number(store.get(`discoveryLast:${b.kanvilId}`) ?? 0))[0];
+        .toSorted((a, b) => Number(store.get(`discoveryLast:${a.trackerProjectId}`) ?? 0) - Number(store.get(`discoveryLast:${b.trackerProjectId}`) ?? 0))[0];
     }
     if (!project) return decision('no-eligible-work', { skipped: queue.skipped });
     prepared = await t3.prepareLaunch();
     for (;;) {
       const reservations = () => JSON.stringify(store.instanceReservations(preset.model.instanceId));
       const quotaGeneration = reservations(), streamingQuota = !!t3.peekProvider?.(preset.model.instanceId), streamingShell = !!t3.peekShell?.();
-      const trackerRevision = kanvil.generations();
+      const trackerRevision = tracker.generations?.();
       // Each final phase owns fresh snapshots; only independent reads overlap. Artifact cache writes stay after the reads.
       let { fresh, currentQuota, checked, currentActivity, artifacts, space } = await backgroundRead(async () => {
         const [fresh, currentQuota, checked, space] = await readAll([
@@ -1687,14 +1689,14 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
           readSelectedQuota(true),
           (async () => {
             if (!queue.selected) return undefined;
-            const reader = taskReader(c, kanvil, { cancelledFinished });
+            const reader = taskReader(c, tracker, { cancelledFinished });
             const rootId = queue.selected.id, watched = new Set<string>([rootId]);
-            const rules = dependencyRules(async id => { watched.add(id); return relationsSchema.parse(await kanvil.relations(id, true, id === rootId, await reader.task(id))); }, async id => reader.done(await reader.task(id)));
+            const rules = dependencyRules(async id => { watched.add(id); return relationsSchema.parse(await tracker.relations(id, true, id === rootId, await reader.task(id))); }, async id => reader.done(await reader.task(id)));
             const [task, blockers, children, prs, refs] = await readAll([
               reader.task(queue.selected.id), rules.blockersOf(queue.selected.id), rules.openChildren(queue.selected.id), openPullRequests(project!, store, true), repositoryRead(store, `refs:${project!.repoPath}`, () => git(project!.repoPath, ['for-each-ref', '--format=%(refname)\t%(objectname)', 'refs/heads', 'refs/remotes']), true),
             ]);
             // Prepared rows can predate the setting or the ticket's membership, so an unnamed start judges the fresh ticket.
-            const epics = (!options.ticket || plan?.unnamed) && c.holdEpicTicketsUntilStarted && task.epicId ? await kanvil.epics(true).catch(() => undefined) : undefined;
+            const epics = (!options.ticket || plan?.unnamed) && c.holdEpicTicketsUntilStarted && task.epicId ? await epicCatalog(tracker, true).catch(() => undefined) : undefined;
             return { task, labels: task.labels ?? [], blockers, children, prs, refs, epics, projects: reader.projects, tickets: new Set([...watched, ...reader.ids]) };
           })(),
           // Read with the other final snapshots; the verdict below stays inside the synchronous admission checks.
@@ -1725,7 +1727,7 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
       else if (reservations() !== quotaGeneration) continue;
       const selected = queue.selected, selectionProject = project;
       const refusal = selected && (() => {
-        if (!checked || checked.task.projectId !== selectionProject.kanvilId || `${selectionProject.key}-${checked.task.number}` !== selected.key || !selectionProject.readyStatuses.includes(checked.task.status) || taskHold(checked.task) || checked.task.readiness?.ready !== true) return { reason: 'ticket-changed-before-dispatch' };
+        if (!checked || checked.task.projectId !== selectionProject.trackerProjectId || `${selectionProject.key}-${checked.task.number}` !== selected.key || !selectionProject.readyStatuses.includes(checked.task.status) || taskHold(checked.task) || checked.task.readiness?.ready !== true) return { reason: 'ticket-changed-before-dispatch' };
         // An Epic can also start after this pass read the queue. Its choices win over unnamed selection.
         const heldForEpic = (!options.ticket || plan?.unnamed) && epicHold(c, store, checked.epics)(checked.task);
         if (heldForEpic) return { reason: 'ticket-changed-before-dispatch', message: heldForEpic };
@@ -1735,7 +1737,7 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
         if (difficulty !== selected.difficulty || !acceptsDifficulty(preset, { ...selected, difficulty })) return { reason: 'ticket-changed-before-dispatch', message: "The ticket's difficulty changed." };
         if (blockers === 'cycle' || blockers.length || children.length) return { reason: 'ticket-changed-before-dispatch', message: 'The ticket gained a blocker or an unfinished child.' };
         if (!artifacts || artifacts.openPR || branchConflict(key, checked.refs, artifacts.branches) || currentJobs.some(job => job.taskId === task.id && !['complete', 'dismissed'].includes(job.state)) || threadsReferencingTicket(fresh.threads, selectionProject.t3Id, key).some(thread => !artifacts.inactiveThreads.has(thread.id))) return { reason: 'ticket-order-or-eligibility-changed' };
-        if (kanvil.realtime && (!kanvil.projectSynchronized(selectionProject.kanvilId) || !kanvil.unchanged(trackerRevision, checked.projects, checked.tickets))) return { reason: 'ticket-changed-before-dispatch', message: 'Kanvil changed or disconnected during final validation.' };
+        if (tracker.realtime && (!tracker.projectSynchronized!(selectionProject.trackerProjectId) || !tracker.unchanged!(trackerRevision!, checked.projects, checked.tickets))) return { reason: 'ticket-changed-before-dispatch', message: 'Kanvil changed or disconnected during final validation.' };
         const labelJobs = previewPlan ? [...currentJobs, ...previewPlan.jobs] : currentJobs;
         const full = labelGated && fullLabel(c, labelJobs, fresh.threads, { ...selected, labels: checked.labels });
         if (full) return { reason: 'label-limit', message: `Waiting for a free ${full} slot` };
@@ -1743,7 +1745,7 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
       if (refusal) {
         queue.ready = queue.ready.filter(candidate => candidate.id !== selected!.id);
         const next = !ticketKey && !discovery && pickTicket();
-        const nextProject = next && c.projects.find(project => project.kanvilId === next.projectId);
+        const nextProject = next && c.projects.find(project => project.trackerProjectId === next.projectId);
         if (next && nextProject) { queue.selected = next; project = nextProject; continue; }
         return decision(refusal.reason, refusal);
       }
@@ -1766,7 +1768,7 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
       }
       if (review?.reconcile && currentJobs.some(job => job.taskId === review.reconcile.taskId && !['complete', 'dismissed'].includes(job.state))) return decision('reconcile-running', { message: `${review.reconcile.ticketKey} already has an open run.` });
       // A reconcile can deliver its ticket's work, so the ticket's label slots bind it like a ticket start.
-      const reconcileLabel = review?.reconcile && labelGated && fullLabel(c, currentJobs, fresh.threads, { projectId: project.kanvilId, labels: review.reconcile.labels.map(name => ({ name })) });
+      const reconcileLabel = review?.reconcile && labelGated && fullLabel(c, currentJobs, fresh.threads, { projectId: project.trackerProjectId, labels: review.reconcile.labels.map(name => ({ name })) });
       if (reconcileLabel) return decision('label-limit', { message: `Waiting for a free ${reconcileLabel} slot` });
       if (JSON.stringify((clients.currentConfig ?? plan?.currentConfig ?? loadConfig)()) !== JSON.stringify(c)) return decision('configuration-changed-before-dispatch');
       if (activePlanId && store.plan(activePlanId)?.state !== 'active') return decision('plan-cancelled-before-dispatch');
@@ -1780,15 +1782,15 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
       const kind: Job['kind'] = review?.repair ? 'repair' : review?.reconcile ? 'reconcile' : review ? 'upstream' : queue.selected ? 'ticket' : 'discovery';
       if (options.dryRun) {
         prepared.check();
-        if (previewPlan && checked) previewPlan.jobs.push({ state: 'running', threadId: '', projectId: project.kanvilId, labels: checked.labels.map(label => label.name) });
-        return decision('would-dispatch', { kind, project: project.name, projectId: project.kanvilId, ticket: queue.selected?.key, upstream: review?.upstream, repair: review?.repair, model: currentQuota.factoryRouting.model, quota: currentQuota });
+        if (previewPlan && checked) previewPlan.jobs.push({ state: 'running', threadId: '', projectId: project.trackerProjectId, labels: checked.labels.map(label => label.name) });
+        return decision('would-dispatch', { kind, project: project.name, projectId: project.trackerProjectId, ticket: queue.selected?.key, upstream: review?.upstream, repair: review?.repair, model: currentQuota.factoryRouting.model, quota: currentQuota });
       }
       const selectedModel = currentQuota.factoryRouting.model;
       // Manual Codex runs already skip idle and reserve checks.
       const waived = [...skip].filter(l => !currentManualCodex || !['idle', 'reserve'].includes(l)).map(l => ({ idle: 'idle', reserve: 'quota reserve', labels: 'label-limit', providers: 'provider-limit' })[l]);
       const modelReason = (options.continuation ? 'Started by a chain the user requested. ' : options.agent ? 'Started by an agent request. ' : options.manual ? `Manual dispatch${waived.length ? ` with ${waived.join('/')} thresholds overridden for this run` : ''}. ` : '') + currentQuota.factoryRouting.reason;
       const now = new Date().toISOString(), id = randomUUID();
-      const job: Job = { id, providerDriver: currentQuota.driver, modelSelection: selectedModel, modelReason, ...(queue.selected?.difficulty ? { difficulty: queue.selected.difficulty } : {}), kind, ...(review?.upstream ? { upstream: review.upstream } : {}), ...(review?.repair ? { repair: review.repair } : {}), projectId: project.kanvilId, taskId: queue.selected?.id ?? review?.reconcile?.taskId ?? null, ticketKey: queue.selected?.key ?? review?.reconcile?.ticketKey ?? null, ...(queue.selected?.title ? { title: queue.selected.title } : {}), threadId: randomUUID(), messageId: randomUUID(), createdAt: now, state: 'dispatching', reason: 'Dispatch prepared', lastPersonalActivity: null, reportPath: join(c.stateDir, 'reports', `${id}.json`), command: null, prUrls: [], completedAt: null };
+      const job: Job = { id, providerDriver: currentQuota.driver, modelSelection: selectedModel, modelReason, ...(queue.selected?.difficulty ? { difficulty: queue.selected.difficulty } : {}), kind, ...(review?.upstream ? { upstream: review.upstream } : {}), ...(review?.repair ? { repair: review.repair } : {}), projectId: project.trackerProjectId, taskId: queue.selected?.id ?? review?.reconcile?.taskId ?? null, ticketKey: queue.selected?.key ?? review?.reconcile?.ticketKey ?? null, ...(queue.selected?.title ? { title: queue.selected.title } : {}), threadId: randomUUID(), messageId: randomUUID(), createdAt: now, state: 'dispatching', reason: 'Dispatch prepared', lastPersonalActivity: null, reportPath: join(c.stateDir, 'reports', `${id}.json`), command: null, prUrls: [], completedAt: null };
       if (checked) {
         job.labels = checked.labels.map(l => l.name);
         job.priority = checked.task.priority;
@@ -1816,13 +1818,13 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
       if (context) context.own({ jobId: job.id, threadId: job.threadId }, () => store.save(job));
       else store.save(job); // Durable ownership precedes the external write, including ambiguous timeouts.
       clearPreparation?.(); // The durable job now accounts for its labels; do not count it twice.
-      store.set('lastProject', project.kanvilId);
-      if (job.kind === 'discovery') store.set(`discoveryLast:${project.kanvilId}`, String(Date.now()));
+      store.set('lastProject', project.trackerProjectId);
+      if (job.kind === 'discovery') store.set(`discoveryLast:${project.trackerProjectId}`, String(Date.now()));
       await prepared.launch(job.command);
       const accepted = store.job(job.id)!; accepted.reason = 'T3 accepted dispatch'; store.save(accepted);
-      return decision('dispatched', { jobId: job.id, threadId: job.threadId, project: project.name, projectId: project.kanvilId, ticket: job.ticketKey, upstream: job.upstream, repair: job.repair, model: selectedModel.model, modelReason, difficulty: job.difficulty, quota: currentQuota });
+      return decision('dispatched', { jobId: job.id, threadId: job.threadId, project: project.name, projectId: project.trackerProjectId, ticket: job.ticketKey, upstream: job.upstream, repair: job.repair, model: selectedModel.model, modelReason, difficulty: job.difficulty, quota: currentQuota });
     }
-  } finally { releaseTicket?.(); await prepared?.close(); if (ownsKanvil) await kanvil.close(); }
+  } finally { releaseTicket?.(); await prepared?.close(); if (ownsTracker) await tracker.close(); }
 }
 
 // Ask T3 to stop a run's thread; the next pass reconciles the job from T3.
@@ -1839,7 +1841,7 @@ export async function stopJob(c: Config, store: Store, t3: T3, jobId: string) {
 
 // An operator's recovery for a run whose T3 thread was deleted: dismiss it only on T3's own answer that the thread is gone,
 // optionally returning its ticket to the project's first ready status first. This applies to both seen and unseen jobs.
-export async function dismissDeletedJob(c: Config, store: Store, t3: T3, kanvil: () => Promise<Kanvil>, jobId: string, resetTicket = false) {
+export async function dismissDeletedJob(c: Config, store: Store, t3: T3, tracker: () => Promise<Tracker>, jobId: string, resetTicket = false) {
   const found = store.job(jobId);
   if (!found) throw new Error(`No run ${jobId}; check the run ID in factory status`);
   return store.exclusive([`job:${jobId}`, ...found.taskId ? [`ticket:${found.taskId}`] : []], async () => {
@@ -1851,16 +1853,16 @@ export async function dismissDeletedJob(c: Config, store: Store, t3: T3, kanvil:
     try { missing = await t3.threadMissing(job.threadId); }
     catch (error) { throw new Error(`T3 did not confirm the thread is deleted; nothing changed: ${safeError(error)}`); }
     if (!missing) throw new Error('T3 still has this run\'s thread; stop it with job-stop or settle it in T3');
-    const ticket = resetTicket ? await returnTicketToReady(c, await kanvil(), job) : undefined;
+    const ticket = resetTicket ? await returnTicketToReady(c, await tracker(), job) : undefined;
     await dismissJob(store, job, 'Dismissed by job-dismiss because its T3 thread was deleted', job.thread);
     return { ok: true, jobId, ...ticket ? { ticket } : {} };
   });
 }
 // The ticket goes back before the run is dismissed, so a failure leaves the run and its claim for a retry.
-async function returnTicketToReady(c: Config, kanvil: Kanvil, job: Job, reason = 'Dismissed because its T3 thread was deleted') {
+async function returnTicketToReady(c: Config, tracker: Tracker, job: Job, reason = 'Dismissed because its T3 thread was deleted') {
   const project = projectFor(c, job), ready = project.readyStatuses[0], key = job.ticketKey ?? job.taskId!;
-  if (!(await kanvil.columns(project.kanvilId)).some(column => column.slug === ready)) throw new Error(`${project.name} has no ${ready} column; fix its ready statuses before resetting ${key}`);
-  const task = await kanvil.task(job.taskId!, project.kanvilId);
+  if (!(await tracker.columns(project.trackerProjectId)).some(column => column.slug === ready)) throw new Error(`${project.name} has no ${ready} column; fix its ready statuses before resetting ${key}`);
+  const task = await tracker.task(job.taskId!, project.trackerProjectId);
   if (task.status === ready) return { key, status: ready, changed: false };
   if (task.status !== 'in_progress') throw new Error(`${key} is ${task.status}; --reset-ticket only returns an in_progress ticket`);
   // This run's own claim cannot predate it; an older claim belongs to another worker. A live claim may be a newer worker's,
@@ -1869,13 +1871,14 @@ async function returnTicketToReady(c: Config, kanvil: Kanvil, job: Job, reason =
   if (task.claim && Date.parse(task.claim.expiresAt) > Date.now()) throw new Error(`${key} is claimed by ${task.claim.workerId} until ${task.claim.expiresAt}, which may not be this run; retry after it expires, or dismiss without --reset-ticket`);
   const requestId = stableRequestId(`t3-factory-job-dismiss:${job.id}:${task.id}:${task.version}`);
   try {
-    if (task.claim || task.claimRequired) {
+    // Without claims the status write is the only way back; a tracker without them reports no claim fields.
+    if (tracker.recoverClaim && (task.claim || task.claimRequired)) {
       // Recovery reschedules to To do and lifts the expired claim; a worker cannot move a claimed ticket any other way.
       if (ready !== 'todo') throw new Error(`${key} has a worker claim, which only returns to todo, not ${ready}`);
-      await kanvil.recoverClaim(project.kanvilId, task.id, { ...task.claim ? { claimId: task.claim.id } : {}, reason: `Factory run ${job.id}: ${reason}`, reschedule: true, expectedVersion: task.version! }, requestId);
-    } else await kanvil.updateTicket(project.kanvilId, task.id, task.version!, { status: ready }, requestId);
+      await tracker.recoverClaim(project.trackerProjectId, task.id, { ...task.claim ? { claimId: task.claim.id } : {}, reason: `Factory run ${job.id}: ${reason}`, reschedule: true, expectedVersion: task.version! }, requestId);
+    } else await tracker.updateTicket(project.trackerProjectId, task.id, task.version!, { status: ready }, requestId);
   } catch (error) { throw new Error(`${key} was not reset; the run keeps its claim: ${safeError(error)}`); }
-  const readback = await kanvil.task(job.taskId!, project.kanvilId);
+  const readback = await tracker.task(job.taskId!, project.trackerProjectId);
   if (readback.status !== ready) throw new Error(`${key} reads back as ${readback.status}, not ${ready}; the run keeps its claim`);
   return { key, status: ready, changed: true };
 }
@@ -1883,21 +1886,21 @@ async function returnTicketToReady(c: Config, kanvil: Kanvil, job: Job, reason =
 // Chains ------------------------------------------------------------------------------------------
 // Reads tickets and tells whether they are finished, for configured projects and, through their columns, any other.
 // `cached` serves display reads from the live projection; admission always reads fresh.
-function taskReader(c: Config, kanvil: Kanvil, { cancelledFinished = false, cached = false } = {}) {
-  const tasks = new Map<string, Promise<Task>>(), columns = new Map<string, Promise<string[]>>(), projects = new Set<string>();
+function taskReader(c: Config, tracker: Tracker, { cancelledFinished = false, cached = false } = {}) {
+  const tasks = new Map<string, Promise<Ticket>>(), columns = new Map<string, Promise<string[]>>(), projects = new Set<string>();
   const relationReads = new Map<string, Promise<z.infer<typeof relationsSchema>>>();
-  const task = (id: string) => cachedRead(tasks, id, () => (cached ? kanvil.task(id, undefined, true).then(task => kanvil.eligibleTask(task)) : kanvil.task(id)).then(task => { projects.add(task.projectId); return task; }));
+  const task = (id: string) => cachedRead(tasks, id, () => (cached ? tracker.task(id, undefined, true).then(task => tracker.eligibleTask(task)) : tracker.task(id)).then(task => { projects.add(task.projectId); return task; }));
   // The fresh path hands over the ticket it already read, so the relations read does not request it again.
-  const relations = (id: string) => cachedRead(relationReads, id, () => (cached ? kanvil.relations(id, false) : task(id).then(known => kanvil.relations(id, true, true, known))).then(r => relationsSchema.parse(r)));
-  const done = async (t: Task) => {
+  const relations = (id: string) => cachedRead(relationReads, id, () => (cached ? tracker.relations(id, false) : task(id).then(known => tracker.relations(id, true, true, known))).then(r => relationsSchema.parse(r)));
+  const done = async (t: Ticket) => {
     if (cancelledFinished && t.status === 'cancelled') return true;
-    const p = c.projects.find(p => p.kanvilId === t.projectId);
+    const p = c.projects.find(p => p.trackerProjectId === t.projectId);
     if (p) return p.doneStatuses.includes(t.status);
-    if (!columns.has(t.projectId)) columns.set(t.projectId, kanvil.columns(t.projectId).then(r => z.array(z.object({ slug: z.string(), isFinal: z.boolean() }).passthrough()).parse(r).filter(c => c.isFinal).map(c => c.slug)));
+    if (!columns.has(t.projectId)) columns.set(t.projectId, tracker.columns(t.projectId).then(r => z.array(z.object({ slug: z.string(), isFinal: z.boolean() }).passthrough()).parse(r).filter(c => c.isFinal).map(c => c.slug)));
     return (await columns.get(t.projectId)!).includes(t.status);
   };
-  const node = async (t: Task): Promise<PlanTicket> => {
-    const p = c.projects.find(p => p.kanvilId === t.projectId), labels = t.labels ?? [];
+  const node = async (t: Ticket): Promise<PlanTicket> => {
+    const p = c.projects.find(p => p.trackerProjectId === t.projectId), labels = t.labels ?? [];
     let difficulty: PlanTicket['difficulty'];
     try { difficulty = taskDifficulty(t); } catch { /* reported when it is its turn */ }
     const refusal = p ? ticketStateBlock(p, t) : 'Its project is not included in the factory';
@@ -1907,9 +1910,9 @@ function taskReader(c: Config, kanvil: Kanvil, { cancelledFinished = false, cach
 }
 // Every unfinished ticket that must finish before `rootId` may start: its blockers, their blockers, a parent's blockers, and an umbrella's children.
 // Several roots are walked as one graph: each root joins the result, and a root that blocks another is its blocker like any other.
-export async function blockerTree(c: Config, kanvil: Kanvil, root: string): Promise<{ target: PlanTicket; tickets: PlanTicket[] }>;
-export async function blockerTree(c: Config, kanvil: Kanvil, roots: string[], reader?: ReturnType<typeof taskReader>): Promise<{ tickets: PlanTicket[] }>;
-export async function blockerTree(c: Config, kanvil: Kanvil, roots: string | string[], reader = taskReader(c, kanvil)): Promise<{ target?: PlanTicket; tickets: PlanTicket[] }> {
+export async function blockerTree(c: Config, tracker: Tracker, root: string): Promise<{ target: PlanTicket; tickets: PlanTicket[] }>;
+export async function blockerTree(c: Config, tracker: Tracker, roots: string[], reader?: ReturnType<typeof taskReader>): Promise<{ tickets: PlanTicket[] }>;
+export async function blockerTree(c: Config, tracker: Tracker, roots: string | string[], reader = taskReader(c, tracker)): Promise<{ target?: PlanTicket; tickets: PlanTicket[] }> {
   const nodes = new Map<string, PlanTicket>(), seen = new Set<string>();
   const ensure = async (id: string) => { if (!nodes.has(id)) nodes.set(id, await reader.node(await reader.task(id))); return nodes.get(id)!; };
   const require = async (attach: PlanTicket, id: string) => {
@@ -1952,46 +1955,47 @@ function planPreview(plan: Pick<Plan, 'target' | 'tickets'>, wouldStart: string[
   return { wouldStart, wouldWait };
 }
 // A blocked manual ticket: describe its chain, run the first runnable blocker, or start the whole chain.
-async function chainResponse(c: Config, store: Store, t3: T3, kanvil: Kanvil, instances: Map<string, string>, threads: Thread[], options: CycleOptions, queue: Pick<Queue, 'skipped'>, skip: Set<OverridableLimit>, decision: (reason: string, extra?: Record<string, unknown>) => Decision, currentConfig?: () => Config, decide?: ReturnType<Store['decisionRecorder']>): Promise<Decision | undefined> {
+async function chainResponse(c: Config, store: Store, t3: T3, tracker: Tracker, instances: Map<string, string>, threads: Thread[], options: CycleOptions, queue: Pick<Queue, 'skipped'>, skip: Set<OverridableLimit>, decision: (reason: string, extra?: Record<string, unknown>) => Decision, currentConfig?: () => Config, decide?: ReturnType<Store['decisionRecorder']>): Promise<Decision | undefined> {
   const ticketKey = options.ticket!.trim().toUpperCase();
   const blocked = queue.skipped.find(s => s.key === ticketKey && s.id && /blocker|Umbrella/.test(s.reason));
   if (!blocked?.id) return undefined;
-  const tree = await blockerTree(c, kanvil, blocked.id);
+  const tree = await blockerTree(c, tracker, blocked.id);
   const count = tree.tickets.length;
   if (!options.chain) return decision('blocked-ticket-plan-required', { ticket: ticketKey, tree, ...(options.dryRun && planPreview(tree, [])), message: `${ticketKey} waits on ${plural(count, 'unfinished ticket')}. Run the first one that can start, or the whole chain and then ${ticketKey}.` });
-  const run = (opts: CycleOptions): Promise<Decision> => opts.model && opts.model !== 'auto' ? dispatchOne(c, store, opts, undefined, { t3, kanvil, currentConfig, decide }) : cycle(c, store, opts, { t3, kanvil, currentConfig, decide });
+  const run = (opts: CycleOptions): Promise<Decision> => opts.model && opts.model !== 'auto' ? dispatchOne(c, store, opts, undefined, { t3, tracker, currentConfig, decide }) : cycle(c, store, opts, { t3, tracker, currentConfig, decide });
   if (options.chain === 'first') {
     const pick = chainReady(tree, store.jobs()).find(t => t.runnable && t.id !== tree.target.id);
     if (!pick) return decision('chain-nothing-runnable', { ticket: ticketKey, tree, ...(options.dryRun && planPreview(tree, [])), message: `Nothing in the chain to ${ticketKey} can start right now.` });
     const result = await run({ ...options, chain: undefined, ticket: pick.key });
     return { ...result, ...(options.dryRun && planPreview(tree, result.reason === 'would-dispatch' ? [pick.key] : [])), chain: { target: ticketKey, picked: pick.key } };
   }
-  const { plan, dispatches, started, preview } = await beginPlan(c, store, t3, kanvil, instances, threads, options, skip, tree, currentConfig, decide);
+  const { plan, dispatches, started, preview } = await beginPlan(c, store, t3, tracker, instances, threads, options, skip, tree, currentConfig, decide);
   if (preview) return decision('would-dispatch', { ticket: ticketKey, ...preview, dispatches, message: `Would start a chain to ${ticketKey} with ${plural(count, 'ticket')} ahead.` });
   return decision('plan-started', { ticket: ticketKey, planId: plan.id, plan: store.plan(plan.id), dispatches, message: `Chain to ${ticketKey} started: ${started} of ${count} ticket${count === 1 ? '' : 's'} running now, the rest as they unblock.` });
 }
 // Durable before its first launch, and saved before the first await so a caller's checks stay atomic with it.
-async function beginPlan(c: Config, store: Store, t3: T3, kanvil: Kanvil, instances: Map<string, string>, threads: Thread[], options: CycleOptions, skip: Set<OverridableLimit>, contents: Pick<Plan, 'target' | 'epic' | 'tickets' | 'queued'>, currentConfig?: () => Config, decide?: ReturnType<Store['decisionRecorder']>) {
+async function beginPlan(c: Config, store: Store, t3: T3, tracker: Tracker, instances: Map<string, string>, threads: Thread[], options: CycleOptions, skip: Set<OverridableLimit>, contents: Pick<Plan, 'target' | 'epic' | 'tickets' | 'queued'>, currentConfig?: () => Config, decide?: ReturnType<Store['decisionRecorder']>) {
   const plan: Plan = { requestId: options.requestId, id: randomUUID(), createdAt: new Date().toISOString(), ...contents, model: options.model ?? 'auto', ...(options.provider ? { provider: options.provider } : {}), ...(options.agent ? { agent: true as const } : {}), overrideLimits: [...skip], state: 'active' };
   if (options.dryRun) {
-    const dispatches = await dispatchPlan(c, store, t3, kanvil, instances, threads, plan, { dryRun: true, currentConfig, decide });
+    const dispatches = await dispatchPlan(c, store, t3, tracker, instances, threads, plan, { dryRun: true, currentConfig, decide });
     const wouldStart = dispatches.flatMap(result => result.reason === 'would-dispatch' && typeof result.ticket === 'string' ? [result.ticket] : []);
     return { plan, dispatches, started: wouldStart.length, preview: planPreview(plan, wouldStart) };
   }
   const context = readContext();
   if (context) context.own({ planId: plan.id }, () => store.savePlan(plan));
   else store.savePlan(plan);
-  const dispatches = contents.queued ? [] : await runPlans(c, store, t3, kanvil, instances, threads, plan.id, undefined, currentConfig, decide);
+  const dispatches = contents.queued ? [] : await runPlans(c, store, t3, tracker, instances, threads, plan.id, undefined, currentConfig, decide);
   return { plan, dispatches, started: dispatches.filter(d => d.reason === 'dispatched').length };
 }
 
 // Epics --------------------------------------------------------------------------------------------
 // An Epic's unfinished members and everything they wait for. A cancelled ticket counts as finished, so it cannot stall the group.
-async function epicTree(c: Config, kanvil: Kanvil, epicId: string, cached = false, fresh = false) {
-  const { tickets: members, restrictedCount } = await kanvil.epicTickets(epicId, fresh);
-  const reader = taskReader(c, kanvil, { cancelledFinished: true, cached }), memberIds = new Set(members.map(member => member.id));
+async function epicTree(c: Config, tracker: Tracker, epicId: string, cached = false, fresh = false) {
+  if (!tracker.epicTickets) throw new TicketNotFound(`${tracker.name} has no Epics`);
+  const { tickets: members, restrictedCount } = await tracker.epicTickets(epicId, fresh);
+  const reader = taskReader(c, tracker, { cancelledFinished: true, cached }), memberIds = new Set(members.map(member => member.id));
   const open = (await readAll(members.map(async member => await reader.done(member) ? [] : [member.id]))).flat();
-  const { tickets } = await blockerTree(c, kanvil, open, reader);
+  const { tickets } = await blockerTree(c, tracker, open, reader);
   return { tickets: tickets.map(ticket => memberIds.has(ticket.id) ? ticket : { ...ticket, outside: true }), restrictedCount, memberIds };
 }
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
@@ -2000,7 +2004,7 @@ function epicStartBlock(c: Config, epic: Pick<Epic, 'title' | 'archived'>, ticke
   if (epic.archived) return { reason: 'epic-archived', message: `Epic ${epic.title} is archived.` };
   if (running) return { reason: 'epic-already-running', message: `Epic ${epic.title} is already running.` };
   const open = tickets.filter(ticket => !ticket.done);
-  const excluded = open.filter(ticket => !ticket.runnable).map(ticket => ({ key: ticket.key, project: c.projects.find(project => project.kanvilId === ticket.projectId)?.name ?? ticket.key.match(/^([A-Z0-9]+)-\d+$/)?.[1] ?? ticket.projectId }));
+  const excluded = open.filter(ticket => !ticket.runnable).map(ticket => ({ key: ticket.key, project: c.projects.find(project => project.trackerProjectId === ticket.projectId)?.name ?? ticket.key.match(/^([A-Z0-9]+)-\d+$/)?.[1] ?? ticket.projectId }));
   // A held umbrella's work runs through its children, so only its own ticket waits. Launches still refuse it.
   const held = open.filter(ticket => ticket.runnable && ticket.hold && !ticket.umbrella);
   if (excluded.length || restrictedCount || held.length) return {
@@ -2015,29 +2019,29 @@ function epicStartBlock(c: Config, epic: Pick<Epic, 'title' | 'archived'>, ticke
   return null;
 }
 // Reads run before the verdict, and the verdict and the saved plan share a synchronous step, so simultaneous starts make one plan.
-async function startEpic(c: Config, store: Store, t3: T3, kanvil: Kanvil, instances: Map<string, string>, threads: Thread[], options: CycleOptions, skip: Set<OverridableLimit>, decision: (reason: string, extra?: Record<string, unknown>) => Decision, currentConfig?: () => Config, decide?: ReturnType<Store['decisionRecorder']>): Promise<Decision> {
+async function startEpic(c: Config, store: Store, t3: T3, tracker: Tracker, instances: Map<string, string>, threads: Thread[], options: CycleOptions, skip: Set<OverridableLimit>, decision: (reason: string, extra?: Record<string, unknown>) => Decision, currentConfig?: () => Config, decide?: ReturnType<Store['decisionRecorder']>): Promise<Decision> {
   if (options.model && options.model !== 'auto' && !c.models.some(model => model.id === options.model)) throw new Error('Unknown model; select a configured model');
   // A start acts on fresh readings, never on the client's cached ones.
-  const epic = (await kanvil.epics(true)).find(epic => epic.id === options.epic);
+  const epic = (await epicCatalog(tracker, true)).find(epic => epic.id === options.epic);
   if (!epic) return decision('epic-not-found', { epic: options.epic, message: 'Kanvil has no such Epic in the configured workspaces.' });
-  const { tickets, restrictedCount } = await epicTree(c, kanvil, epic.id, false, true);
+  const { tickets, restrictedCount } = await epicTree(c, tracker, epic.id, false, true);
   const block = epicStartBlock(c, epic, tickets, restrictedCount, activeEpicPlans(store).some(plan => plan.epic!.id === epic.id));
   if (block) return decision(block.reason, { epic: epic.id, ...block, ...(options.dryRun && planPreview({ tickets }, [])) });
-  const { plan, dispatches, started, preview } = await beginPlan(c, store, t3, kanvil, instances, threads, options, skip, { epic: { id: epic.id, title: epic.title, restrictedCount }, tickets }, currentConfig, decide);
+  const { plan, dispatches, started, preview } = await beginPlan(c, store, t3, tracker, instances, threads, options, skip, { epic: { id: epic.id, title: epic.title, restrictedCount }, tickets }, currentConfig, decide);
   if (preview) return decision('would-dispatch', { kind: 'epic', epic: epic.id, tickets, ...preview, dispatches, message: `Epic ${epic.title} would start with ${plural(tickets.length, 'ticket')}.` });
   return decision('plan-started', { epic: epic.id, planId: plan.id, plan: store.plan(plan.id), dispatches, message: `Epic ${epic.title} started: ${started} of ${plural(tickets.length, 'ticket')} running now, the rest as they unblock.` });
 }
 // One reading of a plan's tickets: its Epic's members and what they wait for, then every other ticket it lists.
 // While the feed is synchronized it reads the live projection; final dispatch validation re-reads fresh before any launch.
 type PlanReading = { epic?: Awaited<ReturnType<typeof epicTree>>; epicError?: string; tickets: Map<string, Pick<PlanTicket, 'status' | 'difficulty' | 'hold' | 'done' | 'launchBlock' | 'runnable'> | { note: string }> };
-async function readPlan(c: Config, kanvil: Kanvil, plan: Plan, cached: boolean): Promise<PlanReading> {
+async function readPlan(c: Config, tracker: Tracker, plan: Plan, cached: boolean): Promise<PlanReading> {
   const reading: PlanReading = { tickets: new Map() };
-  if (plan.epic) try { reading.epic = await backgroundRead(() => epicTree(c, kanvil, plan.epic!.id, cached)); } catch (error) {
+  if (plan.epic) try { reading.epic = await backgroundRead(() => epicTree(c, tracker, plan.epic!.id, cached)); } catch (error) {
     if (readContext()?.controller.signal.aborted) throw error;
     reading.epicError = safeError(error);
     log('epic-read-failed', { planId: plan.id, message: reading.epicError });
   }
-  const refreshed = new Set(reading.epic?.tickets.map(ticket => ticket.id)), reader = taskReader(c, kanvil, { cancelledFinished: !!plan.epic, cached }), limit = readLimiter();
+  const refreshed = new Set(reading.epic?.tickets.map(ticket => ticket.id)), reader = taskReader(c, tracker, { cancelledFinished: !!plan.epic, cached }), limit = readLimiter();
   await readAll(planTickets(plan).filter(t => !refreshed.has(t.id)).map(t => limit(async () => {
     try { const { status, difficulty, hold, done, launchBlock, runnable } = await backgroundRead(async () => reader.node(await reader.task(t.id))); reading.tickets.set(t.id, { status, difficulty, hold, done, launchBlock, runnable }); }
     catch (error) { reading.tickets.set(t.id, { note: safeError(error) }); }
@@ -2047,14 +2051,14 @@ async function readPlan(c: Config, kanvil: Kanvil, plan: Plan, cached: boolean):
 // Both provider lanes advance the same plans. While the feed is synchronized they share one reading per plan until a
 // Kanvil change, a reconnect or a project configuration change, so a pass woken by T3 or the Store reads nothing.
 // A failed reading is not kept.
-const planReadings = new WeakMap<Kanvil, Map<string, { key: string; pending: Promise<PlanReading> }>>();
-function sharedPlanReading(c: Config, kanvil: Kanvil, plan: Plan) {
-  if (!kanvil.synchronized) return readPlan(c, kanvil, plan, false);
-  const readings = planReadings.get(kanvil) ?? new Map<string, { key: string; pending: Promise<PlanReading> }>(), key = `${kanvil.readingKey}:${JSON.stringify(c.projects)}`;
-  planReadings.set(kanvil, readings);
+const planReadings = new WeakMap<Tracker, Map<string, { key: string; pending: Promise<PlanReading> }>>();
+function sharedPlanReading(c: Config, tracker: Tracker, plan: Plan) {
+  if (!tracker.synchronized) return readPlan(c, tracker, plan, false);
+  const readings = planReadings.get(tracker) ?? new Map<string, { key: string; pending: Promise<PlanReading> }>(), key = `${tracker.readingKey}:${JSON.stringify(c.projects)}`;
+  planReadings.set(tracker, readings);
   let entry = readings.get(plan.id);
   if (entry?.key !== key) {
-    const pending = new ReadContext().run(() => readPlan(c, kanvil, plan, true));
+    const pending = new ReadContext().run(() => readPlan(c, tracker, plan, true));
     const current = entry = { key, pending };
     readings.set(plan.id, current);
     const drop = () => { if (readings.get(plan.id) === current) readings.delete(plan.id); };
@@ -2081,12 +2085,12 @@ function applyEpicReading(store: Store, plan: Plan, reading: PlanReading) {
   return new Set(fresh.keys());
 }
 // Runs with the Up next inventory rather than on every status write. A failed read keeps the last list.
-async function refreshEpics(c: Config, store: Store, kanvil: Kanvil) {
+async function refreshEpics(c: Config, store: Store, tracker: Tracker) {
   try {
     const rows = await backgroundRead(async () => {
-      const limit = readLimiter(), epics = (await kanvil.epics()).filter(epic => !epic.archived);
+      const limit = readLimiter(), epics = (await epicCatalog(tracker)).filter(epic => !epic.archived);
       return readAll(epics.map(epic => limit(async () => {
-        const { tickets, restrictedCount } = await epicTree(c, kanvil, epic.id, true);
+        const { tickets, restrictedCount } = await epicTree(c, tracker, epic.id, true);
         return { id: epic.id, title: epic.title, restrictedCount, tickets };
       })));
     });
@@ -2105,16 +2109,16 @@ async function refreshEpics(c: Config, store: Store, kanvil: Kanvil) {
 function epicRows(c: Config, store: Store) {
   const rows = JSON.parse(store.get('epics') || '[]') as { id: string; title: string; restrictedCount: number; tickets: PlanTicket[] }[], active = activeEpicPlans(store);
   return rows.map(row => {
-    const tickets = row.tickets.map(ticket => ({ ...ticket, runnable: c.projects.some(project => project.kanvilId === ticket.projectId) }));
+    const tickets = row.tickets.map(ticket => ({ ...ticket, runnable: c.projects.some(project => project.trackerProjectId === ticket.projectId) }));
     const plan = active.find(plan => plan.epic!.id === row.id);
     return { ...row, tickets, planId: plan?.id ?? null, startBlock: epicStartBlock(c, { title: row.title, archived: false }, tickets, row.restrictedCount, !!plan) };
   });
 }
 
 // Advance every active chain: refresh ticket states, finish chains whose tickets are all done, start what can start within the run limits.
-export async function runPlans(c: Config, store: Store, t3: T3, kanvil: Kanvil, instances: Map<string, string>, threads: Thread[], only?: string, providerDriver?: string, currentConfig?: () => Config, decide = store.decisionRecorder({ workKind: 'chains', providerDriver })): Promise<Decision[]> {
+export async function runPlans(c: Config, store: Store, t3: T3, tracker: Tracker, instances: Map<string, string>, threads: Thread[], only?: string, providerDriver?: string, currentConfig?: () => Config, decide = store.decisionRecorder({ workKind: 'chains', providerDriver })): Promise<Decision[]> {
   const results: Decision[] = [], active = store.plans('active');
-  if (!only) for (const id of planReadings.get(kanvil)?.keys() ?? []) if (!active.some(p => p.id === id)) planReadings.get(kanvil)!.delete(id);
+  if (!only) for (const id of planReadings.get(tracker)?.keys() ?? []) if (!active.some(p => p.id === id)) planReadings.get(tracker)!.delete(id);
   for (const original of active.filter(p => !only || p.id === only)) {
     await backgroundCheckpoint();
     const plan = store.plan(original.id)!;
@@ -2122,7 +2126,7 @@ export async function runPlans(c: Config, store: Store, t3: T3, kanvil: Kanvil, 
     // The owner can change the plan's overrides while this pass waits on reads and launches. Each launch and each
     // save takes them from the stored plan first, so the pass never uses or writes back the ones it started with.
     const stored = () => { const now = store.plan(plan.id); if (now) plan.overrideLimits = now.overrideLimits; return now; };
-    const reading = await sharedPlanReading(c, kanvil, plan);
+    const reading = await sharedPlanReading(c, tracker, plan);
     const earlierWork = new Map(planTickets(plan).filter(t => t.launchBlock?.conflict === 'artifacts').map(t => [t.id, t.launchBlock]));
     const refreshed = plan.epic ? applyEpicReading(store, plan, reading) : undefined;
     const all = planTickets(plan);
@@ -2133,14 +2137,14 @@ export async function runPlans(c: Config, store: Store, t3: T3, kanvil: Kanvil, 
     if (stored()?.state !== 'active') continue;
     // An Epic also waits for a good read of its members and for any tickets hidden from the factory.
     if (all.every(t => t.done) && !plan.epic?.error && !plan.epic?.restrictedCount) { plan.state = 'done'; plan.finishedAt = new Date().toISOString(); store.savePlan(plan); continue; }
-    results.push(...await dispatchPlan(c, store, t3, kanvil, instances, threads, plan, { stored, continuation: !only, providerDriver, currentConfig, decide }));
+    results.push(...await dispatchPlan(c, store, t3, tracker, instances, threads, plan, { stored, continuation: !only, providerDriver, currentConfig, decide }));
     if (plan.epic?.error) for (const t of plan.tickets) if (!t.done) t.note = plan.epic.error;
     if (stored()?.state === 'active') store.savePlan(plan);
   }
   return results;
 }
 // Preview uses the same admission gates as a real plan, with occupancy held only in memory.
-async function dispatchPlan(c: Config, store: Store, t3: T3, kanvil: Kanvil, instances: Map<string, string>, threads: Thread[], plan: Plan, {
+async function dispatchPlan(c: Config, store: Store, t3: T3, tracker: Tracker, instances: Map<string, string>, threads: Thread[], plan: Plan, {
   dryRun = false, stored = () => plan, continuation = false, providerDriver, currentConfig, decide,
 }: { dryRun?: boolean; stored?: () => Plan | undefined; continuation?: boolean; providerDriver?: string; currentConfig?: () => Config; decide?: ReturnType<Store['decisionRecorder']> }) {
   const results: Decision[] = [];
@@ -2170,7 +2174,7 @@ async function dispatchPlan(c: Config, store: Store, t3: T3, kanvil: Kanvil, ins
       try {
         for (const preset of available) {
           stored();
-          const result = await dispatchOne(c, store, { manual: true, continuation, dryRun, agent: plan.agent, ticket: t.key, model: preset.id, provider: plan.provider, overrideLimits: plan.overrideLimits }, undefined, { t3, kanvil, currentConfig, decide }, dryRun ? undefined : plan.id, preview);
+          const result = await dispatchOne(c, store, { manual: true, continuation, dryRun, agent: plan.agent, ticket: t.key, model: preset.id, provider: plan.provider, overrideLimits: plan.overrideLimits }, undefined, { t3, tracker, currentConfig, decide }, dryRun ? undefined : plan.id, preview);
           results.push(preview ? dispatchPreview(result, t.key) : result);
           if (preview && result.reason === 'would-dispatch') break;
           const skipped = result.skipped as Skipped[] | undefined;
@@ -2215,7 +2219,7 @@ export function cancelPlan(store: Store, id: string) {
 export function upNext(c: Config, store: Store, queue: Pick<Queue, 'ready' | 'skipped'>) {
   const activeJobs = store.activeJobs();
   const owned = new Set(activeJobs.map(job => job.taskId));
-  const order: (Candidate & { after?: string[] })[] = queueOrder(queue.ready.filter(ticket => !owned.has(ticket.id)), store.get('lastProject'), c.projects.filter(p => p.enabled).map(p => p.kanvilId));
+  const order: (Candidate & { after?: string[] })[] = queueOrder(queue.ready.filter(ticket => !owned.has(ticket.id)), store.get('lastProject'), c.projects.filter(p => p.enabled).map(p => p.trackerProjectId));
   const placed = new Map(order.map(t => [t.id, t.key]));
   for (const j of activeJobs) if (j.taskId) placed.set(j.taskId, j.ticketKey ?? j.taskId);
   const blocked = queue.skipped.filter((s): s is Skipped & { ticket: Candidate; blockedBy: string[] } => !!s.ticket && !!s.blockedBy?.length);
@@ -2327,7 +2331,7 @@ export function repairRows(c: Config, store: Store, now = Date.now()) {
   const jobs = store.jobSummaries('repair');
   return c.projects.flatMap(p => p.repairWorkflows.map(workflow => {
     const { watch, active, last, cooldownEndsAt, due, hold } = repairState(c, p, workflow, store, jobs, now);
-    return { project: p.name, projectId: p.kanvilId, repo: p.githubRepo, branch: p.baseBranch, workflow, finished: watch.finished ?? null, following: watch.following ?? null,
+    return { project: p.name, projectId: p.trackerProjectId, repo: p.githubRepo, branch: p.baseBranch, workflow, finished: watch.finished ?? null, following: watch.following ?? null,
       checkedAt: watch.checkedAt ? new Date(watch.checkedAt).toISOString() : null, checkError: watch.error ?? null, repairing: active, pending: due, hold,
       lastRepair: last ? { jobId: last.id, state: last.state, runId: last.repair!.runId, endedAt: last.completedAt ?? last.dismissedAt, repaired: last.repair!.repaired ?? [], unrepaired: last.repair!.unrepaired ?? [] } : null,
       cooldownEndsAt: cooldownEndsAt > now ? new Date(cooldownEndsAt).toISOString() : null };
@@ -2338,8 +2342,8 @@ export function repairRows(c: Config, store: Store, now = Date.now()) {
 export function triageRows(c: Config, store: Store, now = Date.now()) {
   const rows = JSON.parse(store.get('triageStreams') || '[]') as TriageRow[];
   return inboxes(c).map(({ project, inbox }) => {
-    const row: TriageRow = rows.find(row => row.inboxId === inbox.kanvilId && row.projectId === project.kanvilId)
-      ?? { project: project.name, projectId: project.kanvilId, inboxId: inbox.kanvilId, label: inbox.label, synchronized: false, untriaged: null, failed: null, running: null, oldestUntriagedAt: null, promoted: null, queued: null, blocked: null, needsOwner: null, limit: null };
+    const row: TriageRow = rows.find(row => row.inboxId === inbox.trackerProjectId && row.projectId === project.trackerProjectId)
+      ?? { project: project.name, projectId: project.trackerProjectId, inboxId: inbox.trackerProjectId, label: inbox.label, synchronized: false, untriaged: null, failed: null, running: null, oldestUntriagedAt: null, promoted: null, queued: null, blocked: null, needsOwner: null, limit: null };
     // The limit is the current config's, so an edit shows before the next pass.
     return { ...row, limit: inbox.maxPromotionsPerDay ?? null, oldestAgeSeconds: row.oldestUntriagedAt ? Math.max(0, Math.round((now - Date.parse(row.oldestUntriagedAt)) / 1000)) : null };
   });
@@ -2354,7 +2358,7 @@ export function triageResults(c: Config, store: Store) {
   return store.events(TRIAGE_RESULTS, undefined, 'triage').map(event => {
     const t = promoted[event.id];
     if (!t) return event;
-    const project = c.projects.find(p => p.kanvilId === t.projectId), ready = !project || project.readyStatuses.includes(t.status);
+    const project = c.projects.find(p => p.trackerProjectId === t.projectId), ready = !project || project.readyStatuses.includes(t.status);
     const unavailable = projectUnavailable(project) ?? (ready ? null : `Ticket is ${t.status}; it must be in ${project!.readyStatuses.join(' or ')}`);
     const listed = event.data.outcome === 'promoted' && ready && !started(t.taskId);
     return { ...event, promotedTicket: { ...t, unavailable, listed } };
@@ -2399,7 +2403,7 @@ function statusFields(c: Config, store: Store) {
     triageEnabled: () => !!c.triage?.enabled, triageStreams: () => triageRows(c, store), triageDecision: () => JSON.parse(store.get('triageDecision') ?? 'null'), triageResults: () => triageResults(c, store), triageReports: () => JSON.parse(store.get('triageReports') || '[]'),
     enabled: () => c.enabled, upstreamEnabled: () => !!c.upstream?.enabled, concurrency: () => c.concurrency, at: () => new Date().toISOString(), upstreams: () => upstreamRows(c, store),
     repairEnabled: () => !!c.repair.enabled, repairs: () => repairRows(c, store), models: () => c.models, streams: () => JSON.parse(store.get('streams') ?? '[]'), decision: () => store.currentDecision(),
-    discovery: () => c.projects.map(p => ({ projectId: p.kanvilId, lastAt: iso(store.get(`discoveryLast:${p.kanvilId}`)), nextAt: iso(store.get(`discoveryAfter:${p.kanvilId}`)) })),
+    discovery: () => c.projects.map(p => ({ projectId: p.trackerProjectId, lastAt: iso(store.get(`discoveryLast:${p.trackerProjectId}`)), nextAt: iso(store.get(`discoveryAfter:${p.trackerProjectId}`)) })),
     upNext: () => JSON.parse(store.get('upNext') ?? 'null'),
     plans: () => store.plans(new Date(Date.now() - STATUS_PLAN_AGE).toISOString()),
     epicDetailsRevision: () => Number(store.get('epicDetailsRevision') ?? 0),

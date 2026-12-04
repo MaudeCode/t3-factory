@@ -6,7 +6,8 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { configSchema } from '../src/config.ts';
-import { T3, Kanvil } from '../src/clients.ts';
+import { T3 } from '../src/clients.ts';
+import { Kanvil } from '../src/kanvil.ts';
 import { Store } from '../src/store.ts';
 import { cycle, runPlans, cancelPlan, setPlanOverrides, orderPlans, refreshInventory, readStatus, readCachedStatus } from '../src/scheduler.ts';
 import type { OverrideLimits } from '../src/config.ts';
@@ -70,9 +71,9 @@ test('a blocked manual ticket offers its chain, runs the first blocker, or runs 
     models: [{ id: 'opus', name: 'Opus', model: { instanceId: 'claudeAgent', model: 'claude-opus-5' }, automatic: true, maxDifficulty: 'high' }, { id: 'sol', name: 'Sol', model: { instanceId: 'codex', model: 'gpt-5.6-sol' }, automatic: false, maxDifficulty: 'high' }],
     quota: { maxAgeSeconds: 300, claude: { fiveHour: budget, weekly: budget, fable: budget }, codex: { weekly: budget } },
     runtimeMode: 'full-access', stateDir: join(dir, 'state'), t3: { url: 'http://127.0.0.1:3773', credentialFile: join(dir, 'unused') },
-    kanvil: { url: 'https://kanvil.example.test', workspaceId: 'workspace' },
+    tracker: { kind: 'kanvil', url: 'https://kanvil.example.test', workspaceId: 'workspace' },
     discovery: { promptFile: join(dir, 'discovery.md'), emptyCooldownHours: 24 }, factorySkill: join(dir, 'skill'),
-    projects: [{ name: 'FIX', key: 'FIX', enabled: true, kanvilId: 'FIX', t3Id: 'FIX', repoPath: repo, githubRepo: 'fixture/FIX', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'], priorityLabels: ['security'] }],
+    projects: [{ name: 'FIX', key: 'FIX', enabled: true, trackerProjectId: 'FIX', t3Id: 'FIX', repoPath: repo, githubRepo: 'fixture/FIX', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'], priorityLabels: ['security'] }],
   });
   writeFileSync(process.env.T3_FACTORY_CONFIG, JSON.stringify(c));
   const task = (number: number, priority: string, labels: string[]) => ({ id: `task-${number}`, projectId: 'FIX', title: `Work ${number}`, number, status: 'todo', priority, createdAt: `2026-01-${String(number).padStart(2, '0')}T00:00:00Z`, labels: labels.map(name => ({ name })) });
@@ -141,18 +142,18 @@ test('a blocked manual ticket offers its chain, runs the first blocker, or runs 
     assert.match(launches[1].workspaceStrategy.branch, /^chore\/FIX-48-factory-/, 'no kind label falls back to chore');
     assert.equal(store.plan(planId)!.tickets.find(x => x.key === 'FIX-49')!.note, 'Waiting for a free Claude slot');
     const instances = new Map(providers.map(p => [p.instanceId, p.driver]));
-    assert.equal((await runPlans(c, store, new T3(c.t3), new Kanvil(c.kanvil), instances, threads)).length, 0, 'nothing more fits while both slots are busy');
+    assert.equal((await runPlans(c, store, new T3(c.t3), new Kanvil(c.tracker), instances, threads)).length, 0, 'nothing more fits while both slots are busy');
     finish('FIX-48');
-    await runPlans(c, store, new T3(c.t3), new Kanvil(c.kanvil), instances, threads);
+    await runPlans(c, store, new T3(c.t3), new Kanvil(c.tracker), instances, threads);
     assert.deepEqual(launches.slice(3).map(l => l.title), ['Factory: FIX-49']);
     assert.match(launches[1].initialMessage.text, /Manual dispatch/, 'the launches made as the user chose the chain are manual');
     assert.doesNotMatch(launches[3].initialMessage.text, /Manual dispatch/, 'a continuation keeps the automatic policy');
     assert.match(launches[3].initialMessage.text, /Started by a chain the user requested/);
     finish('FIX-47'); finish('FIX-49');
-    await runPlans(c, store, new T3(c.t3), new Kanvil(c.kanvil), instances, threads);
+    await runPlans(c, store, new T3(c.t3), new Kanvil(c.tracker), instances, threads);
     assert.deepEqual(launches.slice(4).map(l => l.title), ['Factory: FIX-50'], 'the target starts once every ticket ahead of it is done');
     finish('FIX-50');
-    await runPlans(c, store, new T3(c.t3), new Kanvil(c.kanvil), instances, threads);
+    await runPlans(c, store, new T3(c.t3), new Kanvil(c.tracker), instances, threads);
     assert.equal(store.plan(planId)!.state, 'done');
     assert.throws(() => cancelPlan(store, planId), /not active/);
     assert.throws(() => setPlanOverrides(store, planId, true), /not active/, 'a finished chain keeps the overrides it ran with');
@@ -167,7 +168,7 @@ test('a blocked manual ticket offers its chain, runs the first blocker, or runs 
 // Every launch of a chain applies the overrides chosen when it started: the launches made as the user chooses it, and the ones that follow.
 const startChain = async (f: ReturnType<typeof dispatchFixture>, options: { provider?: 'codex'; overrideLimits: OverrideLimits }) => {
   f.tasks[1].status = 'todo';
-  const result = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', model: 'auto', ...options, chain: 'all' }, { t3: f.t3, kanvil: f.kanvil });
+  const result = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', model: 'auto', ...options, chain: 'all' }, { t3: f.t3, tracker: f.kanvil });
   assert.equal(result.reason, 'plan-started', JSON.stringify(result));
   return result.planId as string;
 };
@@ -232,7 +233,7 @@ test('a ticket its chain keeps waiting starts when the owner starts it by name w
   setConfig(f, () => { f.c.concurrency.codex = 0; });
   const planId = await startChain(f, { overrideLimits: ['idle', 'reserve', 'labels'] });
   assert.equal(f.launches.length, 0, 'the chain waits for a slot');
-  const forced = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-2', model: 'auto', overrideLimits: true }, { t3: f.t3, kanvil: f.kanvil });
+  const forced = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-2', model: 'auto', overrideLimits: true }, { t3: f.t3, tracker: f.kanvil });
   assert.equal(forced.reason, 'dispatched', JSON.stringify(forced));
   assert.equal(f.launches.length, 1, 'the named start passes the limit its chain respects');
   assert.equal(f.store.plan(planId)!.state, 'active', 'the chain keeps its place');
@@ -327,7 +328,7 @@ const epicFixture = (t: test.TestContext, ...members: string[]) => {
   return f;
 };
 const limits: OverrideLimits = ['idle', 'reserve', 'labels'];
-const startEpic = (f: ReturnType<typeof dispatchFixture>, options: Record<string, unknown> = {}) => cycle(f.c, f.store, { manual: true, epic: 'epic', model: 'auto', overrideLimits: limits, ...options } as any, { t3: f.t3, kanvil: f.kanvil }) as Promise<Record<string, any>>;
+const startEpic = (f: ReturnType<typeof dispatchFixture>, options: Record<string, unknown> = {}) => cycle(f.c, f.store, { manual: true, epic: 'epic', model: 'auto', overrideLimits: limits, ...options } as any, { t3: f.t3, tracker: f.kanvil }) as Promise<Record<string, any>>;
 const titles = (f: ReturnType<typeof dispatchFixture>) => f.launches.map(l => (l as any).title.replace('Factory: ', '')).toSorted();
 const finishTicket = (f: ReturnType<typeof dispatchFixture>, id: string, status = 'done') => {
   f.tasks.find(task => task.id === id)!.status = status;
@@ -526,7 +527,7 @@ test('refreshing inventory invalidates open Epic details while keeping the uncha
 
 test('an Epic starts its members in a project with automatic work off', async t => {
   const f = epicFixture(t, 'a');
-  setConfig(f, () => { f.c.projects.push({ ...f.c.projects[0], name: 'Paused', key: 'OFF', kanvilId: 'OFF', t3Id: 'OFF', enabled: false }); });
+  setConfig(f, () => { f.c.projects.push({ ...f.c.projects[0], name: 'Paused', key: 'OFF', trackerProjectId: 'OFF', t3Id: 'OFF', enabled: false }); });
   f.tasks.push({ ...f.task('off', 3, 'todo'), projectId: 'OFF' }); f.epics[0].members.push('off');
   const started = await startEpic(f, { model: 'sol' });
   assert.equal(started.reason, 'plan-started', JSON.stringify(started));
@@ -565,7 +566,7 @@ for (const [name, leave] of [
   assert.equal(plan(f).state, 'done');
 });
 
-const automaticPass = (f: ReturnType<typeof dispatchFixture>) => cycle(f.c, f.store, {}, { t3: f.t3, kanvil: f.kanvil, workKind: 'tickets' });
+const automaticPass = (f: ReturnType<typeof dispatchFixture>) => cycle(f.c, f.store, {}, { t3: f.t3, tracker: f.kanvil, workKind: 'tickets' });
 const heldReason = (f: ReturnType<typeof dispatchFixture>, key = 'FIX-1') => JSON.parse(f.store.get('upNext')!).held.find((row: any) => row.key === key)?.reason;
 for (const held of [undefined, false, true]) test(`holdEpicTicketsUntilStarted ${held}: ${held ? 'an unstarted Epic waits but a named start works' : 'an unstarted Epic stays schedulable'}`, async t => {
   const f = epicFixture(t, 'a');
@@ -599,7 +600,7 @@ for (const [name, holdBefore, holdAfter, archived, launched] of [
   assert.equal(JSON.parse(f.store.get('upNext')!).tickets[0].key, 'FIX-1', 'the queue was prepared before the change');
   f.tasks[0].epicId = 'epic';
   setConfig(f, () => { f.c.holdEpicTicketsUntilStarted = holdAfter; });
-  await cycle(f.c, f.store, {}, { t3: f.t3, kanvil: f.kanvil, workKind: 'tickets', backgroundInventory: true });
+  await cycle(f.c, f.store, {}, { t3: f.t3, tracker: f.kanvil, workKind: 'tickets', backgroundInventory: true });
   assert.equal(titles(f).includes('FIX-1'), launched);
 });
 
@@ -617,7 +618,7 @@ for (const joined of [false, true]) test(`whatever the setting, a running Epic k
 // reads and saves the plan but launches nothing, and every request it makes is a plan reading.
 const trackerPlan = async (t: test.TestContext, synchronized: boolean) => {
   const d = dispatchFixture(t);
-  d.c.projects[0] = { ...d.c.projects[0], kanvilId: 'project', key: 'APP' };
+  d.c.projects[0] = { ...d.c.projects[0], trackerProjectId: 'project', key: 'APP' };
   d.c.queue.enabled = false;
   const state = { members: ['a', 'b', 'open'], blocks: [] as [string, string][], gate: undefined as Promise<void> | undefined, held: 0 };
   const tickets = new Map<string, Record<string, any>>(['a', 'b', 'open', 'dep', 'late', 'x'].map((id, n) => [id, ticket({ id, key: `APP-${n + 1}`, number: n + 1, status: ['a', 'b'].includes(id) ? 'done' : 'todo' })]));
@@ -759,7 +760,7 @@ for (const gate of ['label', 'provider', 'reserve', 'idle'] as const) for (const
     if (gate === 'reserve') f.c.quota.claude.fiveHour.minRemainingPercent = 80;
   });
   const choices = { manual: true, ...(named ? { ticket: 'FIX-1' } : {}), model: named ? 'sol' : 'auto', overrideLimits: [] as ('idle' | 'reserve' | 'labels' | 'providers')[] };
-  const result = await cycle(f.c, f.store, choices, { t3: f.t3, kanvil: f.kanvil });
+  const result = await cycle(f.c, f.store, choices, { t3: f.t3, tracker: f.kanvil });
   assert.equal(result.reason, 'plan-started', JSON.stringify(result));
   assert.equal(f.launches.length, 0);
   const plan = f.store.plan(result.planId as string)!;
@@ -792,7 +793,7 @@ test('queued automatic selection tries every available model and keeps a forced 
     return provider;
   });
   setConfig(f, () => { f.c.concurrency.codex = 0; f.c.enabled = false; });
-  const result = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', provider: 'codex', model: 'auto', overrideLimits: ['idle'] }, { t3: f.t3, kanvil: f.kanvil });
+  const result = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', provider: 'codex', model: 'auto', overrideLimits: ['idle'] }, { t3: f.t3, tracker: f.kanvil });
   assert.equal(result.reason, 'plan-started');
   assert.equal(f.store.plan(result.planId as string)?.provider, 'codex');
   setConfig(f, () => { f.c.concurrency.codex = 1; });
@@ -805,7 +806,7 @@ test('the owner\'s order decides which queued run gets the free slot', async t =
   const f = dispatchFixture(t);
   f.tasks.push(f.task('second', 3, 'todo'));
   setConfig(f, () => { f.c.concurrency.codex = 0; });
-  const queue = async (ticket: string) => (await cycle(f.c, f.store, { manual: true, ticket, model: 'sol', overrideLimits: [] }, { t3: f.t3, kanvil: f.kanvil })).planId as string;
+  const queue = async (ticket: string) => (await cycle(f.c, f.store, { manual: true, ticket, model: 'sol', overrideLimits: [] }, { t3: f.t3, tracker: f.kanvil })).planId as string;
   const first = await queue('FIX-1'), second = await queue('FIX-3');
   assert.deepEqual(f.store.plans().map(plan => plan.id), [first, second], 'runs wait in the order they were queued');
   assert.deepEqual(orderPlans(f.store, ['gone', second]).order, [second, first], 'an ID that is not active is dropped and a plan left out keeps its place after the named ones');
@@ -819,18 +820,18 @@ test('queued ownership deduplicates concurrent requests, holds unnamed schedulin
   const f = dispatchFixture(t);
   setConfig(f, () => { f.c.projects[0].labelLimits = { med: 0 }; });
   const options = { manual: true, ticket: 'FIX-1', model: 'sol', overrideLimits: ['idle'] as 'idle'[] };
-  const results = await Promise.all([cycle(f.c, f.store, options, { t3: f.t3, kanvil: f.kanvil }), cycle(f.c, f.store, options, { t3: f.t3, kanvil: f.kanvil })]);
+  const results = await Promise.all([cycle(f.c, f.store, options, { t3: f.t3, tracker: f.kanvil }), cycle(f.c, f.store, options, { t3: f.t3, tracker: f.kanvil })]);
   assert.equal(results[0].reason, 'plan-started');
   assert.equal(results[1].planId, results[0].planId);
   assert.equal(f.store.plans().length, 1);
   setConfig(f, () => { f.c.projects[0].labelLimits = {}; });
   f.store.set('discoveryAfter:FIX', String(Date.now() + 3_600_000));
-  await cycle(f.c, f.store, {}, { t3: f.t3, kanvil: f.kanvil, workKind: 'tickets' });
+  await cycle(f.c, f.store, {}, { t3: f.t3, tracker: f.kanvil, workKind: 'tickets' });
   assert.equal(f.launches.length, 0, 'unnamed automation leaves the saved request its model and override choices');
   cancelPlan(f.store, results[0].planId as string);
   await advance(f);
   assert.equal(f.launches.length, 0, 'cancelled requests never resume');
-  assert.equal((await cycle(f.c, f.store, options, { t3: f.t3, kanvil: f.kanvil })).reason, 'dispatched', 'cancelling releases the ticket for a new manual start');
+  assert.equal((await cycle(f.c, f.store, options, { t3: f.t3, tracker: f.kanvil })).reason, 'dispatched', 'cancelling releases the ticket for a new manual start');
 });
 
 for (const invalid of ['unready', 'difficulty', 'owned', 'dry-run'] as const) test(`a limit hold never queues an unsafe request: ${invalid}`, async t => {
@@ -841,7 +842,7 @@ for (const invalid of ['unready', 'difficulty', 'owned', 'dry-run'] as const) te
     assert.equal((await f.run()).reason, 'dispatched');
   }
   setConfig(f, () => { f.c.concurrency.codex = 0; });
-  await cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', model: 'sol', dryRun: invalid === 'dry-run' }, { t3: f.t3, kanvil: f.kanvil });
+  await cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', model: 'sol', dryRun: invalid === 'dry-run' }, { t3: f.t3, tracker: f.kanvil });
   assert.equal(f.store.plans().length, 0);
 });
 
@@ -854,7 +855,7 @@ for (const model of ['sol', 'auto']) for (const providerLimit of ['off', 'full',
   }
   setConfig(f, () => { f.c.concurrency.codex = providerLimit === 'off' ? 0 : 1; });
   t.mock.method(f.t3, 'provider', async () => { const provider = f.provider(); provider.usageLimits.windows[0].usedPercent = 100; return provider; });
-  const result = await cycle(f.c, f.store, { manual: true, ticket, model, overrideLimits: [] }, { t3: f.t3, kanvil: f.kanvil });
+  const result = await cycle(f.c, f.store, { manual: true, ticket, model, overrideLimits: [] }, { t3: f.t3, tracker: f.kanvil });
   assert.notEqual(result.reason, 'plan-started', 'a provider hold cannot turn exhausted hard allowance into future launch intent');
   assert.equal(f.store.plans().length, 0);
 });
@@ -865,7 +866,7 @@ test('a queued automatic run selects from the ticket current difficulty after re
   f.c.models.push({ ...structuredClone(f.c.models[0]), id: 'high', maxDifficulty: 'high', model: { instanceId: 'codex', model: 'fixture-high', options: [] } });
   t.mock.method(f.t3, 'provider', async () => { const provider = f.provider(); provider.models.push({ slug: 'fixture-high' }); return provider; });
   setConfig(f, () => { f.c.concurrency.codex = 0; });
-  const result = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', model: 'auto', overrideLimits: [] }, { t3: f.t3, kanvil: f.kanvil });
+  const result = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', model: 'auto', overrideLimits: [] }, { t3: f.t3, tracker: f.kanvil });
   assert.equal(result.reason, 'plan-started');
   f.tasks[0].difficulty = 'high';
   f.tasks[0].labels = [{ name: 'sf' }, { name: 'high' }];

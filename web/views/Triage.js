@@ -1,7 +1,7 @@
 import { html, useEffect, useState } from "../lib/h.js";
 import { config, statusSection, live, busy, actions, launchOperations, TRIAGE_ORIGIN as ORIGIN } from "../lib/store.js";
 import { confirmAction } from "../lib/confirmation.js";
-import { byNewest, kanvil, matchesRunFilters, operationText, overrideText, projectLink, promotionLimit, streamReason, ticketKey, triageSummary } from "../lib/format.js";
+import { byNewest, trackerLink, matchesRunFilters, operationText, overrideText, projectLink, promotionLimit, streamReason, ticketKey, triageSummary } from "../lib/format.js";
 import { Button, Field, Input, Slots, Check, Tag, Icon, Empty, Link, Section, Page, RelativeTime } from "../ui/index.js";
 import { TicketRow, RunNow, runNow, startHold, openRun, StartOptions, startOptions, SectionSwitch } from "./Deck.js";
 import { RunFilters, TicketSelection } from "./Runs.js";
@@ -22,7 +22,7 @@ const RETRY = ["triaged", "triage-failed", "promotion-blocked"];
 
 // One inbox's queue on one line: its project, label, state and daily limit.
 function InboxLine({ row, owed }) {
-  const c = config.value, p = c.projects.find((p) => p.kanvilId === row.projectId && p.inbox?.kanvilId === row.inboxId);
+  const c = config.value, p = c.projects.find((p) => p.trackerProjectId === row.projectId && p.inbox?.trackerProjectId === row.inboxId);
   const limit = p ? p.inbox.maxPromotionsPerDay : row.limit;
   return html`<div class="triage-inbox">
     <b>${row.project}</b>
@@ -37,7 +37,7 @@ function InboxLine({ row, owed }) {
 export function TriageSettings() {
   const c = config.value, rows = statusSection("triageStreams").value || [];
   return html`${rows.map((row) => {
-      const index = c.projects.findIndex((p) => p.kanvilId === row.projectId && p.inbox?.kanvilId === row.inboxId);
+      const index = c.projects.findIndex((p) => p.trackerProjectId === row.projectId && p.inbox?.trackerProjectId === row.inboxId);
       return html`<div class="triage-inbox-settings" key=${row.inboxId}>
         <h3>${row.project} <span class="muted"><${Link} href=${projectLink(c, row.inboxId)}>Inbox<//>, ${row.label} label</span></h3>
         ${index >= 0 && html`<${Field} group label="Promotions per day" hint="Paused stops promotion; eligible reports wait and promote oldest first once allowed.">
@@ -79,14 +79,14 @@ export function decide(row) {
 export const DuplicateLink = ({ of: key }) => key && html`<a href=${`?ticket=${encodeURIComponent(key)}`} onClick=${ticketClick(ticketKey(key))}>Open ${key}</a>`;
 
 // A report as a row's data. It keeps the project its journal entry recorded; older entries use the inbox's current project.
-export const reportRow = (event, id, c = config.value) => ({ id, event, key: event.data.ticket, title: outcomeText(event), projectId: event.data.projectId ?? c.projects.find((p) => p.inbox?.kanvilId === event.data.inboxId)?.kanvilId, createdAt: event.time });
+export const reportRow = (event, id, c = config.value) => ({ id, event, key: event.data.ticket, title: outcomeText(event), projectId: event.data.projectId ?? c.projects.find((p) => p.inbox?.trackerProjectId === event.data.inboxId)?.trackerProjectId, createdAt: event.time });
 
 // A report as a list row: the promoted ticket, which can be started, or the report with its outcome.
 function Result({ row, selection, start, progress, decision, held }) {
   const c = config.value, d = row.event.data;
   const [tone, label] = d.outcome === "triaged" ? [verdictTone[d.verdict] ?? "", d.verdict] : outcomeTag[d.outcome] ?? ["attention", "error"];
   const tag = html`<${Tag} tone=${tone}>${label}<//>`;
-  const report = kanvil(c, "projects", d.inboxId, "tickets", d.ticketId), when = html`<${RelativeTime} class="muted" at=${row.event.time} title=${new Date(row.event.time).toLocaleString()} />`;
+  const report = trackerLink(c, "projects", d.inboxId, "tickets", d.ticketId), when = html`<${RelativeTime} class="muted" at=${row.event.time} title=${new Date(row.event.time).toLocaleString()} />`;
   if (row.promoted) {
     const hold = startHold(row) ?? row.unavailable;
     // Labels stay searchable and filterable but are not listed; the tag, priority and difficulty say enough.
@@ -98,7 +98,7 @@ function Result({ row, selection, start, progress, decision, held }) {
     <//>`;
   }
   // A promoted result the scheduler could not read back links its tag to the promoted ticket.
-  const promoted = d.promoted && row.projectId && kanvil(c, "projects", row.projectId, "tickets", d.promotedId ?? d.promoted);
+  const promoted = d.promoted && row.projectId && trackerLink(c, "projects", row.projectId, "tickets", d.promotedId ?? d.promoted);
   const badge = promoted ? html`<${Tag} tone=${tone} href=${promoted} onClick=${ticketClick(ticketKey(d.promoted))} title=${`Open ${d.promoted}`}>${label}<//>` : tag;
   return html`<${TicketRow} ticket=${{ id: d.ticketId, projectId: d.inboxId, key: d.ticket, title: row.title }} project=${{ name: d.project }} badge=${badge} selection=${selection} ...${decision} plain>${d.outcome === "triaged" && html`<${DuplicateLink} of=${d.duplicateOf} />`}${held && html`<b class="tone-attention">${streamReason(held)}</b>`}${when}<//>`;
 }
@@ -106,7 +106,7 @@ function Result({ row, selection, start, progress, decision, held }) {
 // Promoted tickets the scheduler still lists, each with the journal entry that created it.
 const promotedTickets = (c) => [...new Map((statusSection("triageResults").value || []).filter((event) => event.promotedTicket?.listed).map((event) => {
   const t = event.promotedTicket;
-  return [t.taskId, { ...t, id: t.taskId, promoted: true, project: c.projects.find((p) => p.kanvilId === t.projectId), event, createdAt: event.time }];
+  return [t.taskId, { ...t, id: t.taskId, promoted: true, project: c.projects.find((p) => p.trackerProjectId === t.projectId), event, createdAt: event.time }];
 })).values()];
 const pendingFor = (t) => launchOperations.value.find((op) => ["queued", "running"].includes(op.state) && ticketKey(op.input.ticket) === ticketKey(t.key));
 const narrowedBy = (filters, query) => query.trim() || Object.values(filters).some((value) => Array.isArray(value) && value.length);

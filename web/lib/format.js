@@ -244,10 +244,10 @@ export function safeLink(url) {
     return "";
   }
 }
-export const kanvil = (config, ...parts) =>
-  safeLink(`${config.kanvil.url}/${parts.map(encodeURIComponent).join("/")}`);
-export const ticketLink = (config, job) => (job.taskId ? kanvil(config, "projects", job.projectId, "tickets", job.taskId) : "");
-export const projectLink = (config, kanvilId) => kanvil(config, "projects", kanvilId);
+export const trackerLink = (config, ...parts) =>
+  safeLink(`${config.tracker.url}/${parts.map(encodeURIComponent).join("/")}`);
+export const ticketLink = (config, job) => (job.taskId ? trackerLink(config, "projects", job.projectId, "tickets", job.taskId) : "");
+export const projectLink = (config, trackerProjectId) => trackerLink(config, "projects", trackerProjectId);
 export const repoLink = (repo) => safeLink(`https://github.com/${repo}`);
 export const releaseLink = (repo, tag) => (tag ? safeLink(`https://github.com/${repo}/releases/tag/${tag}`) : "");
 export const prLabel = (url) => {
@@ -256,7 +256,7 @@ export const prLabel = (url) => {
 };
 export const threadLink = (job) => (job.threadId ? `/api/threads/${encodeURIComponent(job.threadId)}/open` : "");
 
-export const projectOf = (config, job) => config.projects.find((p) => p.kanvilId === job.projectId);
+export const projectOf = (config, job) => config.projects.find((p) => p.trackerProjectId === job.projectId);
 export const modelName = (config, job) => {
   const slug = job.modelSelection?.model;
   return slug ? (config.models.find((m) => m.model.model === slug)?.name ?? slug) : "Factory";

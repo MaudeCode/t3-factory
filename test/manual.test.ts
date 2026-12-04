@@ -6,7 +6,8 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { configSchema, configuredModel } from '../src/config.ts';
-import { T3, Kanvil } from '../src/clients.ts';
+import { T3 } from '../src/clients.ts';
+import { Kanvil } from '../src/kanvil.ts';
 import { Store } from '../src/store.ts';
 import { cycle } from '../src/scheduler.ts';
 import { saveSettings } from '../src/settings.ts';
@@ -25,12 +26,12 @@ test('manual override runs the specified ticket/model while paused, but retains 
     fable: { enabled: true, model: { instanceId: 'claudeAgent', model: 'claude-fable-5-1' } },
     runtimeMode: 'full-access', stateDir: join(dir, 'state'),
     t3: { url: 'http://127.0.0.1:3773', credentialFile: join(dir, 'token') },
-    kanvil: { url: 'https://kanvil.example.test', workspaceId: 'workspace' },
+    tracker: { kind: 'kanvil', url: 'https://kanvil.example.test', workspaceId: 'workspace' },
     quota: { maxAgeSeconds: 300, fiveHourReservePercent: 40, weeklyReservePercent: 70 },
     discovery: { promptFile: join(dir, 'prompt'), emptyCooldownHours: 24 }, factorySkill: join(dir, 'skill'),
-    projects: [{ name: 'Fixture', enabled: true, key: 'FIX', kanvilId: 'kp', t3Id: 'tp', repoPath: repo, githubRepo: 'fixture/repo', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
+    projects: [{ name: 'Fixture', enabled: true, key: 'FIX', trackerProjectId: 'kp', t3Id: 'tp', repoPath: repo, githubRepo: 'fixture/repo', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
   });
-  const other = { ...c.projects[0], name: 'Library', key: 'LIB', kanvilId: 'library', t3Id: 'library' };
+  const other = { ...c.projects[0], name: 'Library', key: 'LIB', trackerProjectId: 'library', t3Id: 'library' };
   c.projects.push(other);
   writeFileSync(c.factorySkill, '# Software factory\nMerge without asking after review and CI.');
   c.models.forEach(m => { m.automatic = false; });
@@ -68,7 +69,7 @@ test('manual override runs the specified ticket/model while paused, but retains 
     if (name === 'labels') return tasks.flatMap(task => task.labels.map(label => ({ ...label, taskId: task.id, workspaceId: 'workspace' })));
     if (name === 'tickets') {
       listed.push(args);
-      if (unrelatedUnavailable && args.projectId === other.kanvilId) throw new Error('Unrelated project unavailable');
+      if (unrelatedUnavailable && args.projectId === other.trackerProjectId) throw new Error('Unrelated project unavailable');
       const matching = tasks.filter(task => task.projectId === args.projectId && (!args.status || task.status === args.status));
       return { data: { workspaceId: 'workspace', columns: [{ tasks: matching }] }, pagination: { total: matching.length, totalPages: 1 } };
     }
@@ -103,7 +104,7 @@ test('manual override runs the specified ticket/model while paused, but retains 
           unrelatedUnavailable = false;
           // Automatic work off stops only what the factory picks itself; a named ticket still starts.
           other.enabled = false;
-          tasks.push({ ...tasks[0], id: 'lib-1', projectId: other.kanvilId, createdAt: '2025-01-01T00:00:00Z' });
+          tasks.push({ ...tasks[0], id: 'lib-1', projectId: other.trackerProjectId, createdAt: '2025-01-01T00:00:00Z' });
           const named = await cycle(c, store, { ...options, ticket: 'LIB-1' }, { currentConfig: () => c });
           assert.deepEqual([named.reason, named.ticket], ['would-dispatch', 'LIB-1'], JSON.stringify(named));
           assert.equal((await cycle(c, store, { ...options, ticket: undefined }, { currentConfig: () => c })).ticket, 'FIX-1', 'unnamed selection skips the project');

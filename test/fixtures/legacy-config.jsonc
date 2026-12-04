@@ -1,0 +1,112 @@
+{
+  // Replace all placeholders before using live integrations. Start paused.
+  "enabled": false,
+  "pollSeconds": 60,
+  // Queue wait and read-only manual checks, ending at durable launch ownership.
+  "manualPrelaunchSeconds": 60,
+  "idleMinutes": 30,
+  "maxWaitingPRs": null,
+  // Automatic scheduling skips a ticket in an Epic until that Epic starts. A running Epic always keeps its tickets.
+  "holdEpicTicketsUntilStarted": false,
+  // Free bytes required on the repository's filesystem before a run starts; 0 disables the check.
+  "minFreeSpaceBytes": 1073741824,
+  "concurrency": { "claude": 1, "codex": 1 },
+  "launchWindowMinutes": 30,
+  "monitoringTimeoutMinutes": 30,
+  "runtimeMode": "auto",
+  "stateDir": "/absolute/path/to/factory-state",
+  "t3": {
+    "url": "http://127.0.0.1:3773",
+    "credentialFile": "/absolute/path/to/t3-session.json",
+    // Non-Factory autonomous workflows that should not block personal idle.
+    "autonomousThreadIds": []
+  },
+  "kanvil": {
+    "url": "https://kanvil.example.com",
+    "workspaceId": "YOUR_WORKSPACE_ID"
+  },
+  // Optional phone notifications. Set together with COWTAIL_TOKEN in .env, or leave both out.
+  // Each event type is "off", "whenever", "today" or "now"; omitted ones take the defaults shown.
+  // "cowtail": { "url": "https://cowtail.example.com", "events": { "needsYou": "today", "failed": "today", "quotaHold": "today", "noPr": "today", "finished": "whenever" } },
+  "models": [
+    {
+      "id": "default-model",
+      "name": "My model",
+      "model": {
+        "instanceId": "YOUR_T3_PROVIDER_INSTANCE_ID",
+        "model": "YOUR_T3_MODEL_SLUG",
+        "options": []
+      },
+      "automatic": false,
+      "maxDifficulty": "med"
+    }
+  ],
+  // Illustrative policy, not a recommendation for a particular subscription.
+  "quota": {
+    "maxAgeSeconds": 120,
+    "claude": {
+      "fiveHour": { "reservePercent": 50, "minRemainingPercent": 10 },
+      "weekly": { "reservePercent": 50, "minRemainingPercent": 10 },
+      "fable": { "reservePercent": 0, "minRemainingPercent": 15 }
+    },
+    "codex": {
+      "weekly": { "reservePercent": 50, "minRemainingPercent": 10 }
+    }
+  },
+  "discovery": {
+    "promptFile": "/absolute/path/to/discovery.md",
+    "emptyCooldownHours": 24
+  },
+  // Optional: required once any project has an inbox.
+  "triage": {
+    "enabled": false,
+    "concurrency": 3,
+    "quotaReservePercent": 5,
+    "promptFile": "/absolute/path/to/inbox-triage.md"
+  },
+  // Optional: required once any project lists upstreams.
+  "upstream": {
+    "enabled": false,
+    "promptFile": "/absolute/path/to/upstream-review.md",
+    "checkMinutes": 360
+  },
+  // Optional: without it repairs are off and use the prompts/repair.md that ships with the code. The Repair tab of the
+  // web app's Settings sets all of this up; repair-resume or its switch turns repairs on.
+  // A failed run of a watched workflow on a project's base branch starts one repair run, then waits cooldownMinutes.
+  "repair": {
+    "enabled": false,
+    "promptFile": "/absolute/path/to/repair.md",
+    "cooldownMinutes": 60,
+    "checkMinutes": 30
+  },
+  "factorySkill": "/absolute/path/to/software-factory/SKILL.md",
+  "projects": [
+    {
+      "name": "Example application",
+      "enabled": true,
+      "key": "APP",
+      "kanvilId": "YOUR_KANVIL_PROJECT_ID",
+      "t3Id": "YOUR_T3_PROJECT_ID",
+      "repoPath": "/absolute/path/to/repository",
+      "githubRepo": "OWNER/REPOSITORY",
+      "baseBranch": "main",
+      "readyStatuses": ["todo"],
+      "doneStatuses": ["done"],
+      // Ranks, highest first; labels listed together share a rank, e.g. [["user-report", "sec"], "agent-compat"].
+      "priorityLabels": [],
+      // Optional: untrusted reports in another Kanvil project, triaged against this project and its repository.
+      // "scopes": ["app", "web"],
+      // "inbox": { "kanvilId": "YOUR_INBOX_KANVIL_PROJECT_ID", "label": "intake" },
+      // Optional inbox promotion limit: omit or null for unlimited, 0 to pause, N per rolling 24 hours.
+      // "inbox": { "kanvilId": "YOUR_INBOX_KANVIL_PROJECT_ID", "label": "intake", "maxPromotionsPerDay": 5 },
+      // When the intake holds every new report, name that hold so promotion can ignore it:
+      // "inbox": { "kanvilId": "YOUR_INBOX_KANVIL_PROJECT_ID", "label": "intake", "intakeHold": "Untrusted intake: human triage required" },
+      // Workflow files whose failed runs on baseBranch start a repair, e.g. main CI and the release workflow.
+      // "repairPromptFile" overrides repair.promptFile for this project.
+      "repairWorkflows": ["ci.yml", "release.yml"],
+      "upstreams": [
+        { "name": "Example library", "repo": "OWNER/LIBRARY", "prereleases": false, "firstBase": "v1.0.0" }
+      ]
+    }
+  ]
+}

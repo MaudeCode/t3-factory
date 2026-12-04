@@ -23,9 +23,9 @@ function Discovery({ lead }) {
     <${Section} class="list">
       ${c.projects.length
         ? c.projects.map((p) => {
-            const d = state.get(p.kanvilId), last = runs.find((j) => j.projectId === p.kanvilId);
+            const d = state.get(p.trackerProjectId), last = runs.find((j) => j.projectId === p.trackerProjectId);
             const text = (now) => !p.enabled ? "Not included in automatic work" : d?.nextAt && Date.parse(d.nextAt) > now ? `Found nothing; resting, looks again ${until(d.nextAt, now)}` : d?.lastAt ? `Last looked ${ago(d.lastAt, now)}` : "Never run";
-            return html`<div class="next" key=${p.kanvilId}>
+            return html`<div class="next" key=${p.trackerProjectId}>
               <span class="next-ticket"><${RowBody} title=${html`<b>${p.name}</b>`}><${RelativeTime} class=${p.enabled ? "muted" : "tone-attention"} text=${text} /><//></span>
               ${last && html`<a class="source-run" href=${`/runs/${last.id}`} onClick=${follow} title="Latest discovery run"><${Tag} tone=${toneOf(last.state)}>${stateLabel(last.state)}<//> <${RelativeTime} class="muted" at=${last.createdAt} /></a>`}
             </div>`;

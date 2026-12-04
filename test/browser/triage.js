@@ -10,7 +10,7 @@ const pause = () => new Promise(resolve => setTimeout(resolve, 60));
 const assert = (ok, message) => { if (!ok) throw new Error(message); };
 const ago = minutes => new Date(Date.now() - minutes * 60_000).toISOString();
 const state = {
-  config: { enabled: false, kanvil: { url: 'https://kanvil.example.test' }, triage: { enabled: true, promptFile: '/triage.md' }, models: [], projects: [{ enabled: true, kanvilId: 'p', name: 'Example', upstreams: [], scopes: ['app'], inbox: { kanvilId: 'pin', label: 'intake', maxPromotionsPerDay: 10 } }, { enabled: true, kanvilId: 'o', name: 'Other', upstreams: [], scopes: ['api'], inbox: { kanvilId: 'oin', label: 'report' } }] },
+  config: { enabled: false, tracker: { kind: "kanvil", url: 'https://kanvil.example.test' }, triage: { enabled: true, promptFile: '/triage.md' }, models: [], projects: [{ enabled: true, trackerProjectId: 'p', name: 'Example', upstreams: [], scopes: ['app'], inbox: { trackerProjectId: 'pin', label: 'intake', maxPromotionsPerDay: 10 } }, { enabled: true, trackerProjectId: 'o', name: 'Other', upstreams: [], scopes: ['api'], inbox: { trackerProjectId: 'oin', label: 'report' } }] },
   status: { jobs: [], triageEnabled: true, triageStreams: [
     { project: 'Example', projectId: 'p', inboxId: 'pin', label: 'intake', synchronized: true, untriaged: 2, failed: 1, running: 'PIN-4', oldestUntriagedAt: ago(185), promoted: 3, queued: 1, blocked: 1, needsOwner: 1, limit: 10 },
     { project: 'Other', projectId: 'o', inboxId: 'oin', label: 'report', synchronized: true, untriaged: 0, failed: 0, running: null, oldestUntriagedAt: null, promoted: 0, queued: 0, blocked: 0, needsOwner: 0, limit: null },

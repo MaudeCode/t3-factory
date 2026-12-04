@@ -12,7 +12,8 @@ import { Store, type Job } from '../src/store.ts';
 import { cleanupNextWorkspace } from '../src/scheduler.ts';
 import { inspectWorkspace, removeWorkspace } from '../src/workspace.ts';
 import type { Config } from '../src/config.ts';
-import type { T3, Kanvil } from '../src/clients.ts';
+import type { T3 } from '../src/clients.ts';
+import type { Tracker } from '../src/tracker.ts';
 import { v2Thread, v2Projection } from './v2-fixture.ts';
 
 function fixture() {
@@ -21,7 +22,7 @@ function fixture() {
   git('init', '-q', '-b', 'main'); writeFileSync(join(repo, '.gitignore'), 'ignored\n'); writeFileSync(join(repo, 'file'), 'released\n'); git('add', '.'); git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'released');
   git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD')); git('remote', 'add', 'origin', repo); git('worktree', 'add', '-qb', 'feat/FIX-1', path);
   let store = new Store(join(dir, 'state'));
-  const c = { enabled: false, monitoringTimeoutMinutes: 30, projects: [{ kanvilId: 'p', t3Id: 't3', repoPath: repo, baseBranch: 'main', doneStatuses: ['done'] }] } as Config;
+  const c = { enabled: false, monitoringTimeoutMinutes: 30, projects: [{ trackerProjectId: 'p', t3Id: 't3', repoPath: repo, baseBranch: 'main', doneStatuses: ['done'] }] } as Config;
   let threads: ReturnType<typeof v2Thread>[] = [], removeCalls = 0, detachCalls = 0, unknown = false, queued = false, removeError = false, lostAfter = false;
   let onShell: (() => void) | undefined, terminalList: any[] = []; const closes: { threadId: string; terminalId: string }[] = [];
   const t3 = { shell: async () => { onShell?.(); if (unknown) throw { _tag: 'EnvironmentAuthorizationError', detail: 'Missing terminal:read scope' }; return { threads, projects: [{ id: 't3', workspaceRoot: repo }] }; },
@@ -31,7 +32,7 @@ function fixture() {
   // Removal moves the directory aside; the fixture counts and fails that move the way a lost RPC response used to.
   const realRename = fs.promises.rename;
   fs.promises.rename = async (from, to) => { removeCalls++; if (removeError) throw new Error('Removal failed'); await realRename(from, to); if (lostAfter) { git('worktree', 'prune'); throw new Error('Result lost after removal'); } };
-  const kanvil = { task: async () => ({ id: 'task', projectId: 'p', number: 1, title: 'Fixture', createdAt: '2026-01-01T00:00:00Z', priority: 'low', status: 'done' }) } as unknown as Kanvil;
+  const kanvil = { task: async () => ({ id: 'task', projectId: 'p', number: 1, title: 'Fixture', createdAt: '2026-01-01T00:00:00Z', priority: 'low', status: 'done' }) } as unknown as Tracker;
   const boundary = { processes: async () => ['/unrelated'] };
   const target = { projectId: 'p', path };
   const inspect = () => inspectCleanup(c, store, t3, kanvil, { ...target, size: true }, boundary);
@@ -56,7 +57,7 @@ test('read-only inventory includes orphan, shared, missing and cleaned records; 
   const f = fixture(); try {
     f.owners(2); const j = f.job(); f.store.save(j);
     const missing = { ...j, id: 'old', threadId: 'old', thread: undefined, workspaceCleanup: { path: join(f.dir, 'absent'), branch: 'old', head: f.git('rev-parse', 'HEAD') }, workspaceCleanedAt: '2026-01-03T00:00:00Z' }; f.store.save(missing);
-    f.c.projects.push({ ...f.c.projects[0], kanvilId: 'broken', t3Id: 'broken', repoPath: join(f.dir, 'not-repository') });
+    f.c.projects.push({ ...f.c.projects[0], trackerProjectId: 'broken', t3Id: 'broken', repoPath: join(f.dir, 'not-repository') });
     const result = await cleanupInventory(f.c, f.store, f.t3, 0, 100);
     assert.equal(result.items.find(i => i.path === f.path)!.ownership, 'shared');
     assert.equal(result.items.find(i => i.path.endsWith('/absent'))!.state, 'complete');
@@ -271,7 +272,7 @@ test('workflow views separate retained directories from protected and historical
 
 test('disk inventory identifies shared filesystems instead of presenting free space as separate per-repository capacity', async () => {
   const f = fixture(), other = fixture(); try {
-    f.c.projects.push({ ...other.c.projects[0], kanvilId: 'other', t3Id: 'other' });
+    f.c.projects.push({ ...other.c.projects[0], trackerProjectId: 'other', t3Id: 'other' });
     const result = await cleanupInventory(f.c, f.store, f.t3);
     const filesystems = result.filesystems;
     assert.equal(filesystems.length, 1, 'two repositories on the same filesystem have one disk-space observation');
@@ -593,7 +594,7 @@ for (const scenario of [...removedScenarios, 'shared', 'active', 'queued', 'busy
     if (scenario === 'recent') owners[0].latestUserMessageAt = new Date().toISOString();
     if (scenario === 'factory-hold') f.store.save({ ...f.job(), workspaceCleanupBlockedAt: new Date().toISOString(), workspaceCleanupError: 'Completion is awaiting human input' });
     // A finished job whose own verification can no longer complete falls back to the unused policy instead of holding its worktree forever.
-    if (scenario === 'factory-fallback') f.store.save({ ...f.job(), workspaceCleanupBlockedAt: new Date().toISOString(), workspaceCleanupError: 'kanvil.read failed after 14ms: Kanvil ticket not found or inaccessible' });
+    if (scenario === 'factory-fallback') f.store.save({ ...f.job(), workspaceCleanupBlockedAt: new Date().toISOString(), workspaceCleanupError: 'kanvil.read failed after 14ms: Tracker ticket not found or inaccessible' });
     // A removal interrupted mid-delete leaves only deleted tracked files, which the commit still holds.
     if (scenario === 'half-deleted') rmSync(join(f.path, 'file'));
     if (scenario === 'unfinished-job') f.store.save({ ...f.job(), state: 'running', completedAt: null });

@@ -224,7 +224,7 @@ test('newer admission publication wins over an older quota refresh', async t => 
   });
   const older = f.refresh(); await entered.promise;
   let current: unknown;
-  try { await cycle(f.c, f.store, {}, { t3: f.t3, kanvil: f.kanvil }); current = f.status().streams; }
+  try { await cycle(f.c, f.store, {}, { t3: f.t3, tracker: f.kanvil }); current = f.status().streams; }
   finally { release.resolve(); await older; }
   assert.deepEqual(f.status().streams, current);
 });
@@ -237,7 +237,7 @@ test('an empty quota refresh cannot suppress the first admission publication', a
     if (++reads === 1) { entered.resolve(); await release.promise; }
     return structuredClone(f.providers);
   });
-  const admission = cycle(f.c, f.store, {}, { t3: f.t3, kanvil: f.kanvil });
+  const admission = cycle(f.c, f.store, {}, { t3: f.t3, tracker: f.kanvil });
   await entered.promise;
   try { await f.refresh(); }
   finally { release.resolve(); await admission; }
@@ -247,7 +247,7 @@ test('an empty quota refresh cannot suppress the first admission publication', a
 test('scoped admission initializes an Off provider for background quota recovery', async t => {
   const f = quotaFixture(t);
   f.c.enabled = false; f.c.concurrency.claude = 0; f.store.set('streams', '[]');
-  const scoped = () => cycle(f.c, f.store, {}, { t3: f.t3, kanvil: f.kanvil, workKind: 'tickets', providerDriver: 'codex' });
+  const scoped = () => cycle(f.c, f.store, {}, { t3: f.t3, tracker: f.kanvil, workKind: 'tickets', providerDriver: 'codex' });
   await scoped();
   assert.equal(f.status().streams.length, 2, 'scoped publication must initialize both provider rows on fresh state');
   assert.equal(f.stream().reason, 'provider-disabled');

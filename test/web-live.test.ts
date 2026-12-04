@@ -130,7 +130,7 @@ test("state is pushed over the event stream whenever the factory writes, and run
     history: () => [{ id: "a1", state: "complete" }],
     report: (id) => (id === "a1" ? { job: { id }, events: [], report: { status: "complete", reason: "done" } } : undefined),
     watch: (fn) => { const stop = store.watch(fn); return () => { stop(); (++closes === 1 ? unwatched : reclosed).resolve(); }; },
-    run: async (args) => { stopped.push(args.join(" ")); return { code: 0, data: args[0] === "sources" ? { t3: [], kanvil: { projects: [], columns: {}, labels: [] } } : { ok: true } }; },
+    run: async (args) => { stopped.push(args.join(" ")); return { code: 0, data: args[0] === "sources" ? { t3: [], tracker: { name: "Kanvil", projects: [], columns: {}, labels: [] } } : { ok: true } }; },
   });
   await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${port}`;
@@ -192,7 +192,7 @@ test("state is pushed over the event stream whenever the factory writes, and run
     assert.equal((await fetch(`${url}/api/jobs/a1/stop`, { method: "POST", headers: auth })).status, 200);
     assert.equal((await fetch(`${url}/api/session-tickets/task-1/dismiss`, { method: "POST", headers: auth })).status, 200);
     assert.equal((await fetch(`${url}/api/session-tickets/task-1/dismiss`, { headers: auth })).status, 404, "dismissal is a POST");
-    assert.deepEqual((await (await fetch(`${url}/api/sources`, { headers: auth })).json()).kanvil.labels, []);
+    assert.deepEqual((await (await fetch(`${url}/api/sources`, { headers: auth })).json()).tracker.labels, []);
     assert.equal((await fetch(`${url}/api/cowtail/test`, { method: "POST", headers: { Origin: url } })).status, 401, "a test notification needs a session");
     assert.deepEqual(await (await fetch(`${url}/api/cowtail/test`, { method: "POST", headers: auth })).json(), { ok: true });
     assert.deepEqual(stopped, ["job-stop a1", "session-dismiss task-1", "sources", "cowtail-test"], "stop, dismissal, the catalogs and the test notification go through the CLI");
@@ -210,13 +210,13 @@ test("Epic CLI reads directly even while an older scheduler socket is running", 
   const tracker = createHttpServer((req, res) => {
     const path = new URL(req.url!, "http://fixture.invalid").pathname;
     reads.push(path);
-    const epicPath = `/api/v1/workspaces/${f.c.kanvil.workspaceId}/epics/e1`;
+    const epicPath = `/api/v1/workspaces/${f.c.tracker.workspaceId}/epics/e1`;
     res.writeHead(path === epicPath || path === `${epicPath}/comments` ? 200 : 404, { "Content-Type": "application/json" });
-    res.end(JSON.stringify(path === epicPath ? { id: "e1", workspaceId: f.c.kanvil.workspaceId, title: "CLI Epic", description: "Upgrade-safe read", archived: false } : path === `${epicPath}/comments` ? { items: [], total: 0 } : { error: { code: "not_found" } }));
+    res.end(JSON.stringify(path === epicPath ? { id: "e1", workspaceId: f.c.tracker.workspaceId, title: "CLI Epic", description: "Upgrade-safe read", archived: false } : path === `${epicPath}/comments` ? { items: [], total: 0 } : { error: { code: "not_found" } }));
   });
   await new Promise<void>(resolve => tracker.listen(0, "127.0.0.1", resolve));
   const address = tracker.address(); assert(address && typeof address === "object");
-  f.c.kanvil.url = `http://127.0.0.1:${address.port}`;
+  f.c.tracker.url = `http://127.0.0.1:${address.port}`;
   const configFile = join(f.dir, "epic-config.jsonc"), envFile = join(f.dir, "epic.env");
   writeFileSync(configFile, JSON.stringify(f.c)); writeFileSync(envFile, "");
   const child = spawn(process.execPath, [new URL("../src/main.ts", import.meta.url).pathname, "epic", "e1"], { env: { ...process.env, T3_FACTORY_CONFIG: configFile, T3_FACTORY_ENV: envFile, KANVIL_API_KEY: "fixture-secret" }, stdio: ["ignore", "pipe", "pipe"] });

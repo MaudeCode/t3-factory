@@ -6,7 +6,8 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { configSchema, loadConfig } from '../src/config.ts';
-import { T3, Kanvil } from '../src/clients.ts';
+import { T3 } from '../src/clients.ts';
+import { Kanvil } from '../src/kanvil.ts';
 import { Store, type Job } from '../src/store.ts';
 import { cycle, pendingReviews, reconcile, upstreamRows, readStatus } from '../src/scheduler.ts';
 import { v2Thread } from './v2-fixture.ts';
@@ -35,10 +36,10 @@ function fixture(t: { after: (fn: () => void) => void }, upstreams: Record<strin
     quota: { maxAgeSeconds: 300, claude: { fiveHour: budget, weekly: budget, fable: budget }, codex: { weekly: budget } },
     runtimeMode: 'full-access', stateDir: join(dir, 'state'),
     t3: { url: 'http://127.0.0.1:3773', credentialFile: join(dir, 'unused') },
-    kanvil: { url: 'https://kanvil.example.test', workspaceId: 'workspace' },
+    tracker: { kind: 'kanvil', url: 'https://kanvil.example.test', workspaceId: 'workspace' },
     discovery: { promptFile: join(dir, 'discovery.md'), emptyCooldownHours: 24 }, factorySkill: join(dir, 'skill'),
     upstream: { enabled: true, promptFile: join(dir, 'upstream.md'), checkMinutes: 60 },
-    projects: [{ name: 'FIX', key: 'FIX', enabled: true, kanvilId: 'FIX', t3Id: 'FIX', repoPath: repo, githubRepo: 'fixture/app', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'], upstreams }],
+    projects: [{ name: 'FIX', key: 'FIX', enabled: true, trackerProjectId: 'FIX', t3Id: 'FIX', repoPath: repo, githubRepo: 'fixture/app', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'], upstreams }],
   });
   writeFileSync(process.env.T3_FACTORY_CONFIG, JSON.stringify(c));
   const store = new Store(c.stateDir);
@@ -269,9 +270,9 @@ test('upstream config: watched repositories need a prompt and a single owner', (
   const base = JSON.parse(readFileSync(new URL('../config.example.jsonc', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, ''));
   const project = { ...base.projects[0], upstreams: [{ name: 'Up', repo: 'up/stable', firstBase: 'v1' }] };
   assert.throws(() => configSchema.parse({ ...base, upstream: undefined, projects: [project] }), /upstream\.promptFile/);
-  assert.throws(() => configSchema.parse({ ...base, upstream: { promptFile: '/p.md' }, projects: [project, { ...project, key: 'TWO', kanvilId: 'two', t3Id: 'two' }] }), /only one project/);
+  assert.throws(() => configSchema.parse({ ...base, upstream: { promptFile: '/p.md' }, projects: [project, { ...project, key: 'TWO', trackerProjectId: 'two', t3Id: 'two' }] }), /only one project/);
   assert.equal(configSchema.parse({ ...base, upstream: { promptFile: '/p.md' }, projects: [project] }).upstream?.checkMinutes, 360);
-  const aliased = { ...project, key: 'TWO', kanvilId: 'two', t3Id: 'two', upstreams: [{ name: 'Up', repo: 'Up/Stable', firstBase: 'v1' }] };
+  const aliased = { ...project, key: 'TWO', trackerProjectId: 'two', t3Id: 'two', upstreams: [{ name: 'Up', repo: 'Up/Stable', firstBase: 'v1' }] };
   assert.throws(() => configSchema.parse({ ...base, upstream: { promptFile: '/p.md' }, projects: [project, aliased] }), /only one project/, 'repository names compare case-insensitively');
 });
 
@@ -283,13 +284,13 @@ for (const model of ['auto', 'sol']) test(`manual upstream dispatch: ${model} st
   writeFileSync(process.env.T3_FACTORY_CONFIG!, JSON.stringify(c));
   verified(store, 'up/stable', 'v1', 'v2'); verified(store, 'up/other', 'v1', 'v3');
   const options = { manual: true, model, upstream: 'UP/Stable', overrideLimits: true };
-  const result = await cycle(configSchema.parse(c), store, options, { t3: f.t3, kanvil: f.kanvil });
+  const result = await cycle(configSchema.parse(c), store, options, { t3: f.t3, tracker: f.kanvil });
   assert.equal(result.reason, 'dispatched', 'Review now dispatches while both automation switches are paused');
   assert.equal(f.launches.length, 1);
   assert.deepEqual(store.jobs().map(j => [j.kind, j.projectId, j.taskId, j.upstream]), [['upstream', 'FIX', null, { name: 'Stable', repo: 'up/stable', base: 'v1', candidate: 'v2', baseCommit: 'v1-commit', candidateCommit: 'v2-commit' }]]);
   assert.ok(!f.calls.some(call => call.startsWith('tickets:')), 'review dispatch does not depend on ticket inventory');
   assert.match((f.launches[0] as any).initialMessage.text, /Do not implement any ticket/);
-  const again = await cycle(configSchema.parse(c), store, options, { t3: f.t3, kanvil: f.kanvil });
+  const again = await cycle(configSchema.parse(c), store, options, { t3: f.t3, tracker: f.kanvil });
   assert.equal(again.reason, 'upstream-not-due', 'a pending review cannot be started again');
   assert.equal(f.launches.length, 1);
 });
@@ -312,7 +313,7 @@ for (const scenario of ['unknown', 'current', 'behind', 'disabled', 'candidate-o
     f.threads.push(v2Thread({ id: 'waiting-thread', projectId: 'FIX', status: 'waiting', pendingRuntimeRequest: { kind: 'approval' } }));
   }
   writeFileSync(process.env.T3_FACTORY_CONFIG!, JSON.stringify(c));
-  const result = await cycle(configSchema.parse(c), store, { manual: true, model: 'sol', upstream: scenario === 'unknown' ? 'up/unknown' : 'up/stable', overrideLimits: true }, { t3: f.t3, kanvil: f.kanvil });
+  const result = await cycle(configSchema.parse(c), store, { manual: true, model: 'sol', upstream: scenario === 'unknown' ? 'up/unknown' : 'up/stable', overrideLimits: true }, { t3: f.t3, tracker: f.kanvil });
   assert.equal(result.reason, scenario === 'fresh-change' ? 'upstream-changed-before-dispatch' : scenario === 'exhausted' ? 'codex-quota-exhausted' : scenario === 'waiting-cap' ? 'waiting-cap' : 'upstream-not-due');
   assert.equal(f.launches.length, 0, 'a refused review never falls back to ticket or discovery');
 });
@@ -337,7 +338,7 @@ test('concurrent provider lanes reserve one upstream review at the final boundar
     if (fresh) { if (++finals === 2) both.resolve(); await both.promise; }
     return provider(id);
   });
-  const results = await Promise.all(['codex', 'claudeAgent'].map(providerDriver => cycle(c, f.store, {}, { t3: f.t3, kanvil: f.kanvil, deferReconcile: true, workKind: 'upstream', providerDriver })));
+  const results = await Promise.all(['codex', 'claudeAgent'].map(providerDriver => cycle(c, f.store, {}, { t3: f.t3, tracker: f.kanvil, deferReconcile: true, workKind: 'upstream', providerDriver })));
   assert.equal(finals, 2, 'both independent providers reached final validation');
   assert.equal(f.launches.length, 1, 'one due repository candidate must launch exactly once across providers');
   assert.equal(f.store.jobs().length, 1, 'the loser must not retain an extra upstream reservation');

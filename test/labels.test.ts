@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Kanvil, KanvilTaskNotFound, listTasks } from '../src/clients.ts';
+import { Kanvil } from '../src/kanvil.ts';
+import { TicketNotFound, listTickets } from '../src/tracker.ts';
 import { taskDifficulty, taskHold } from '../src/policy.ts';
 import { ReadContext } from '../src/read-context.ts';
 import { inventory, refreshInventory } from '../src/scheduler.ts';
@@ -15,7 +16,7 @@ test('native ticket payloads supply complete labels, priority and difficulty wit
     if (url.pathname === '/api/v1/projects/project/tickets/ticket') return json({ ticket: ticket(), readiness: { ready: true, reasons: [] } });
     throw new Error(url.pathname);
   });
-  const listed = await listTasks(f.client, 'project', ['todo']);
+  const listed = await listTickets(f.client, 'project', ['todo']);
   const task = await f.client.task('ticket', 'project');
   assert.deepEqual(task.labels, listed[0].labels);
   assert.deepEqual(task.labels?.map(l => l.name), ticket().labels);
@@ -63,7 +64,7 @@ test('Epic reads page across projects, keep the restricted count, and read as em
   assert.deepEqual(detail.comments.map(row => row.body), ['Comment 0', 'Comment 1'], 'discussion is read in bounded pages');
   assert.deepEqual(detail.members, [{ userId: 'person', name: 'Epic owner' }]);
   assert.deepEqual((await f.client.tasks('project')).map(row => [row.id, row.epicId]), [['ticket', 'live']], 'Epic records never enter the ordinary ticket list, but members stay visible');
-  await assert.rejects(f.client.epic('foreign'), KanvilTaskNotFound);
+  await assert.rejects(f.client.epic('foreign'), TicketNotFound);
   wrongEpicOwner = true;
   await assert.rejects(f.client.epic('live'), /Epic ownership mismatch/);
   wrongEpicOwner = false;
@@ -73,14 +74,14 @@ test('Epic reads page across projects, keep the restricted count, and read as em
   assert.deepEqual((await f.client.epic('old')).comments, [], 'older Kanvil versions without workspace discussion still open');
   missing = true;
   assert.deepEqual(await f.client.epics(), [], 'a Kanvil version without Epics has none');
-  await assert.rejects(f.client.epicTickets('live'), KanvilTaskNotFound, 'a running plan must not read a lost Epic as an empty one');
+  await assert.rejects(f.client.epicTickets('live'), TicketNotFound, 'a running plan must not read a lost Epic as an empty one');
 });
 
 test('malformed payloads and project or workspace mismatches fail closed', async t => {
   let payload: unknown = snapshot();
   const f = fixture(t, () => json(payload));
   for (const value of [snapshot([ticket({ labels: [{ name: 'sf' }] })]), snapshot([ticket({ automationReady: undefined })]), snapshot([ticket({ projectId: 'other' })]), { ...snapshot(), project: { ...snapshot().project, workspaceId: 'other' } }]) {
-    payload = value; await assert.rejects(listTasks(f.client, 'project'));
+    payload = value; await assert.rejects(listTickets(f.client, 'project'));
   }
 });
 
@@ -102,18 +103,18 @@ test('configured workspaces supply projects, ticket reads and Epics without acce
     if (url.pathname === '/api/v1/workspaces/other/epics/other/tickets') return json({ items: [ticket({ projectId: 'second' })], total: 1, restrictedCount: 0 });
     throw new Error(url.pathname);
   });
-  const client = new Kanvil(f.client.config, [{ kanvilId: 'second', kanvilWorkspaceId: 'other' }]);
+  const client = new Kanvil(f.client.config, [{ trackerProjectId: 'second', trackerWorkspaceId: 'other' }]);
   t.after(() => client.close());
   assert.deepEqual((await client.workspaces()).map(w => w.id), ['workspace', 'other']);
   assert.deepEqual((await client.projects()).map(p => p.id), ['second', 'sibling']);
   await assert.doesNotReject(client.tasks('sibling', undefined, true), 'historical import scans can read an unmapped sibling in a discovered workspace');
   assert.deepEqual((await client.projects(true)).map(p => p.id), ['second', 'sibling', 'extra'], 'the picker can discover a workspace before a project there is configured');
-  assert.equal((await listTasks(client, 'second'))[0].projectId, 'second');
+  assert.equal((await listTickets(client, 'second'))[0].projectId, 'second');
   assert.equal((await client.findTask('APP-1', 'second')).projectId, 'second');
   assert.deepEqual((await client.epics()).map(e => e.workspaceId), ['workspace', 'other']);
   assert.equal((await client.epicTickets('other')).tickets[0].projectId, 'second');
   moved = true;
-  await assert.rejects(listTasks(client, 'second'), /ownership mismatch/);
+  await assert.rejects(listTickets(client, 'second'), /ownership mismatch/);
   await assert.rejects(client.tasks('sibling', undefined, true), /ownership mismatch/, 'discovered projects still reject an unexpected workspace move');
 });
 
@@ -134,7 +135,7 @@ test('ready inventory obtains native readiness in one bulk eligibility page', as
 
 test('native-ready inventory retains dependency links without enumerating proven-closed children', async t => {
   const d = dispatchFixture(t);
-  d.c.projects[0] = { ...d.c.projects[0], kanvilId: 'project', key: 'APP' };
+  d.c.projects[0] = { ...d.c.projects[0], trackerProjectId: 'project', key: 'APP' };
   const f = fixture(t, url => {
     if (url.pathname.endsWith('/eligibility')) return json({ items: [{ ticket: ticket(), readiness: { ready: true, reasons: [] } }], total: 1 });
     if (url.pathname.endsWith('/snapshot')) return json(snapshot());
@@ -221,11 +222,11 @@ test('shared Kanvil snapshot survives one caller cancellation', async t => {
 test('only HTTP 404 with the stable absence code retires a missing reference; errors redact server prose', async t => {
   let status = 404, payload: unknown = { error: { code: 'not_found', message: 'private fixture-secret' } };
   const f = fixture(t, () => json(payload, status));
-  await assert.rejects(f.client.task('missing', 'project'), KanvilTaskNotFound);
+  await assert.rejects(f.client.task('missing', 'project'), TicketNotFound);
   for (const value of [{ error: 'Task not found (NOT_FOUND)' }, { error: { code: 'unauthorized', message: 'Bearer fixture-secret' } }, { message: 'HTTP 404' }]) {
     payload = value;
     await assert.rejects(f.client.task('missing', 'project'), error => {
-      assert.ok(error instanceof Error && !(error instanceof KanvilTaskNotFound));
+      assert.ok(error instanceof Error && !(error instanceof TicketNotFound));
       assert.doesNotMatch(error.message, /fixture-secret|private/); return true;
     });
   }
@@ -383,7 +384,7 @@ test('session-only ticket reads enroll in scoped access monitoring', async t => 
 
 test('a synchronized feed lets inventory reuse the Epic list and membership until a change, 60 seconds or a reconnect', async t => {
   const d = dispatchFixture(t);
-  d.c.projects[0] = { ...d.c.projects[0], kanvilId: 'project', key: 'APP' };
+  d.c.projects[0] = { ...d.c.projects[0], trackerProjectId: 'project', key: 'APP' };
   const controllers: ReadableStreamDefaultController<Uint8Array>[] = [];
   let notifications = 0;
   const f = fixture(t, url => {
@@ -438,7 +439,7 @@ async function epicClient(t: test.TestContext, synchronized: boolean) {
     if (state.failing) return json({ error: { code: 'unavailable' } }, 503);
     return json({ items: [ticket({ id: `member-${epicId}`, epicId })], total: 1, restrictedCount: 0 });
   });
-  const client = new Kanvil(f.client.config, [{ kanvilId: 'second', kanvilWorkspaceId: 'other' }]), abort = new AbortController();
+  const client = new Kanvil(f.client.config, [{ trackerProjectId: 'second', trackerWorkspaceId: 'other' }]), abort = new AbortController();
   if (synchronized) {
     const stream = client.subscribe(() => notifications++, abort.signal);
     t.after(async () => { abort.abort(); await stream; });

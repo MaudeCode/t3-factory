@@ -40,10 +40,10 @@ for (const fields of [{ automationReady: false }, { holdReason: 'Decision pendin
 for (const readyLabel of [undefined, 'sf', 'another-label']) {
   test(`readiness-label configuration is optional and ignored: ${readyLabel}`, async t => {
     const f = dispatchFixture(t);
-    const parsed = configSchema.parse({ ...f.c, kanvil: { ...f.c.kanvil, ...(readyLabel === undefined ? {} : { readyLabel }) } });
-    assert.deepEqual(parsed.kanvil, f.c.kanvil);
-    assert.equal('readyLabel' in parsed.kanvil, false);
-    assert.throws(() => configSchema.parse({ ...f.c, kanvil: { ...f.c.kanvil, unknownSetting: true } }), 'unknown config still fails closed');
+    const parsed = configSchema.parse({ ...f.c, tracker: { ...f.c.tracker, ...(readyLabel === undefined ? {} : { readyLabel }) } });
+    assert.deepEqual(parsed.tracker, f.c.tracker);
+    assert.equal('readyLabel' in parsed.tracker, false);
+    assert.throws(() => configSchema.parse({ ...f.c, tracker: { ...f.c.tracker, unknownSetting: true } }), 'unknown config still fails closed');
   });
 }
 

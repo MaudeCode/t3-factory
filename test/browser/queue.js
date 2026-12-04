@@ -17,7 +17,7 @@ const pause = () => new Promise(resolve => setTimeout(resolve, 60));
 const assert = (ok, message) => { if (!ok) throw new Error(message); };
 const ticket = (n, modelId = "preset-sol") => ({ id: `t${n}`, key: `APP-${n}`, title: `Queued ticket ${n}`, projectId: "p", difficulty: "med", priority: n === 1 ? "high" : "medium", labelRank: 0, modelId, model: modelId ? "Sol" : null });
 const state = {
-  config: { enabled: false, kanvil: { url: "https://tracker.example", workspaceId: "w" }, models: [{ id: "preset-sol", name: "Sol", model: { instanceId: "codex", model: "sol" } }], projects: [{ kanvilId: "p", name: "Example", priorityLabels: ["agent-compat"] }] },
+  config: { enabled: false, tracker: { kind: "kanvil", url: "https://tracker.example", workspaceId: "w" }, models: [{ id: "preset-sol", name: "Sol", model: { instanceId: "codex", model: "sol" } }], projects: [{ trackerProjectId: "p", name: "Example", priorityLabels: ["agent-compat"] }] },
   status: { jobs: [], upNext: { at: new Date().toISOString(), tickets: [ticket(1), ticket(2), ticket(3, null)], held: [] } },
 };
 let calls = [], release;
@@ -114,7 +114,7 @@ async function layout() {
   return { passed: true, viewport: [innerWidth, innerHeight], contexts: ["deck", "runs"] };
 }
 const filterState = {
-  config: { ...state.config, projects: [{ kanvilId: "p", key: "APP", name: "Alpha" }, { kanvilId: "q", key: "WEB", name: "Beta" }, { kanvilId: "empty", key: "EMPTY", name: "Empty" }] },
+  config: { ...state.config, projects: [{ trackerProjectId: "p", key: "APP", name: "Alpha" }, { trackerProjectId: "q", key: "WEB", name: "Beta" }, { trackerProjectId: "empty", key: "EMPTY", name: "Empty" }] },
   status: { jobs: [], upNext: { at: new Date().toISOString(), tickets: [
     { ...ticket(1), title: "Fix uploads", labels: ["bug", "web"], difficulty: "med", priority: "high" },
     { ...ticket(2), projectId: "q", key: "WEB-2", labels: ["bug"], difficulty: "low", priority: "low" },
