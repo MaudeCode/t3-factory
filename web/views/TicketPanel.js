@@ -19,7 +19,7 @@ const Related = ({ list }) => html`<ul class="ticket-related">${list.map((t) => 
 
 function Detail({ ticket: t, tab }) {
   useEffect(() => { if (!history.value) loadHistory().catch(() => {}); }, []);
-  const c = config.value, project = c.projects.find((p) => p.kanvilId === t.projectId);
+  const c = config.value, project = c.projects.find((p) => p.trackerProjectId === t.projectId);
   const row = { id: t.id, key: t.key, title: t.title, projectId: t.projectId };
   const start = startOptions();
   // Where the scheduler has this ticket right now, in its own words.

@@ -18,7 +18,7 @@ const light = () => [job(1, "running"), job(2, "running", { prUrls: ["https://gi
 const heavy = () => [...Array.from({ length: 16 }, (_, i) => job(i + 20, "running", i % 2 ? { prUrls: [`https://github.com/example/app/pull/${i}`] } : {})), ...Array.from({ length: 11 }, (_, i) => job(i + 60, "waiting", { thread: { title: `Waiting ${i}`, pending: "approval" } }))];
 const base = (jobs) => ({
   version: "v0.5.0",
-  config: { enabled: true, concurrency: { claude: 16, codex: 2 }, models: [], kanvil: { url: "https://tracker.example", workspaceId: "w" }, triage: { enabled: true }, projects: [{ kanvilId: "p", key: "APP", name: "Example", enabled: true, inbox: { kanvilId: "pin" } }] },
+  config: { enabled: true, concurrency: { claude: 16, codex: 2 }, models: [], tracker: { kind: "kanvil", url: "https://tracker.example", workspaceId: "w" }, triage: { enabled: true }, projects: [{ trackerProjectId: "p", key: "APP", name: "Example", enabled: true, inbox: { trackerProjectId: "pin" } }] },
   status: {
     jobs, journal: [{ id: 1, time: ago(3), kind: "runs", text: "Journal entry that belongs on the Activity page" }],
     decision: { reason: "no-eligible-ticket", at: ago(0.2), eligible: 0 },

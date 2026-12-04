@@ -12,7 +12,8 @@ import { milestoneHooks, hookPath } from '../src/milestones.ts';
 import { milestoneGrant } from '../src/milestone-grant.ts';
 import { createFactoryWeb, webConfigSchema } from '../src/web.ts';
 import { reconcile } from '../src/scheduler.ts';
-import type { T3, Kanvil } from '../src/clients.ts';
+import type { T3 } from '../src/clients.ts';
+import type { Tracker } from '../src/tracker.ts';
 import { v2Thread } from './v2-fixture.ts';
 import { cowtailItem } from '../src/cowtail.ts';
 
@@ -27,7 +28,7 @@ function fixture() {
   const stateDir = mkdtempSync(join(tmpdir(), 'milestones-')), config = loadConfig('config.example.jsonc');
   config.stateDir = stateDir;
   const store = new Store(stateDir), p = config.projects[0];
-  const job: Job = { id: 'job', kind: 'ticket', projectId: p.kanvilId, taskId: 'task', ticketKey: 'APP-12', threadId: 'thread', messageId: 'message', createdAt: new Date().toISOString(),
+  const job: Job = { id: 'job', kind: 'ticket', projectId: p.trackerProjectId, taskId: 'task', ticketKey: 'APP-12', threadId: 'thread', messageId: 'message', createdAt: new Date().toISOString(),
     lastPersonalActivity: null, reason: 'working', state: 'running', prUrls: [], reportPath: '/none', completedAt: null };
   store.save(job);
   const hooks = () => {
@@ -101,7 +102,7 @@ test('T3 settlement and PR wakes describe the run while Factory retains delivery
   assert.equal(f.store.turnOutcome('job', 'older-turn'), undefined);
   assert.match(f.store.events(1, 'job')[0].text, /org\/repo#14.*CI finished/);
   assert.equal(f.store.job('job')?.state, 'running');
-  await reconcile(f.config, f.store, {} as T3, {} as Kanvil, [v2Thread({ id: 'thread', status: 'failed', latestRunId: 'turn', latestRunCompletedAt: at, activeRunId: null })]);
+  await reconcile(f.config, f.store, {} as T3, {} as Tracker, [v2Thread({ id: 'thread', status: 'failed', latestRunId: 'turn', latestRunCompletedAt: at, activeRunId: null })]);
   assert.equal(f.store.job('job')?.state, 'waiting');
   assert.match(f.store.job('job')!.reason, /turn failed without a completion report/);
 });

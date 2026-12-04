@@ -14,13 +14,13 @@ const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString(), 
 const report = (key, outcome, stage) => ({ id: key, time: ago(4000), kind: "triage", text: `${key} ${outcome}`, data: { ticket: key, ticketId: `r-${key}`, inboxId: "pin", project: "Example", outcome, stage, ...(outcome === "triaged" ? { verdict: "needs-info" } : {}) } });
 const base = (inbox = true) => ({
   config: {
-    enabled: true, concurrency: { claude: 1, codex: 1 }, models: [], kanvil: { url: "https://tracker.example", workspaceId: "w" },
+    enabled: true, concurrency: { claude: 1, codex: 1 }, models: [], tracker: { kind: "kanvil", url: "https://tracker.example", workspaceId: "w" },
     ...(inbox ? { triage: { enabled: true, promptFile: "/triage.md" } } : {}), upstream: { enabled: true, promptFile: "/review.md", checkMinutes: 360 },
     projects: [
-      { kanvilId: "p", key: "APP", name: "Example", enabled: true, upstreams: [{ repo: "example/lib", name: "Library", firstBase: "v1.0.0", prereleases: false }], scopes: ["app"], ...(inbox ? { inbox: { kanvilId: "pin", label: "intake", maxPromotionsPerDay: 10 } } : {}) },
-      { kanvilId: "q", key: "LIB", name: "Resting", enabled: true, upstreams: [] },
-      { kanvilId: "r", key: "OFF", name: "Excluded", enabled: false, upstreams: [] },
-      { kanvilId: "n", key: "NEW", name: "Untouched", enabled: true, upstreams: [] },
+      { trackerProjectId: "p", key: "APP", name: "Example", enabled: true, upstreams: [{ repo: "example/lib", name: "Library", firstBase: "v1.0.0", prereleases: false }], scopes: ["app"], ...(inbox ? { inbox: { trackerProjectId: "pin", label: "intake", maxPromotionsPerDay: 10 } } : {}) },
+      { trackerProjectId: "q", key: "LIB", name: "Resting", enabled: true, upstreams: [] },
+      { trackerProjectId: "r", key: "OFF", name: "Excluded", enabled: false, upstreams: [] },
+      { trackerProjectId: "n", key: "NEW", name: "Untouched", enabled: true, upstreams: [] },
     ],
   },
   status: {

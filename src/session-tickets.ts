@@ -4,7 +4,8 @@
 // resumes where it stopped. It never changes a ticket, starts work, or alters automatic scheduling.
 import { z } from 'zod';
 import { backgroundCheckpoint, backgroundRead } from './read-context.ts';
-import { T3, Kanvil, KanvilTaskNotFound, taskSchema, type Task, type Session } from './clients.ts';
+import { T3, type Session } from './clients.ts';
+import { TicketNotFound, ticketSchema, type Ticket, type Tracker } from './tracker.ts';
 import { Store, type Job, type SessionRef, type SessionSource, type SessionThread, type SessionTicket } from './store.ts';
 import { ticketDifficulty } from './policy.ts';
 import { log, safeError } from './scheduler.ts';
@@ -157,17 +158,17 @@ function sessionSourceFilter(jobs: Pick<Job, 'kind' | 'threadId'>[], sessions: S
 }
 
 // Projects and their columns, cached in the Store; configured projects keep their configured statuses.
-async function catalog(c: Config, store: Store, kanvil: Kanvil, reread = false): Promise<Catalog> {
+async function catalog(c: Config, store: Store, tracker: Tracker, reread = false): Promise<Catalog> {
   const cached = JSON.parse(store.get('sessionCatalog') ?? 'null') as Catalog | null;
   if (cached && !reread && Date.now() - cached.at < CATALOG_MS) return cached;
-  const projects = await backgroundRead(() => kanvil.projects());
+  const projects = await backgroundRead(() => tracker.projects());
   const column = z.object({ slug: z.string(), isFinal: z.boolean(), position: z.number() }).passthrough();
   const entries: CatalogProject[] = [];
   for (const p of projects) {
     await backgroundCheckpoint();
-    const configured = c.projects.find(x => x.kanvilId === p.id);
-    if (configured) { entries.push({ id: p.id, workspaceId: configured.kanvilWorkspaceId ?? c.kanvil.workspaceId, name: configured.name, slug: configured.key, ready: configured.readyStatuses, final: configured.doneStatuses }); continue; }
-    const columns = z.array(column).parse(await backgroundRead(() => kanvil.columns(p.id))).toSorted((a, b) => a.position - b.position);
+    const configured = c.projects.find(x => x.trackerProjectId === p.id);
+    if (configured) { entries.push({ id: p.id, workspaceId: configured.trackerWorkspaceId ?? c.tracker.workspaceId, name: configured.name, slug: configured.key, ready: configured.readyStatuses, final: configured.doneStatuses }); continue; }
+    const columns = z.array(column).parse(await backgroundRead(() => tracker.columns(p.id))).toSorted((a, b) => a.position - b.position);
     entries.push({ id: p.id, workspaceId: p.workspaceId, name: p.name, slug: p.slug, ready: ['todo'], final: columns.filter(x => x.isFinal).map(x => x.slug) });
   }
   const fresh: Catalog = { at: Date.now(), projects: Object.fromEntries(entries.map(e => [e.id, e])) };
@@ -178,7 +179,7 @@ async function catalog(c: Config, store: Store, kanvil: Kanvil, reread = false):
 // Confirmation and refresh share the catalog's project/workspace ownership check.
 function ticketProject(c: Config, cat: Catalog, task: Pick<z.infer<typeof trackerTask>, 'projectId' | 'workspaceId'>) {
   const project = cat.projects[task.projectId];
-  return project && (task.workspaceId === undefined || task.workspaceId === (project.workspaceId ?? c.kanvil.workspaceId)) ? project : undefined;
+  return project && (task.workspaceId === undefined || task.workspaceId === (project.workspaceId ?? c.tracker.workspaceId)) ? project : undefined;
 }
 
 // Read one page of a session and record what it reports. Progress is written only with its candidates.
@@ -213,21 +214,21 @@ async function scanSession(t3: T3, save: (rec: SessionThread) => void, rec: Sess
   save(rec);
 }
 
-const trackerTask = taskSchema.extend({ workspaceId: z.string().optional() });
+const trackerTask = ticketSchema.extend({ workspaceId: z.string().optional() });
 // Confirmation and refresh distinguish native absence from a failed tracker read in the same place.
-async function readTicket(kanvil: Kanvil, id: string, cached = false) {
+async function readTicket(tracker: Tracker, id: string, cached = false) {
   try {
-    return trackerTask.parse(await kanvil.task(id, undefined, cached));
+    return trackerTask.parse(await tracker.task(id, undefined, cached));
   } catch (error) {
-    if (error instanceof KanvilTaskNotFound) return null;
+    if (error instanceof TicketNotFound) return null;
     throw error;
   }
 }
 // The tracker's own record for a reference, or null when the reference cannot be a ticket in this workspace.
-async function lookup(c: Config, t3: T3, kanvil: Kanvil, cat: Catalog, threadId: string, ref: SessionRef, imports: (cat: Catalog) => Promise<Map<string, Task>>) {
+async function lookup(c: Config, t3: T3, tracker: Tracker, cat: Catalog, threadId: string, ref: SessionRef, imports: (cat: Catalog) => Promise<Map<string, Ticket>>) {
   const created = ref.kind === 'tool' ? await toolTicketId(t3, threadId, ref.value) : ref.value;
   let task: z.infer<typeof trackerTask> | null = ref.kind === 'legacy-task'
-    ? (await imports(cat)).get(ref.value) ?? null : created ? await readTicket(kanvil, created) : null;
+    ? (await imports(cat)).get(ref.value) ?? null : created ? await readTicket(tracker, created) : null;
   // Old keys may now name another ticket. Search explicit source keys before applying creation-time evidence.
   if (ref.kind === 'key' && (!task || Date.parse(task.createdAt) > Date.parse(ref.at) + CLOCK_SKEW_MS)) {
     const matches = [...(await imports(cat)).values()].filter(ticket => importedTicketSource(ticket)?.key === ref.value);
@@ -240,7 +241,7 @@ async function lookup(c: Config, t3: T3, kanvil: Kanvil, cat: Catalog, threadId:
 }
 
 // Both confirmation and refresh publish native identity and preserve any concurrent event invalidation.
-export function refreshTicket(row: SessionTicket, task: Task, project: Pick<CatalogProject, 'slug'>, reading: { at: string; now: number; changed: boolean }) {
+export function refreshTicket(row: SessionTicket, task: Ticket, project: Pick<CatalogProject, 'slug'>, reading: { at: string; now: number; changed: boolean }) {
   Object.assign(row, { projectId: task.projectId, key: task.key ?? `${project.slug}-${task.number}`, number: task.number,
     difficulty: task.difficulty, automationReady: task.automationReady, holdReason: task.holdReason,
     title: task.title, priority: task.priority, status: task.status, archived: task.archived, labels: (task.labels ?? []).map(l => l.name),
@@ -249,7 +250,7 @@ export function refreshTicket(row: SessionTicket, task: Task, project: Pick<Cata
 
 // One bounded batch: scan changed sessions, confirm pending references, refresh listed tickets, mark consumed
 // ones. Returns true when work remains for another batch. Failures are recorded and never empty the list.
-export async function collectSessionTickets(c: Config, store: Store, t3: T3, kanvil: Kanvil, budget: Budget = {}): Promise<boolean> {
+export async function collectSessionTickets(c: Config, store: Store, t3: T3, tracker: Tracker, budget: Budget = {}): Promise<boolean> {
   const limits = { reads: 8, lookups: 10, refreshes: 10, ...budget };
   const now = Date.now(), at = new Date(now).toISOString(), errors: SessionTicketsFailure[] = [];
   // Each table is read once per batch. Every save goes through these helpers, so later steps see earlier writes.
@@ -294,18 +295,18 @@ export async function collectSessionTickets(c: Config, store: Store, t3: T3, kan
   } catch (error) { errors.push({ step: 'list', cause: safeError(error) }); }
   includeSource = sessionSourceFilter(store.jobSources(), [...threads.values()]);
   let cat: Catalog | undefined;
-  let imported: { catalog: Catalog; revision: number; records: Promise<Map<string, Task>> } | undefined;
+  let imported: { catalog: Catalog; revision: number | undefined; records: Promise<Map<string, Ticket>> } | undefined;
   const imports = (catalog: Catalog) => {
-    if (!imported || imported.catalog !== catalog || imported.revision !== kanvil.revision) {
+    if (!imported || imported.catalog !== catalog || imported.revision !== tracker.revision) {
       const records = async () => {
-        const tickets: Task[] = [];
+        const tickets: Ticket[] = [];
         for (const project of Object.values(catalog.projects)) {
           await backgroundCheckpoint();
-          tickets.push(...await backgroundRead(() => kanvil.tasks(project.id, undefined, true)));
+          tickets.push(...await backgroundRead(() => tracker.tasks(project.id, undefined, true)));
         }
         return importedTickets(tickets);
       };
-      const entry = { catalog, revision: kanvil.revision, records: records() };
+      const entry = { catalog, revision: tracker.revision, records: records() };
       imported = entry;
       entry.records = entry.records.catch(error => {
         if (imported === entry) imported = undefined;
@@ -316,7 +317,7 @@ export async function collectSessionTickets(c: Config, store: Store, t3: T3, kan
   };
   const due = [...threads.values()].filter(rec => includeSource(rec.id) && rec.upstreamReview === false && rec.pending.some(ref => !ref.retryAfter || Date.parse(ref.retryAfter) <= now)).toSorted(recentFirst);
   if (due.length) {
-    try { cat = await catalog(c, store, kanvil); } catch (error) { fail({ step: 'catalog', cause: safeError(error) }); }
+    try { cat = await catalog(c, store, tracker); } catch (error) { fail({ step: 'catalog', cause: safeError(error) }); }
   }
   let lookups = 0, refreshedCatalog = false;
   confirm: for (const rec of cat ? due : []) {
@@ -325,17 +326,17 @@ export async function collectSessionTickets(c: Config, store: Store, t3: T3, kan
       if (ref.retryAfter && Date.parse(ref.retryAfter) > now) continue;
       if (lookups++ >= limits.lookups) { more = true; break; }
       try {
-        const revision = kanvil.revision;
-        let task = await backgroundRead(() => lookup(c, t3, kanvil, cat!, rec.id, ref, imports));
+        const revision = tracker.revision;
+        let task = await backgroundRead(() => lookup(c, t3, tracker, cat!, rec.id, ref, imports));
         // A project created since the catalog was cached is read once, fresh, before its reference is discarded.
-        if (!task && !refreshedCatalog) { refreshedCatalog = true; cat = await catalog(c, store, kanvil, true); task = await lookup(c, t3, kanvil, cat, rec.id, ref, imports); }
+        if (!task && !refreshedCatalog) { refreshedCatalog = true; cat = await catalog(c, store, tracker, true); task = await lookup(c, t3, tracker, cat, rec.id, ref, imports); }
         const created = task ? Date.parse(task.createdAt) : NaN;
         // Creation evidence: the ticket came into being during this session, no later than the report.
         if (task && created >= Date.parse(rec.createdAt) - CLOCK_SKEW_MS && created <= Date.parse(ref.at) + CLOCK_SKEW_MS) {
           const project = cat!.projects[task.projectId];
           const existing = tickets.get(task.id);
           const row: SessionTicket = existing ?? { taskId: task.id, projectId: task.projectId, key: `${project.slug}-${task.number}`, number: task.number, title: task.title, priority: task.priority, status: task.status, labels: [], createdAt: task.createdAt, firstSeenAt: at, refreshedAt: at, sources: [] };
-          const changed = revision !== kanvil.revision;
+          const changed = revision !== tracker.revision;
           refreshTicket(row, task, project, { at, now, changed });
           if (changed) more = true;
           if (!row.sources.some(s => s.threadId === rec.id && s.messageId === ref.messageId)) row.sources.push({ threadId: rec.id, messageId: ref.messageId, projectId: rec.projectId, title: rec.title, at: ref.at });
@@ -357,20 +358,20 @@ export async function collectSessionTickets(c: Config, store: Store, t3: T3, kan
   const dueAt = (r: SessionTicket) => r.refreshAfter ?? new Date(Date.parse(r.refreshedAt) + REFRESH_MS).toISOString();
   const retained = () => [...tickets.values()].filter(r => !r.dismissedAt && !r.consumed && r.sources.some(s => includeSource(s.threadId, s.title)));
   if (!down && retained().length) {
-    try { cat ??= await catalog(c, store, kanvil); }
+    try { cat ??= await catalog(c, store, tracker); }
     catch (error) { fail({ step: 'catalog', cause: safeError(error) }); }
   }
   const trackedProject = (id: string) => !cat || !!cat.projects[id];
-  if (kanvil.realtime) for (const projectId of new Set(retained().map(r => r.projectId).filter(trackedProject))) {
+  if (tracker.realtime) for (const projectId of new Set(retained().map(r => r.projectId).filter(trackedProject))) {
     if (down) break;
     await backgroundCheckpoint();
-    try { await backgroundRead(() => kanvil.ensureProjectStream(projectId)); }
+    try { await backgroundRead(() => tracker.ensureProjectStream!(projectId)); }
     catch (error) { fail({ step: 'watch', cause: safeError(error) }); }
   }
-  const stale = retained().filter(r => (!kanvil.realtime || r.missing || r.refreshError || Date.parse(r.refreshAfter ?? '') === 0) && Date.parse(dueAt(r)) <= now).toSorted((a, b) => dueAt(a).localeCompare(dueAt(b)));
-  if (kanvil.realtime) for (const projectId of new Set(stale.slice(0, limits.refreshes).map(r => r.projectId).filter(trackedProject))) {
+  const stale = retained().filter(r => (!tracker.realtime || r.missing || r.refreshError || Date.parse(r.refreshAfter ?? '') === 0) && Date.parse(dueAt(r)) <= now).toSorted((a, b) => dueAt(a).localeCompare(dueAt(b)));
+  if (tracker.realtime) for (const projectId of new Set(stale.slice(0, limits.refreshes).map(r => r.projectId).filter(trackedProject))) {
     if (down) break;
-    try { await backgroundRead(() => kanvil.tasks(projectId)); }
+    try { await backgroundRead(() => tracker.tasks(projectId)); }
     catch (error) { fail({ step: 'snapshot', cause: safeError(error) }); }
   }
   for (const cached of stale.slice(0, limits.refreshes)) {
@@ -379,29 +380,29 @@ export async function collectSessionTickets(c: Config, store: Store, t3: T3, kan
     let row = reread(cached.taskId);
     if (row.dismissedAt || row.consumed) continue;
     try {
-      const revision = kanvil.revision;
-      let task = await backgroundRead(() => readTicket(kanvil, cached.taskId, trackedProject(cached.projectId)));
+      const revision = tracker.revision;
+      let task = await backgroundRead(() => readTicket(tracker, cached.taskId, trackedProject(cached.projectId)));
       row = reread(cached.taskId);
       if (row.dismissedAt || row.consumed) continue;
       let project: CatalogProject | undefined;
       if (task) {
-        cat ??= await catalog(c, store, kanvil);
-        if (!cat.projects[task.projectId] && !refreshedCatalog) { refreshedCatalog = true; cat = await catalog(c, store, kanvil, true); }
+        cat ??= await catalog(c, store, tracker);
+        if (!cat.projects[task.projectId] && !refreshedCatalog) { refreshedCatalog = true; cat = await catalog(c, store, tracker, true); }
         project = ticketProject(c, cat, task);
         // Archived/deleted projects and tickets outside their catalog workspace are no longer list members.
         if (!project) task = null;
       }
       if (!task) {
         row.missing = true; delete row.refreshError;
-        row.refreshAfter = new Date(revision !== kanvil.revision ? 0 : now + RETRY_MS).toISOString();
-        if (revision !== kanvil.revision) more = true;
+        row.refreshAfter = new Date(revision !== tracker.revision ? 0 : now + RETRY_MS).toISOString();
+        if (revision !== tracker.revision) more = true;
         saveTicket(row);
         continue;
       }
       row = reread(cached.taskId);
       if (row.dismissedAt || row.consumed) continue;
-      refreshTicket(row, task, project!, { at, now, changed: revision !== kanvil.revision });
-      if (revision !== kanvil.revision) more = true;
+      refreshTicket(row, task, project!, { at, now, changed: revision !== tracker.revision });
+      if (revision !== tracker.revision) more = true;
     } catch (error) { row.refreshError = safeError(error); row.refreshAfter = new Date(now + RETRY_MS).toISOString(); fail({ step: 'refresh', subject: row.key, cause: row.refreshError }); }
     saveTicket(row);
   }
@@ -447,7 +448,7 @@ const STEPS = {
 // A stream that is reconnecting is not something the operator can fix; say what it is.
 const plainCause = (cause: string) => /^Kanvil (?:project |event )?stream (?:is not synchronized|unavailable)$/.test(cause) ? 'Kanvil live updates are reconnecting' : cause;
 // Outages, timeouts and stream reconnects clear on their own; rejections, bad data and configuration errors do not.
-const transient = (cause: string) => /HTTP 5\d\d\b|TimeoutError|Kanvil connection failed|Kanvil (?:project |event )?stream (?:is not synchronized|unavailable)|UND_ERR_|ECONNRE(?:SET|FUSED)|ETIMEDOUT|EHOSTUNREACH|EAI_AGAIN/.test(cause);
+const transient = (cause: string) => /HTTP 5\d\d\b|TimeoutError|Tracker connection failed|Tracker (?:project |event )?stream (?:is not synchronized|unavailable)|UND_ERR_|ECONNRE(?:SET|FUSED)|ETIMEDOUT|EHOSTUNREACH|EAI_AGAIN/.test(cause);
 const confirmFailure = (ref: SessionRef): SessionTicketsFailure => ({ step: 'confirm', subject: ref.value, cause: ref.error! });
 
 export function sessionTicketsError(at: string, failures: SessionTicketsFailure[]): SessionTicketsError {
@@ -499,7 +500,7 @@ export function sessionTicketStatus(c: Config, store: Store) {
     }
     const sources = [...bySession.values()];
     if (!sources.length) return [];
-    const project = c.projects.find(p => p.kanvilId === r.projectId), known = cat?.projects[r.projectId];
+    const project = c.projects.find(p => p.trackerProjectId === r.projectId), known = cat?.projects[r.projectId];
     const ready = project?.readyStatuses ?? known?.ready;
     if (ready && !ready.includes(r.status)) return [];
     let difficulty: ReturnType<typeof ticketDifficulty>;

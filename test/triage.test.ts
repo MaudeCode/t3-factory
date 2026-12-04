@@ -6,9 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configSchema } from '../src/config.ts';
-import { Kanvil, type Task } from '../src/clients.ts';
+import { Kanvil } from '../src/kanvil.ts';
+import type { Ticket } from '../src/tracker.ts';
 import { commandFor } from '../src/control.ts';
-import { admitTriage, inboxes, openReports, resolveReport, needsTriage, promotionGate, quoteSummary, rememberTriage, VERIFYING_HOLD, triageCanary, promotedTickets, triagePass, triagePrompt, triageQueue, triageTicket, type TriageKanvil, type TriageOutput } from '../src/triage.ts';
+import { admitTriage, inboxes, openReports, resolveReport, needsTriage, promotionGate, quoteSummary, rememberTriage, VERIFYING_HOLD, triageCanary, promotedTickets, triagePass, triagePrompt, triageQueue, triageTicket, type TriageTracker, type TriageOutput } from '../src/triage.ts';
 import { log, triageResults, triageRows } from '../src/scheduler.ts';
 import { FactoryService } from '../src/service.ts';
 import { Store } from '../src/store.ts';
@@ -20,22 +21,22 @@ const quotaProvider = (checkedAt: string, usedPercent = 10) => ({ instanceId: 'c
   { id: 'seven_day', usedPercent, windowDurationMins: 10080, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
 ] } });
 const promptFile = fileURLToPath(new URL('../prompts/inbox-triage.md', import.meta.url));
-const project = (key: string, repoPath: string, fields: Record<string, unknown> = {}) => ({ name: key, key, enabled: true, kanvilId: key, t3Id: key, repoPath, githubRepo: `fixture/${key.toLowerCase()}`, baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'], ...fields });
+const project = (key: string, repoPath: string, fields: Record<string, unknown> = {}) => ({ name: key, key, enabled: true, trackerProjectId: key, t3Id: key, repoPath, githubRepo: `fixture/${key.toLowerCase()}`, baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'], ...fields });
 const baseConfig = (dir: string, repoPath: string) => ({
   enabled: true, pollSeconds: 60, idleMinutes: 1, maxWaitingPRs: null, runtimeMode: 'full-access',
   discovery: { promptFile: join(dir, 'skill'), emptyCooldownHours: 24 },
   models: [{ id: 'opus', name: 'Opus', model: { instanceId: 'claudeAgent', model: 'fixture' }, automatic: true }],
   quota: { maxAgeSeconds: 300, claude: { fiveHour: budget, weekly: budget, fable: budget }, codex: { weekly: budget } },
   stateDir: join(dir, 'state'), t3: { url: 'http://localhost', credentialFile: join(dir, 'unused') },
-  kanvil: { url: 'https://kanvil.example.test', workspaceId: 'workspace' }, factorySkill: join(dir, 'skill'),
+  tracker: { kind: 'kanvil', url: 'https://kanvil.example.test', workspaceId: 'workspace' }, factorySkill: join(dir, 'skill'),
   // Two inboxes feeding two projects with different scope allowlists and trigger labels.
-  projects: [project('TAL', repoPath, { scopes: ['app', 'web'], inbox: { kanvilId: 'TALIN' } }), project('OTH', repoPath, { scopes: ['api'], inbox: { kanvilId: 'OTHIN', label: 'report' } })],
+  projects: [project('TAL', repoPath, { scopes: ['app', 'web'], inbox: { trackerProjectId: 'TALIN' } }), project('OTH', repoPath, { scopes: ['api'], inbox: { trackerProjectId: 'OTHIN', label: 'report' } })],
   triage: { enabled: true, promptFile },
 });
 
 const DAY = 86_400_000;
 let version = 0;
-const task = (key: string, fields: Partial<Task> = {}): Task => ({
+const task = (key: string, fields: Partial<Ticket> = {}): Ticket => ({
   id: `id-${key}`, key, number: Number(key.split('-')[1]), projectId: key.split('-')[0], title: `Title ${key}`, priority: 'none', status: 'todo',
   createdAt: '2026-01-01T00:00:00Z', updatedAt: new Date().toISOString(), labels: [], description: `Body of ${key} ` + 'x'.repeat(2000), kind: 'feature', scopes: [], version: ++version, ...fields,
 });
@@ -89,19 +90,19 @@ function fixture(t: TestContext) {
   const report = task('TALIN-5', { labels: [{ name: 'intake' }], title: 'App crashes', description: 'It crashes on launch.' });
   const inbox = [report, task('TALIN-2', { labels: [{ name: 'intake' }, { name: 'triaged' }] }), task('TALIN-3', { status: 'cancelled', labels: [{ name: 'triaged' }, { name: 'verdict:spam' }] })];
   const target = [task('TAL-10'), task('TAL-11', { status: 'done', updatedAt: new Date(Date.now() - 30 * DAY).toISOString() }), task('TAL-12', { status: 'cancelled', updatedAt: new Date(Date.now() - 400 * DAY).toISOString() })];
-  const projects: Record<string, Task[]> = { TALIN: inbox, TAL: target, OTHIN: [], OTH: [task('OTH-1')] };
+  const projects: Record<string, Ticket[]> = { TALIN: inbox, TAL: target, OTHIN: [], OTH: [task('OTH-1')] };
   const log: { name: string; args: unknown[] }[] = [];
   let current = true;
   // Writes replace the stored ticket with a new version, so a later pass reads them back; created tickets are keyed by request ID.
-  const created = new Map<string, Task>();
-  const kanvil: TriageKanvil = {
+  const created = new Map<string, Ticket>();
+  const kanvil: TriageTracker = {
     tasks: async (projectId: string, ...rest: unknown[]) => { log.push({ name: 'tasks', args: [projectId, ...rest] }); return projects[projectId] ?? []; },
     cachedTickets: (projectId: string) => { log.push({ name: 'cachedTickets', args: [projectId] }); return current ? projects[projectId] : undefined; },
     task: async (id: string, projectId?: string) => { log.push({ name: 'task', args: [id, projectId] }); return Object.values(projects).flat().find(t => t.id === id)!; },
     createTicket: async (projectId: string, fields: Record<string, unknown>, requestId: string) => {
       log.push({ name: 'createTicket', args: [projectId, fields, requestId] });
       if (!created.has(requestId)) {
-        const number = 100 + created.size, ticket = task(`${projectId}-${number}`, { ...fields, labels: (fields.labels as string[]).map(name => ({ name })) } as Partial<Task>);
+        const number = 100 + created.size, ticket = task(`${projectId}-${number}`, { ...fields, labels: (fields.labels as string[]).map(name => ({ name })) } as Partial<Ticket>);
         created.set(requestId, ticket); projects[projectId].push(ticket);
       }
       return { id: created.get(requestId)!.id };
@@ -109,7 +110,7 @@ function fixture(t: TestContext) {
     updateTicket: async (...args: unknown[]) => {
       log.push({ name: 'updateTicket', args });
       const [projectId, id, , changes] = args as [string, string, number, Record<string, unknown>], list = projects[projectId] ?? [], at = list.findIndex(t => t.id === id);
-      if (at >= 0) list[at] = { ...list[at], ...changes, ...changes.labels ? { labels: (changes.labels as string[]).map(name => ({ name })) } : {}, version: ++version } as Task;
+      if (at >= 0) list[at] = { ...list[at], ...changes, ...changes.labels ? { labels: (changes.labels as string[]).map(name => ({ name })) } : {}, version: ++version } as Ticket;
       return {};
     },
     addComment: async (...args: unknown[]) => { log.push({ name: 'addComment', args }); return {}; },
@@ -139,16 +140,16 @@ test('config validates inboxes', t => {
   const dir = mkdtempSync(join(tmpdir(), 'factory-triage-config-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const valid = baseConfig(dir, dir), [tal, oth] = valid.projects;
   const parsed = configSchema.parse(valid);
-  assert.deepEqual(parsed.projects.map(p => p.inbox), [{ kanvilId: 'TALIN', label: 'intake' }, { kanvilId: 'OTHIN', label: 'report' }]);
+  assert.deepEqual(parsed.projects.map(p => p.inbox), [{ trackerProjectId: 'TALIN', label: 'intake' }, { trackerProjectId: 'OTHIN', label: 'report' }]);
   assert.deepEqual(configSchema.parse({ ...valid, projects: [project('TAL', dir)], triage: undefined }).projects[0].inbox, undefined, 'zero inboxes need no triage section');
   const rejects = (projects: unknown[], message: RegExp, extra: Record<string, unknown> = {}) => assert.throws(() => configSchema.parse({ ...valid, projects, ...extra }), message);
-  rejects([{ ...tal, inbox: { kanvilId: 'OTH' } }, oth], /An inbox project cannot also be a delivery project/);
-  rejects([tal, { ...oth, inbox: { kanvilId: 'TALIN' } }], /Each inbox can feed only one project/);
+  rejects([{ ...tal, inbox: { trackerProjectId: 'OTH' } }, oth], /An inbox project cannot also be a delivery project/);
+  rejects([tal, { ...oth, inbox: { trackerProjectId: 'TALIN' } }], /Each inbox can feed only one project/);
   rejects([{ ...tal, scopes: undefined }, oth], /A project with an inbox needs scopes/);
   rejects([{ ...tal, scopes: [] }, oth], /A project with an inbox needs scopes/);
   rejects([tal, oth], /Inboxes need triage.promptFile/, { triage: undefined });
   rejects([{ ...tal, scopes: ['app', 'app'] }, oth], /Scopes must be unique/);
-  rejects([{ ...tal, inbox: [{ kanvilId: 'TALIN' }, { kanvilId: 'X' }] }, oth], /expected object/);
+  rejects([{ ...tal, inbox: [{ trackerProjectId: 'TALIN' }, { trackerProjectId: 'X' }] }, oth], /expected object/);
   assert.throws(() => configSchema.parse({ ...valid, triage: { ...valid.triage, sourceProjectId: 'TALIN' } }));
   assert.equal(configSchema.parse(valid).triage!.concurrency, 3);
   assert.equal(configSchema.parse(valid).triage!.quotaReservePercent, 5);
@@ -158,11 +159,11 @@ test('config validates inboxes', t => {
 });
 
 test('only open, untriaged reports carrying the inbox label are triaged', () => {
-  const inbox = { kanvilId: 'TALIN', label: 'intake' };
+  const inbox = { trackerProjectId: 'TALIN', label: 'intake' };
   assert.equal(needsTriage(task('TALIN-1', { labels: [{ name: 'intake' }] }), inbox), true);
   assert.equal(needsTriage(task('TALIN-1'), inbox), false);
   assert.equal(needsTriage(task('TALIN-1', { labels: [{ name: 'report' }] }), inbox), false);
-  assert.equal(needsTriage(task('TALIN-1', { labels: [{ name: 'report' }] }), { kanvilId: 'TALIN', label: 'report' }), true);
+  assert.equal(needsTriage(task('TALIN-1', { labels: [{ name: 'report' }] }), { trackerProjectId: 'TALIN', label: 'report' }), true);
   assert.equal(needsTriage(task('TALIN-1', { labels: [{ name: 'intake' }, { name: 'triaged' }] }), inbox), false);
   assert.equal(needsTriage(task('TALIN-1', { labels: [{ name: 'intake' }, { name: 'triage-failed' }] }), inbox), false);
   assert.equal(needsTriage(task('TAL-1', { labels: [{ name: 'intake' }] }), inbox), false);
@@ -270,7 +271,7 @@ test('triage fills three slots and refills a settled slot while its siblings are
   const comment = f.kanvil.addComment;
   let admissions = 0, admitting = false, completed = 0;
   const reservations: number[] = [];
-  const states: Task[][] = [];
+  const states: Ticket[][] = [];
   f.kanvil.addComment = async (...args) => {
     const at = reports.findIndex(r => r.id === args[1]);
     if (at === 0) arrived.resolve();
@@ -311,7 +312,7 @@ for (const stop of ['quota refusal', 'cancellation', 'admission error']) test(`$
   const arrived = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const comment = f.kanvil.addComment;
   f.kanvil.addComment = async (...args) => { arrived.resolve(); await release.promise; return comment(...args); };
-  const states: Task[][] = [];
+  const states: Ticket[][] = [];
   let admissions = 0, completed = 0;
   const pending = triagePass(f.c, f.store, f.kanvil, { command: join(f.bin, 'claude'), signal: controller.signal,
     onRun: running => states.push(running), budget: async () => {
@@ -392,7 +393,7 @@ test('queue status comes from the live projections with zero requests', async t 
   f.store.set('triageStreams', JSON.stringify(rows));
   const status = triageRows(f.c, f.store as never, now);
   assert.deepEqual(status.map(r => [r.inboxId, r.untriaged, r.oldestAgeSeconds]), [['TALIN', 2, 86_400 * 2], ['OTHIN', 0, null]]);
-  const single = configSchema.parse({ ...baseConfig(f.dir, f.dir), projects: [project('OTH', f.dir, { scopes: ['api'], inbox: { kanvilId: 'OTHIN', label: 'report' } })] });
+  const single = configSchema.parse({ ...baseConfig(f.dir, f.dir), projects: [project('OTH', f.dir, { scopes: ['api'], inbox: { trackerProjectId: 'OTHIN', label: 'report' } })] });
   assert.deepEqual(triageRows(single, f.store as never, now).map(r => r.inboxId), ['OTHIN']);
 });
 
@@ -592,7 +593,7 @@ test('doctor canary fails when the CLI reads outside the snapshot or runs a shel
 
 test('the Kanvil client exposes no projection while not synchronized and writes with request IDs', async t => {
   process.env.KANVIL_API_KEY ??= 'test-key';
-  const kanvil = new Kanvil({ url: 'https://kanvil.example.test', workspaceId: 'workspace' });
+  const kanvil = new Kanvil({ kind: 'kanvil', url: 'https://kanvil.example.test', workspaceId: 'workspace' });
   assert.equal(kanvil.cachedTickets('TALIN'), undefined);
   const sent: { url: string; method?: string; body: unknown }[] = [];
   t.mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => { sent.push({ url: String(url), method: init.method, body: JSON.parse(String(init.body)) }); return new Response('{}', { status: 200 }); });
@@ -644,7 +645,7 @@ const safe = reply({ safe: true, reason: 'A normal code change.' });
 const pass = (f: ReturnType<typeof fixture>, extra: Parameters<typeof triagePass>[3] = {}, c = f.c) => triagePass(c, f.store, f.kanvil, { command: join(f.bin, 'claude'), ...extra });
 const named = (f: ReturnType<typeof fixture>, name: string) => writes(f.log).filter(e => e.name === name) as { args: unknown[] }[];
 const current = (f: ReturnType<typeof fixture>, key: string) => Object.values(f.projects).flat().find(t => t.key === key)!;
-const labelsOf = (t: Task) => (t.labels ?? []).map(l => l.name);
+const labelsOf = (t: Ticket) => (t.labels ?? []).map(l => l.name);
 
 test('an actionable, confirmed bug becomes one templated, factory-ready ticket and closes its report', async t => {
   const f = fixture(t);
@@ -861,7 +862,7 @@ test('Triage now runs one pass past the pause and reserve; the next automatic pa
   const provider = () => quotaProvider(new Date(Date.now() - 1000).toISOString(), 97);
   Object.assign(internal, { store, t3: { providers: async () => [provider()], provider: async () => provider(), peekProvider: () => undefined } });
   t.mock.method(internal, 'configure', () => paused);
-  t.mock.method(internal, 'ensureKanvil', async () => f.kanvil);
+  t.mock.method(internal, 'ensureTracker', async () => f.kanvil);
   t.mock.method(internal, 'publishWork', () => {});
   const path = process.env.PATH;
   process.env.PATH = `${f.bin}:${path}`;
@@ -1138,7 +1139,7 @@ test('the Triage page gets each promoted ticket from the target projection, star
   assert.equal(results(f.c)[0].promotedTicket?.listed, false, 'a queued run or chain for the ticket takes it off the list');
   plans = [{ state: 'cancelled', target: { id: created.id } }];
   assert.equal(results(f.c)[0].promotedTicket?.listed, true, 'a cancelled one lists it again');
-  const tal = f.c.projects.findIndex(p => p.kanvilId === 'TAL'), withProject = (changes: object) => ({ ...f.c, projects: f.c.projects.map((p, i) => i === tal ? { ...p, ...changes } : p) });
+  const tal = f.c.projects.findIndex(p => p.trackerProjectId === 'TAL'), withProject = (changes: object) => ({ ...f.c, projects: f.c.projects.map((p, i) => i === tal ? { ...p, ...changes } : p) });
   assert.equal(results(withProject({ enabled: false }))[0].promotedTicket?.unavailable, null, 'automatic work off still lets the ticket start');
   assert.match(results(withProject({ readyStatuses: ['backlog'] }))[0].promotedTicket?.unavailable ?? '', /^Ticket is \w+; it must be in backlog$/);
   assert.equal(results(withProject({ readyStatuses: ['backlog'] }))[0].promotedTicket?.listed, false, 'a ticket outside the ready statuses leaves the list');
@@ -1247,7 +1248,7 @@ test('backfill: an actionable report without saved triage output is triaged agai
 test('promotion settings validate: a non-negative integer or null', t => {
   const dir = mkdtempSync(join(tmpdir(), 'factory-promotion-config-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const valid = baseConfig(dir, dir), [tal, oth] = valid.projects;
-  const withInbox = (inbox: Record<string, unknown>) => ({ ...valid, projects: [{ ...tal, inbox: { kanvilId: 'TALIN', ...inbox } }, oth] });
+  const withInbox = (inbox: Record<string, unknown>) => ({ ...valid, projects: [{ ...tal, inbox: { trackerProjectId: 'TALIN', ...inbox } }, oth] });
   for (const limit of [null, 0, 3]) assert.equal(configSchema.parse(withInbox({ maxPromotionsPerDay: limit })).projects[0].inbox!.maxPromotionsPerDay, limit);
   for (const limit of [-1, 1.5, '2']) assert.throws(() => configSchema.parse(withInbox({ maxPromotionsPerDay: limit })), (error: Error & { issues?: { path: unknown[] }[] }) =>
     JSON.stringify(error.issues?.[0].path) === JSON.stringify(['projects', 0, 'inbox', 'maxPromotionsPerDay']));
@@ -1300,7 +1301,7 @@ test("the intake's own hold does not stop promotion; any other hold does", async
 // Kanvil's 409: someone wrote the inbox ticket while triage ran, so the run's version is stale.
 const conflict = (code = 'version_conflict') => Object.assign(new Error(`Kanvil request failed (HTTP 409, ${code})`), { status: 409, code });
 /** The next `count` inbox updates find the ticket edited by `edit` since it was read, and fail with a 409 (or `error`). */
-const conflictOn = (f: ReturnType<typeof fixture>, key: string, edit: (t: Task) => Partial<Task>, count = 1, error: () => Error = conflict) => {
+const conflictOn = (f: ReturnType<typeof fixture>, key: string, edit: (t: Ticket) => Partial<Ticket>, count = 1, error: () => Error = conflict) => {
   const update = f.kanvil.updateTicket;
   f.kanvil.updateTicket = async (...args) => {
     const [projectId, id, expected] = args, at = f.projects[projectId]?.findIndex(t => t.id === id) ?? -1;
@@ -1313,7 +1314,7 @@ const conflictOn = (f: ReturnType<typeof fixture>, key: string, edit: (t: Task) 
     return update(...args);
   };
 };
-const seen = (t: Task) => ({ labels: [...t.labels!, { name: 'seen' }] });
+const seen = (t: Ticket) => ({ labels: [...t.labels!, { name: 'seen' }] });
 
 test('an owner decision is dropped when the report left the inbox after the projection was read', async t => {
   const f = fixture(t), failed = { labels: [{ name: 'intake' }, { name: 'triage-failed' }] };
@@ -1421,7 +1422,7 @@ test('a promotion outcome is not written onto a report whose text changed meanwh
 
 // Stale pass reads ---------------------------------------------------------------
 // A pass that starts straight after another pass's writes can read the inbox before it shows them.
-const staleInbox = (f: ReturnType<typeof fixture>, stale: Task[]) => {
+const staleInbox = (f: ReturnType<typeof fixture>, stale: Ticket[]) => {
   const tasks = f.kanvil.tasks;
   f.kanvil.tasks = async (...args) => { const live = await tasks(...args); return args[0] === 'TALIN' ? stale : live; };
 };

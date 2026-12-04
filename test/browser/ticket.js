@@ -22,7 +22,7 @@ const detail = (key, extra = {}) => ({
 });
 const ticket = (n) => ({ id: `id-APP-${n}`, key: `APP-${n}`, title: `Synthetic ticket APP-${n}`, projectId: "p", priority: "high", difficulty: "med", labels: [] });
 const state = {
-  config: { enabled: false, concurrency: { claude: 1, codex: 1 }, models: [], kanvil: { url: "https://tracker.example", workspaceId: "w" }, projects: [{ kanvilId: "p", key: "APP", name: "Example", enabled: true }] },
+  config: { enabled: false, concurrency: { claude: 1, codex: 1 }, models: [], tracker: { kind: "kanvil", url: "https://tracker.example", workspaceId: "w" }, projects: [{ trackerProjectId: "p", key: "APP", name: "Example", enabled: true }] },
   status: {
     jobs: [{ id: "run-1", label: "APP-1", taskId: "id-APP-1", projectId: "p", state: "complete", createdAt: ago(300), completedAt: ago(200), thread: { title: "Earlier run" } }],
     journal: [], upNext: { at: ago(1), tickets: [ticket(1), ticket(2), ticket(3)], held: [{ key: "APP-4", reason: "No difficulty set" }] },

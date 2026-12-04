@@ -60,7 +60,8 @@ test('commands reach the running scheduler over its socket and fall back without
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { configSchema, loadConfig } from '../src/config.ts';
-import { T3, Kanvil } from '../src/clients.ts';
+import { T3 } from '../src/clients.ts';
+import { Kanvil } from '../src/kanvil.ts';
 import { FactoryService } from '../src/service.ts';
 import { publicStopCommand, v2Projection, v2Thread } from './v2-fixture.ts';
 import { Store, type Job } from '../src/store.ts';
@@ -73,7 +74,7 @@ const deferred = () => { let resolve!: () => void; const promise = new Promise<v
 
 for (const model of ['sol', 'auto']) for (const afterOwnership of [false, true]) test(`manual expiry at the durable launch boundary: model=${model}, ownership=${afterOwnership}`, async t => {
   const f = dispatchFixture(t), service = new FactoryService(process.env.T3_FACTORY_CONFIG!), internal = service as any;
-  Object.assign(internal, { store: f.store, stateDir: f.c.stateDir, t3: f.t3, kanvil: Promise.resolve(f.kanvil), t3Settings: JSON.stringify(f.c.t3), kanvilSettings: JSON.stringify(f.c.kanvil) });
+  Object.assign(internal, { store: f.store, stateDir: f.c.stateDir, t3: f.t3, tracker: Promise.resolve(f.kanvil), t3Settings: JSON.stringify(f.c.t3), trackerSettings: JSON.stringify(f.c.tracker) });
   for (const method of ['scheduleCleanup', 'scheduleCollection', 'scheduleInventory']) t.mock.method(internal, method, () => {});
   const entered = deferred(), release = deferred();
   if (!afterOwnership) f.hooks.quota = async refresh => { if (refresh) { entered.resolve(); await release.promise; } };
@@ -130,9 +131,9 @@ async function maintenanceFixture(t: import('node:test').TestContext) {
     models: [{ id: 'sol', name: 'Sol', model: { instanceId: 'codex', model: 'gpt-6.1-sol' } }],
     quota: { maxAgeSeconds: 300, claude: { fiveHour: budget, weekly: budget, fable: budget }, codex: { weekly: budget } },
     runtimeMode: 'full-access', stateDir: join(dir, 'state'), t3: { url: 'http://127.0.0.1:3773', credentialFile: join(dir, 'unused') },
-    kanvil: { url: 'https://kanvil.example.test', workspaceId: 'workspace' },
+    tracker: { kind: 'kanvil', url: 'https://kanvil.example.test', workspaceId: 'workspace' },
     discovery: { promptFile: join(dir, 'prompt'), emptyCooldownHours: 24 }, factorySkill: join(dir, 'skill'),
-    projects: [{ name: 'FIX', key: 'FIX', enabled: true, kanvilId: 'FIX', t3Id: 'FIX', repoPath: dir, githubRepo: 'fixture/FIX', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
+    projects: [{ name: 'FIX', key: 'FIX', enabled: true, trackerProjectId: 'FIX', t3Id: 'FIX', repoPath: dir, githubRepo: 'fixture/FIX', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
   });
   const path = join(dir, 'config.jsonc'); writeFileSync(path, JSON.stringify(c));
   const thread = v2Thread({ id: 'completed', projectId: 'FIX', status: 'completed', activeRunId: null, updatedAt: '2026-01-01T00:00:00Z', latestUserMessageAt: '2026-01-01T00:00:00Z', latestRunCompletedAt: '2026-01-01T00:00:00Z', worktreePath: null });
@@ -250,7 +251,7 @@ for (const options of [{ manual: true }, { manual: true, model: 'sol' }, { dryRu
       store.save(f.job);
       store.save({ ...f.job, id: 'reporting', threadId: f.thread.id, state: 'running', completedAt: null });
       writeFileSync(f.job.reportPath, JSON.stringify({ jobId: 'reporting', status: 'awaiting-human', reason: 'Needs a verdict', prUrls: [] }));
-      await cycle(f.c, store, options, { t3: new T3(f.c.t3), kanvil: new Kanvil(f.c.kanvil) });
+      await cycle(f.c, store, options, { t3: new T3(f.c.t3), tracker: new Kanvil(f.c.tracker) });
       assert.equal(!!store.job(f.job.id)?.workspaceCleanedAt, Object.keys(options).length === 0, 'only ordinary once performs cleanup inline');
       assert.equal(store.job('reporting')?.state, 'manual' in options ? 'running' : 'waiting', 'manual starts leave unrelated reconciliation to its independent worker');
     } finally { store.close(); rmSync(f.dir, { recursive: true, force: true }); }

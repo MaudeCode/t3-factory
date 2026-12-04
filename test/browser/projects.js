@@ -5,13 +5,13 @@ import * as store from '../../web/lib/store.js';
 import { navigate } from '../../web/lib/router.js';
 import { App } from '../../web/views/App.js';
 import { checkTimesFollowClock } from './search.js';
-const project = (over) => ({ name: 'Example app', key: 'APP', kanvilId: 'app-project', t3Id: 'app-project', enabled: true, repoPath: '/example/app', githubRepo: 'example/app', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'], priorityLabels: [], labelLimits: {}, upstreams: [], ...over });
+const project = (over) => ({ name: 'Example app', key: 'APP', trackerProjectId: 'app-project', t3Id: 'app-project', enabled: true, repoPath: '/example/app', githubRepo: 'example/app', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'], priorityLabels: [], labelLimits: {}, upstreams: [], ...over });
 const initial = {
   enabled: false, concurrency: { claude: 2, codex: 6 }, models: [], pollSeconds: 60, idleMinutes: 30, monitoringTimeoutMinutes: 30, maxWaitingPRs: null,
-  kanvil: { url: 'https://tracker.example.test', workspaceId: 'workspace' }, discovery: { emptyCooldownHours: 24, promptFile: '/example/discovery.md' },
+  tracker: { kind: "kanvil", url: 'https://tracker.example.test', workspaceId: 'workspace' }, discovery: { emptyCooldownHours: 24, promptFile: '/example/discovery.md' },
   projects: [
     project({ priorityLabels: [['user-report', 'sec'], ['agent-compat']], labelLimits: { app: 2 }, upstreams: [{ name: 'Framework', repo: 'example/framework', prereleases: false, firstBase: 'v1' }] }),
-    project({ name: 'Library', key: 'LIB', kanvilId: 'lib-project', t3Id: 'lib-project', repoPath: '/example/lib', githubRepo: 'example/lib', enabled: false }),
+    project({ name: 'Library', key: 'LIB', trackerProjectId: 'lib-project', t3Id: 'lib-project', repoPath: '/example/lib', githubRepo: 'example/lib', enabled: false }),
   ],
 };
 const ticket = (n, labels, priority = 'low') => ({ id: `t${n}`, key: `APP-${n}`, title: `Ticket ${n}`, projectId: 'app-project', difficulty: 'med', priority, labels, after: [], model: null, modelId: null });
@@ -21,7 +21,7 @@ const discovery = [{ projectId: 'app-project', lastAt: new Date(Date.now() - 3 *
 const state = () => ({ config: saved, status: { jobs: [], journal: [], upNext, discovery } });
 window.fetch = async (url, init) => {
   if (url === '/api/config' && init?.method === 'POST') { const input = JSON.parse(init.body); writes.push(input); saved = structuredClone(input.config); return Response.json({ ok: true }); }
-  if (url === '/api/sources') return Response.json({ t3: [{ id: 'app-project', title: 'Example app', workspaceRoot: '/example/app' }, { id: 'lib-project', title: 'Library', workspaceRoot: '/example/lib' }, { id: 'second-t3', title: 'Second app', workspaceRoot: '/example/second' }], kanvil: {
+  if (url === '/api/sources') return Response.json({ t3: [{ id: 'app-project', title: 'Example app', workspaceRoot: '/example/app' }, { id: 'lib-project', title: 'Library', workspaceRoot: '/example/lib' }, { id: 'second-t3', title: 'Second app', workspaceRoot: '/example/second' }], tracker: { name: "Ledger",
     workspaces: [{ id: 'workspace', name: 'First workspace' }, { id: 'other', name: 'Other workspace' }, { id: 'empty', name: 'Empty workspace' }],
     projects: [{ id: 'app-project', workspaceId: 'workspace', name: 'Example app', slug: 'APP' }, { id: 'lib-project', workspaceId: 'workspace', name: 'Library', slug: 'LIB' }, { id: 'second-project', workspaceId: 'other', name: 'Second app', slug: 'SEC' }],
     columns: { 'second-project': [{ slug: 'todo', name: 'To do', isFinal: false }, { slug: 'done', name: 'Done', isFinal: true }] }, labels: ['agent-compat', 'app', 'perf', 'sec', 'software-factory-ready', 'user-report', 'web'] } });
@@ -95,37 +95,37 @@ async function run() {
 }
 async function workspaces() {
   await show('Setup');
-  assert(root.querySelector('[aria-label="Kanvil workspace: First workspace"]'), 'legacy mappings use the configured default workspace');
-  await pick('Kanvil workspace', 'Other workspace');
-  const projectPicker = root.querySelector('[role="combobox"][aria-label^="Kanvil project:"]');
+  assert(root.querySelector('[aria-label="Ledger workspace: First workspace"]'), 'legacy mappings use the configured default workspace');
+  await pick('Ledger workspace', 'Other workspace');
+  const projectPicker = root.querySelector('[role="combobox"][aria-label^="Ledger project:"]');
   projectPicker.click(); await pause();
   const choices = [...root.querySelectorAll('.select [role="option"]')].map(el => el.textContent.trim());
   assert(choices.includes('Second app (SEC)') && !choices.includes('Example app (APP)') && !choices.includes('Library (LIB)'), 'project choices belong to the selected workspace');
   key(projectPicker, 'Escape'); await pause();
-  await pick('Kanvil project', 'Second app (SEC)');
+  await pick('Ledger project', 'Second app (SEC)');
   await store.actions.save(); await mount();
-  assert(store.config.value.projects[0].kanvilWorkspaceId === 'other' && root.querySelector('[aria-label="Kanvil workspace: Other workspace"]') && root.querySelector('[aria-label="Kanvil project: Second app (SEC)"]'), 'relinked project and workspace survive Save/reload');
+  assert(store.config.value.projects[0].trackerWorkspaceId === 'other' && root.querySelector('[aria-label="Ledger workspace: Other workspace"]') && root.querySelector('[aria-label="Ledger project: Second app (SEC)"]'), 'relinked project and workspace survive Save/reload');
   await show('Setup');
   root.querySelector('[aria-label="Add project"]').click(); await pause();
   const dialog = root.querySelector('dialog[open]');
   const bounds = dialog.getBoundingClientRect(), footer = dialog.querySelector('.dialog-actions').getBoundingClientRect();
   assert(footer.top >= bounds.top && footer.bottom <= bounds.bottom && footer.bottom <= innerHeight, 'Add project actions remain fully visible at the short viewport');
-  const dialogProject = dialog.querySelector('[role="combobox"][aria-label^="Kanvil project:"]');
+  const dialogProject = dialog.querySelector('[role="combobox"][aria-label^="Ledger project:"]');
   dialogProject.scrollIntoView({ block: 'nearest' }); await pause();
   const projectBounds = dialogProject.getBoundingClientRect(), visibleFooter = dialog.querySelector('.dialog-actions').getBoundingClientRect();
   assert(projectBounds.top >= bounds.top && projectBounds.bottom <= visibleFooter.top && visibleFooter.bottom <= bounds.bottom, 'scrolling reveals the project control without hiding the dialog actions');
   await pick('T3 project', 'Second app', dialog);
-  await pick('Kanvil workspace', 'Other workspace', dialog);
-  await pick('Kanvil project', 'Second app (SEC)', dialog);
-  await pick('Kanvil workspace', 'Empty workspace', dialog);
-  assert(dialog.querySelector('[aria-label="Kanvil project: No projects available"]'), 'switching to an empty workspace clears the previous project selection');
-  await pick('Kanvil workspace', 'Other workspace', dialog);
-  await pick('Kanvil project', 'Second app (SEC)', dialog);
+  await pick('Ledger workspace', 'Other workspace', dialog);
+  await pick('Ledger project', 'Second app (SEC)', dialog);
+  await pick('Ledger workspace', 'Empty workspace', dialog);
+  assert(dialog.querySelector('[aria-label="Ledger project: No projects available"]'), 'switching to an empty workspace clears the previous project selection');
+  await pick('Ledger workspace', 'Other workspace', dialog);
+  await pick('Ledger project', 'Second app (SEC)', dialog);
   [...dialog.querySelectorAll('button')].find(b => b.textContent === 'Add project').click(); await pause();
   const added = store.config.value.projects.at(-1);
-  assert(added.kanvilId === 'second-project' && added.kanvilWorkspaceId === 'other' && added.key === 'SEC' && added.doneStatuses.includes('done'), 'Add project stores workspace, identity, prefix and statuses together');
+  assert(added.trackerProjectId === 'second-project' && added.trackerWorkspaceId === 'other' && added.key === 'SEC' && added.doneStatuses.includes('done'), 'Add project stores workspace, identity, prefix and statuses together');
   await store.actions.save(); await mount(); store.selectedProject.value = 2; await pause();
-  assert(root.querySelector('[aria-label="Kanvil workspace: Other workspace"]') && root.querySelector('[aria-label="Kanvil project: Second app (SEC)"]'), 'added mapping survives Save/reload');
+  assert(root.querySelector('[aria-label="Ledger workspace: Other workspace"]') && root.querySelector('[aria-label="Ledger project: Second app (SEC)"]'), 'added mapping survives Save/reload');
   assert(document.documentElement.scrollWidth <= innerWidth, 'workspace and project controls stay within the viewport');
   return { passed: true, viewport: [innerWidth, innerHeight] };
 }
@@ -135,6 +135,6 @@ const params = new URLSearchParams(location.search);
 show(params.get('view') ?? 'Scheduling').then(async () => {
   if (params.has('add')) {
     root.querySelector('[aria-label="Add project"]').click(); await pause();
-    await pick('Kanvil workspace', 'Other workspace', root.querySelector('dialog[open]'));
+    await pick('Ledger workspace', 'Other workspace', root.querySelector('dialog[open]'));
   }
 });

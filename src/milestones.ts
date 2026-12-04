@@ -77,7 +77,7 @@ export function milestoneHooks(store: Store, config: () => Config, publicOrigin:
     const current = config();
     if (current.t3.milestones === false || new URL(current.t3.url).origin !== origin) return { status: 410 };
     const job = store.jobForThread(event.threadId);
-    if (job && current.projects.some(p => p.kanvilId === job.projectId && p.t3Id === event.projectId)) {
+    if (job && current.projects.some(p => p.trackerProjectId === job.projectId && p.t3Id === event.projectId)) {
       if (event.type === 'thread.needs_input') {
         store.recordInput(job, event.requestId, event.kind, event.occurredAt, event.id);
       } else {

@@ -7,7 +7,7 @@ import { App } from "../../web/views/App.js";
 
 const state = {
   version: "v0.5.1",
-  config: { enabled: false, concurrency: { claude: 1, codex: 1 }, models: [], projects: [{ kanvilId: "p", key: "APP", name: "Example", enabled: true }, { kanvilId: "f", key: "T3F", name: "Factory", enabled: true }, { kanvilId: "off", key: "OFF", name: "Disabled", enabled: false }], kanvil: { url: "https://tracker.example", workspaceId: "w" } },
+  config: { enabled: false, concurrency: { claude: 1, codex: 1 }, models: [], projects: [{ trackerProjectId: "p", key: "APP", name: "Example", enabled: true }, { trackerProjectId: "f", key: "T3F", name: "Factory", enabled: true }, { trackerProjectId: "off", key: "OFF", name: "Disabled", enabled: false }], tracker: { kind: "kanvil", url: "https://tracker.example", workspaceId: "w" } },
   status: { jobs: [], journal: [] },
 };
 const pause = () => new Promise(resolve => setTimeout(resolve, 60));

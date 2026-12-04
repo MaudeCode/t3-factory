@@ -27,8 +27,8 @@ export function RunFilters({ rows, filters, query, onFilters, onQuery, providers
     const picked = (key) => selection[key] ?? [];
     const tags = [...new Set([...picked("tags"), ...picked("tagsNot"), ...rows.filter(row => matchesRunFilters(row, { projects: picked("projects") })).flatMap(row => row.labels ?? [])])].sort();
     const tagOptions = tags.map(tag => [tag, tag]);
-    const projectOptions = config.value.projects.filter(p => !picked("tags").length || picked("projects").includes(p.kanvilId) || rows.some(row => row.projectId === p.kanvilId && matchesRunFilters(row, { tags: picked("tags"), tagMode: Array.isArray(selection.tagMode) ? selection.tagMode[0] : selection.tagMode, tagsNot: picked("tagsNot") })));
-    return { sessionOptions, tagOptions, projectOptions: projectOptions.map(p => [p.kanvilId, p.name]) };
+    const projectOptions = config.value.projects.filter(p => !picked("tags").length || picked("projects").includes(p.trackerProjectId) || rows.some(row => row.projectId === p.trackerProjectId && matchesRunFilters(row, { tags: picked("tags"), tagMode: Array.isArray(selection.tagMode) ? selection.tagMode[0] : selection.tagMode, tagsNot: picked("tagsNot") })));
+    return { sessionOptions, tagOptions, projectOptions: projectOptions.map(p => [p.trackerProjectId, p.name]) };
   }
   const { sessionOptions, tagOptions, projectOptions } = catalog(filters);
   const difficulties = [["low", "Low"], ["med", "Medium"], ["high", "High"]];
@@ -227,7 +227,7 @@ export function RunDetail({ id, embedded }) {
     ${waiting && !answered && html`<p class="callout">${job.thread?.pending ? `T3 ${PENDING_KINDS[job.thread.pending] ?? `is waiting: ${job.thread.pending}`}. ` : ""}${job.reason}</p>`}
     <${Facts}
       items=${[
-        ["Run", project ? html`${kind.replace(` in ${project.name}`, "")} in <a href=${projectLink(c, project.kanvilId)} target="_blank" rel="noopener noreferrer">${project.name}</a>` : kind],
+        ["Run", project ? html`${kind.replace(` in ${project.name}`, "")} in <a href=${projectLink(c, project.trackerProjectId)} target="_blank" rel="noopener noreferrer">${project.name}</a>` : kind],
         ["Model", html`<${Icon} name=${providerIcon(providerOf(job))} label=${providerName(providerOf(job))} /> ${modelName(c, job)} <span class="muted mono">${job.modelSelection?.model}</span>`],
         ["Why this model", job.modelReason],
         ["Difficulty", job.difficulty && difficultyLabel(job.difficulty)],

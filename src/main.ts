@@ -14,7 +14,9 @@ import { dismissSessionTicket } from './session-tickets.ts';
 import { saveSettings, editConfig } from './settings.ts';
 import type { CycleOptions } from './scheduler.ts';
 import { z, ZodError } from 'zod';
-import { T3, Kanvil } from './clients.ts';
+import { T3 } from './clients.ts';
+import type { Tracker } from './tracker.ts';
+import { openTracker } from './trackers.ts';
 import { ticketDetail, epicDetail } from './ticket-detail.ts';
 import { createFactoryWeb, runFactory, webSettings } from './web.ts';
 import { Tokens } from './tokens.ts';
@@ -135,7 +137,7 @@ if (command === 'web') {
   const result = await callControl(c.stateDir, { type: 'cleanup-cancel', inspectionId: z.uuid().parse(process.argv[3]) });
   console.log(JSON.stringify(result?.data ?? { cancelled: false }));
 } else if (command === 'cleanup') {
-  let store: Store | undefined, kanvil: Kanvil | undefined;
+  let store: Store | undefined, tracker: Tracker | undefined;
   try {
     const input = cleanupRequestSchema.parse(JSON.parse(readFileSync(0, 'utf8'))), c = loadConfig(configPath);
     const forwarded = await callControl(c.stateDir, { type: 'cleanup', input, operator: process.argv[3] });
@@ -143,11 +145,11 @@ if (command === 'web') {
     else {
       store = new Store(c.stateDir);
       if (!store.claim()) throw new Error('Scheduler owns this state directory but is not answering; cleanup refused');
-      const lazy = { task: async (id: string) => { if (!kanvil) { kanvil = new Kanvil(c.kanvil, c.projects); await kanvil.connect(); } return kanvil.task(id); } } as Kanvil;
+      const lazy = { task: async (id: string) => { if (!tracker) { tracker = openTracker(c); await tracker.connect(); } return tracker.task(id); } } as Tracker;
       console.log(JSON.stringify(await manageCleanup(c, store, new T3(c.t3), lazy, input, process.argv[3] ?? 'local CLI operator')));
     }
   } catch (e) { console.error(safeError(e)); process.exitCode = 1; }
-  finally { await kanvil?.close().catch(() => {}); store?.close(); }
+  finally { await tracker?.close().catch(() => {}); store?.close(); }
 } else if (command === 'job-stop') {
   // The running scheduler stops the thread and reconciles at once; otherwise stop it here and leave reconciliation to the next pass.
   try {
@@ -164,7 +166,7 @@ if (command === 'web') {
 } else if (command === 'job-dismiss') {
   // The running scheduler dismisses through its writer. Without one, this process claims the state directory first;
   // a request the scheduler took and never answered is reported, never repeated here.
-  let store: Store | undefined, kanvil: Kanvil | undefined;
+  let store: Store | undefined, tracker: Tracker | undefined;
   try {
     const c = loadConfig(configPath), owner = commandFor(process.argv.slice(2));
     if (owner?.type !== 'job-dismiss') throw new Error('Usage: t3-factory job-dismiss JOB_ID [--reset-ticket]');
@@ -173,11 +175,11 @@ if (command === 'web') {
     else {
       store = new Store(c.stateDir);
       if (!store.claim()) throw new Error('Scheduler owns this state directory but is not answering; dismissal refused');
-      const connect = async () => { if (!kanvil) { kanvil = new Kanvil(c.kanvil, c.projects); await kanvil.connect(); } return kanvil; };
+      const connect = async () => { if (!tracker) { tracker = openTracker(c); await tracker.connect(); } return tracker; };
       console.log(JSON.stringify(await dismissDeletedJob(c, store, new T3(c.t3), connect, owner.jobId, owner.resetTicket)));
     }
   } catch (e) { console.error(safeError(e)); process.exitCode = 1; }
-  finally { await kanvil?.close().catch(() => {}); store?.close(); }
+  finally { await tracker?.close().catch(() => {}); store?.close(); }
 } else if (command === 'plan-cancel') {
   try {
     const c = loadConfig(configPath);
@@ -227,13 +229,13 @@ if (command === 'web') {
     const forwarded = command === 'ticket' ? await callControl(c.stateDir, { type: 'ticket', key }) : null;
     if (forwarded) { console.log(JSON.stringify(forwarded.data)); process.exitCode = forwarded.code; }
     else {
-      const kanvil = new Kanvil(c.kanvil, c.projects);
+      const tracker = openTracker(c);
       try {
-        await kanvil.connect();
-        const detail = await (command === 'epic' ? epicDetail : ticketDetail)(c, kanvil, key);
+        await tracker.connect();
+        const detail = await (command === 'epic' ? epicDetail : ticketDetail)(c, tracker, key);
         console.log(JSON.stringify(detail ?? { notFound: true, message: `${command === 'epic' ? 'Epic' : 'Ticket'} not found` }));
         process.exitCode = detail ? 0 : 1;
-      } finally { await kanvil.close(); }
+      } finally { await tracker.close(); }
     }
   } catch (e) { console.log(JSON.stringify({ message: safeError(e) })); process.exitCode = 1; }
 } else if (command === 'mcp') {
@@ -252,25 +254,26 @@ if (command === 'web') {
     console.log(JSON.stringify({ providers: providers.filter(p => ['claudeAgent', 'codex'].includes(p.driver)).map(({ instanceId, driver, status, enabled, installed, models }) => ({ instanceId, driver, status, enabled, installed, models })) }));
   } catch (e) { console.error(safeError(e)); process.exitCode = 1; }
 } else if (command === 'sources') {
-  // Catalogs the settings pages pick from: T3 projects, Kanvil projects with their columns, and workspace labels.
-  const c = loadConfig(configPath), kanvil = new Kanvil(c.kanvil, c.projects);
+  // Catalogs the settings pages pick from: T3 projects, Tracker projects with their columns and workspace labels, under the tracker's display name.
+  const c = loadConfig(configPath), tracker = openTracker(c);
   try {
     const t3 = z.object({ projects: z.array(z.object({ id: z.string(), title: z.string(), workspaceRoot: z.string() }).passthrough()) }).parse(await new T3(c.t3).request('/api/orchestration/shell')).projects;
-    await kanvil.connect();
-    const workspaces = await kanvil.workspaces();
-    const projects = await kanvil.projects(true);
-    const labels = await kanvil.labels(projects);
-    const columns = await Promise.all(projects.map(async p => [p.id, await kanvil.columns(p.id)] as const));
+    await tracker.connect();
+    const workspaces = await tracker.workspaces();
+    const projects = await tracker.projects(true);
+    const labels = await tracker.labels(projects);
+    const columns = await Promise.all(projects.map(async p => [p.id, await tracker.columns(p.id)] as const));
     console.log(JSON.stringify({
       t3: t3.map(({ id, title, workspaceRoot }) => ({ id, title, workspaceRoot })),
-      kanvil: {
+      tracker: {
+        name: tracker.name,
         workspaces,
         projects: projects.map(p => ({ id: p.id, workspaceId: p.workspaceId, name: p.name, slug: p.slug, githubRepo: p.description?.match(/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?(?=[\s.,;)]|$)/)?.[1] ?? null })),
         columns: Object.fromEntries(columns),
         labels: labels,
       },
     }));
-  } catch (e) { console.error(safeError(e)); process.exitCode = 1; } finally { await kanvil.close().catch(() => {}); }
+  } catch (e) { console.error(safeError(e)); process.exitCode = 1; } finally { await tracker.close().catch(() => {}); }
 } else if (command === 'cowtail-test') {
   // The Settings test button: one push through the configured Cowtail source, whatever the per-event settings say.
   try {

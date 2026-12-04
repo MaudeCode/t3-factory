@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { reconcile } from '../src/scheduler.ts';
 import { Store, type Job } from '../src/store.ts';
-import type { Kanvil, T3 } from '../src/clients.ts';
+import type { T3 } from '../src/clients.ts';
+import type { Tracker } from '../src/tracker.ts';
 import type { Config } from '../src/config.ts';
 import { v2Thread } from './v2-fixture.ts';
 
@@ -42,17 +43,17 @@ case "$1 $2 $3 $4 $5" in
   *) exit 1;;
 esac
 `, { mode: 0o755 });
-    const project = { kanvilId: 'project', githubRepo: 'fixture/app', baseBranch: 'release', doneStatuses: ['done'] };
+    const project = { trackerProjectId: 'project', githubRepo: 'fixture/app', baseBranch: 'release', doneStatuses: ['done'] };
     const config = { projects: [project] } as Config;
     const job: Job = {
-      id: 'job', kind: 'kind' in scenario ? scenario.kind : 'ticket', projectId: project.kanvilId, taskId: 'task',
+      id: 'job', kind: 'kind' in scenario ? scenario.kind : 'ticket', projectId: project.trackerProjectId, taskId: 'task',
       ticketKey: 'APP-1', threadId: 'thread', messageId: 'initial', createdAt: '2026-01-01T00:00:00Z', state: 'waiting',
       lastPersonalActivity: null, completedAt: null, reason: 'Previous verification failed', prUrls: [], reportPath: join(dir, 'report.json'),
     };
     const reason = 'reason' in scenario ? scenario.reason : 'Delivered';
     writeFileSync(job.reportPath, JSON.stringify({ jobId: job.id, status: 'complete', reason, prUrls: scenario.urls }));
     store.save(job);
-    const kanvil = { task: async () => ({ status: 'done' }) } as unknown as Kanvil;
+    const kanvil = { task: async () => ({ status: 'done' }) } as unknown as Tracker;
     const thread = v2Thread({ id: job.threadId, status: 'completed' });
     await reconcile(config, store, {} as T3, kanvil, [thread], false, false);
     const saved = store.job(job.id)!;

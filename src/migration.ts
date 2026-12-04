@@ -1,11 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { Store, type Job, type SessionTicket, type SessionThread } from './store.ts';
-import type { Task } from './clients.ts';
+import type { Ticket } from './tracker.ts';
 import { refreshTicket, REPORT_VERSION } from './session-tickets.ts';
 import { importedTickets } from './imported-tickets.ts';
 export { importedTickets } from './imported-tickets.ts';
 
-export function migrateKaneoState(source: DatabaseSync, target: Store, tickets: Task[], projects: Record<string, string>) {
+export function migrateKaneoState(source: DatabaseSync, target: Store, tickets: Ticket[], projects: Record<string, string>) {
   const identities = importedTickets(tickets);
   const read = <T>(table: 'jobs' | 'session_tickets' | 'session_threads'): T[] => source.prepare(`SELECT data FROM ${table} ORDER BY rowid`).all().map(r => JSON.parse(r.data as string));
   const jobs = read<Job>('jobs'), rows = read<SessionTicket>('session_tickets'), threads = read<SessionThread>('session_threads');

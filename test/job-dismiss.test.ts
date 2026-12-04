@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configSchema } from '../src/config.ts';
 import { serveControl } from '../src/control.ts';
-import { T3, Kanvil } from '../src/clients.ts';
+import { T3 } from '../src/clients.ts';
+import { Kanvil } from '../src/kanvil.ts';
 import { FactoryService } from '../src/service.ts';
 import { Store, type Job } from '../src/store.ts';
 import { readStatus } from '../src/scheduler.ts';
@@ -53,14 +54,14 @@ async function fixture(t: TestContext) {
     quota: { maxAgeSeconds: 300, claude: { fiveHour: { reservePercent: 0, minRemainingPercent: 0 }, weekly: { reservePercent: 0, minRemainingPercent: 0 }, fable: { reservePercent: 0, minRemainingPercent: 0 } }, codex: { weekly: { reservePercent: 0, minRemainingPercent: 0 } } },
     runtimeMode: 'full-access', stateDir: join(dir, 'state'), t3: { url, credentialFile }, kanvil: { url, workspaceId: 'workspace' },
     discovery: { promptFile: join(dir, 'prompt'), emptyCooldownHours: 24 }, factorySkill: join(dir, 'skill'),
-    projects: [{ name: 'FIX', key: 'FIX', enabled: true, kanvilId: 'FIX', t3Id: 'FIX', repoPath: dir, githubRepo: 'fixture/FIX', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
+    projects: [{ name: 'FIX', key: 'FIX', enabled: true, trackerProjectId: 'FIX', t3Id: 'FIX', repoPath: dir, githubRepo: 'fixture/FIX', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
   });
   const configPath = join(dir, 'config.jsonc'); writeFileSync(configPath, JSON.stringify(c));
   const previousKey = process.env.KANVIL_API_KEY; process.env.KANVIL_API_KEY = 'fixture';
   const store = new Store(c.stateDir);
   const job = (id: string, threadId: string, taskId: string | null = null): Job => ({ id, kind: 'ticket', projectId: 'FIX', taskId, ticketKey: taskId ? 'FIX-1' : null, threadId, messageId: 'm', createdAt: '2026-01-01T00:00:00Z', completedAt: null, state: 'running', reason: 'Claude is executing', lastPersonalActivity: null, reportPath: join(dir, `${id}.json`), prUrls: [], command: {} });
   const service = new FactoryService(configPath), internal = service as any;
-  Object.assign(internal, { store, stateDir: c.stateDir, t3: new T3(c.t3), kanvil: Promise.resolve(new Kanvil(c.kanvil, c.projects)), t3Settings: JSON.stringify(c.t3), kanvilSettings: JSON.stringify(c.kanvil) });
+  Object.assign(internal, { store, stateDir: c.stateDir, t3: new T3(c.t3), tracker: Promise.resolve(new Kanvil(c.tracker, c.projects)), t3Settings: JSON.stringify(c.t3), trackerSettings: JSON.stringify(c.tracker) });
   // serveControl turns a thrown command into this failure; the tests read the same result the CLI receives.
   const handle = (jobId: string, resetTicket = false) => internal.handle({ type: 'job-dismiss', jobId, resetTicket }).catch((error: Error) => ({ code: 1, data: { message: error.message } }));
   const cli = (...args: string[]) => promisify(execFile)(process.execPath, [new URL('../src/main.ts', import.meta.url).pathname, 'job-dismiss', ...args], { env: { ...process.env, NODE_NO_WARNINGS: '1', T3_FACTORY_CONFIG: configPath }, encoding: 'utf8' })

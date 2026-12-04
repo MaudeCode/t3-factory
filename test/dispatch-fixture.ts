@@ -6,7 +6,9 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { configSchema } from '../src/config.ts';
-import { T3, Kanvil, type Task } from '../src/clients.ts';
+import { T3 } from '../src/clients.ts';
+import { Kanvil } from '../src/kanvil.ts';
+import type { Ticket, Tracker } from '../src/tracker.ts';
 import { Store } from '../src/store.ts';
 import { cycle } from '../src/scheduler.ts';
 import { FactoryService } from '../src/service.ts';
@@ -34,15 +36,15 @@ export function dispatchFixture(t: TestContext, options: { liveT3?: boolean } = 
     models: [{ id: 'sol', name: 'Sol', model: { instanceId: 'codex', model: 'fixture-sol' }, automatic: true, maxDifficulty: 'high' }],
     quota: { maxAgeSeconds: 300, claude: { fiveHour: budget, weekly: budget, fable: budget }, codex: { weekly: budget } },
     stateDir: join(dir, 'state'), t3: { url: 'http://localhost', credentialFile: join(dir, 'unused') },
-    kanvil: { url: 'https://kanvil.example.test', workspaceId: 'workspace' }, factorySkill: join(dir, 'skill'),
-    projects: [{ name: 'FIX', key: 'FIX', enabled: true, kanvilId: 'FIX', t3Id: 'FIX', repoPath: repo, githubRepo: 'fixture/FIX', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
+    tracker: { kind: 'kanvil', url: 'https://kanvil.example.test', workspaceId: 'workspace' }, factorySkill: join(dir, 'skill'),
+    projects: [{ name: 'FIX', key: 'FIX', enabled: true, trackerProjectId: 'FIX', t3Id: 'FIX', repoPath: repo, githubRepo: 'fixture/FIX', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
   });
   writeFileSync(process.env.T3_FACTORY_CONFIG!, JSON.stringify(c));
-  const task = (id: string, number: number, status = 'done'): Task => ({ id, number, projectId: 'FIX', title: 'Fixture', priority: 'high', status, createdAt: '2026-01-01', labels: [{ name: 'sf' }, { name: 'med' }] });
+  const task = (id: string, number: number, status = 'done'): Ticket => ({ id, number, projectId: 'FIX', title: 'Fixture', priority: 'high', status, createdAt: '2026-01-01', labels: [{ name: 'sf' }, { name: 'med' }] });
   const tasks = [task('root', 1, 'todo'), task('blocker', 2)];
   const relations = [{ sourceTaskId: 'blocker', targetTaskId: 'root', relationType: 'blocks' }];
   const threads: Thread[] = [], calls: string[] = [], launches: unknown[] = [];
-  const store = new Store(c.stateDir), t3 = new T3(c.t3, { persistent: options.liveT3 }), kanvil = new Kanvil(c.kanvil);
+  const store = new Store(c.stateDir), t3 = new T3(c.t3, { persistent: options.liveT3 }), kanvil = new Kanvil(c.tracker);
   if (options.liveT3) { writeFileSync(c.t3.credentialFile, JSON.stringify({ token: 'fixture-token' })); t.mock.method(t3, 'socketUrl', async () => 'ws://fixture'); beforeClose.push(() => t3.close()); }
   mockLaunchConnection(t, t3);
   const hooks = {
@@ -82,13 +84,14 @@ export function dispatchFixture(t: TestContext, options: { liveT3?: boolean } = 
   }
   t.after(async () => { for (const close of beforeClose) await close(); store.close(); process.env.PATH = oldPath; if (oldConfig === undefined) delete process.env.T3_FACTORY_CONFIG; else process.env.T3_FACTORY_CONFIG = oldConfig; rmSync(dir, { recursive: true, force: true }); });
   return { c, dir, store, t3, kanvil, calls, hooks, tasks, task, relations, threads, launches, provider, beforeClose, epics,
-    run: (model = 'sol', manual = true) => cycle(c, store, manual ? { manual: true, model, ticket: 'FIX-1' } : {}, { t3, kanvil }),
+    run: (model = 'sol', manual = true) => cycle(c, store, manual ? { manual: true, model, ticket: 'FIX-1' } : {}, { t3, tracker: kanvil }),
   };
 }
 
-export function serviceFixture(t: TestContext, options: { liveT3?: boolean } = {}) {
-  const f = dispatchFixture(t, options), service = new FactoryService(process.env.T3_FACTORY_CONFIG!), internal = service as any;
-  Object.assign(internal, { store: f.store, stateDir: f.c.stateDir, t3: f.t3, kanvil: Promise.resolve(f.kanvil), t3Settings: JSON.stringify(f.c.t3), kanvilSettings: JSON.stringify(f.c.kanvil) });
+export function serviceFixture(t: TestContext, options: { liveT3?: boolean; openTracker?: () => Tracker } = {}) {
+  const f = dispatchFixture(t, options), service = new FactoryService(process.env.T3_FACTORY_CONFIG!, { openTracker: options.openTracker }), internal = service as any;
+  // A supplied tracker is opened by the service itself; otherwise the fixture's connected client stands in.
+  Object.assign(internal, { store: f.store, stateDir: f.c.stateDir, t3: f.t3, ...options.openTracker ? {} : { tracker: Promise.resolve(f.kanvil) }, t3Settings: JSON.stringify(f.c.t3), trackerSettings: JSON.stringify(f.c.tracker) });
   for (const method of ['scheduleCleanup', 'scheduleCollection', 'scheduleInventory']) t.mock.method(internal, method, () => {});
   f.beforeClose.push(async () => {
     if ('idle' in internal) await service.stop();

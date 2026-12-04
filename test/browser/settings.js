@@ -13,11 +13,11 @@ const budget = { reservePercent: 10, minRemainingPercent: 5 };
 const initial = {
   enabled: false, concurrency: { claude: 2, codex: 1 }, pollSeconds: 60, idleMinutes: 30, monitoringTimeoutMinutes: 30, maxWaitingPRs: null,
   quota: { maxAgeSeconds: 300, claude: { fiveHour: budget, weekly: budget, fable: budget }, codex: { weekly: budget } },
-  kanvil: { url: "https://tracker.example", workspaceId: "w" },
+  tracker: { kind: "kanvil", url: "https://tracker.example", workspaceId: "w" },
   models: [{ id: "m1", name: "Example model", automatic: true, maxDifficulty: "high", model: { instanceId: "codex", model: "example" } }],
   triage: { enabled: true, promptFile: "/prompts/triage.md" }, discovery: { promptFile: "/prompts/discovery.md", emptyCooldownHours: 24 }, upstream: { enabled: true, promptFile: "/prompts/review.md", checkMinutes: 360 },
   repair: { enabled: false, promptFile: "/prompts/repair.md", cooldownMinutes: 60, checkMinutes: 30 },
-  projects: [{ kanvilId: "p", key: "APP", name: "Example", enabled: true, githubRepo: "example/app", repoPath: "/repos/app", baseBranch: "main", readyStatuses: ["todo"], doneStatuses: ["done"], priorityLabels: [], labelLimits: {}, upstreams: [], repairWorkflows: ["ci.yml"], scopes: ["app"], inbox: { kanvilId: "pin", label: "intake", maxPromotionsPerDay: 10 } }],
+  projects: [{ trackerProjectId: "p", key: "APP", name: "Example", enabled: true, githubRepo: "example/app", repoPath: "/repos/app", baseBranch: "main", readyStatuses: ["todo"], doneStatuses: ["done"], priorityLabels: [], labelLimits: {}, upstreams: [], repairWorkflows: ["ci.yml"], scopes: ["app"], inbox: { trackerProjectId: "pin", label: "intake", maxPromotionsPerDay: 10 } }],
 };
 let saved, writes;
 const state = () => ({ config: saved, status: { jobs: [], journal: [], triageEnabled: true, triageStreams: [{ project: "Example", projectId: "p", inboxId: "pin", label: "intake", synchronized: true, untriaged: 0, failed: 0, running: null, promoted: 0, queued: 0, blocked: 0, needsOwner: 0, limit: 10 }], triageResults: [], triageReports: [],
@@ -44,7 +44,7 @@ function tokenServer(url, init = {}) {
 window.fetch = async (url, init) => {
   if (url.startsWith("/api/tokens")) return tokenServer(url, init);
   if (url === "/api/config" && init?.method === "POST") { const input = JSON.parse(init.body); writes.push(input); saved = structuredClone(input.config); return Response.json({ ok: true }); }
-  if (url === "/api/sources") return Response.json({ t3: [], kanvil: { projects: [], columns: {}, labels: ["app", "web"] } });
+  if (url === "/api/sources") return Response.json({ t3: [], tracker: { name: "Kanvil", projects: [], columns: {}, labels: ["app", "web"] } });
   if (url === "/api/history") return Response.json([]);
   if (url === "/api/repair/enabled" && init?.method === "POST") { saved = { ...saved, repair: { ...saved.repair, enabled: JSON.parse(init.body).enabled } }; return Response.json({ ok: true }); }
   return Response.json(state());

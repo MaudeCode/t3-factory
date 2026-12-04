@@ -74,7 +74,9 @@ export const history = signal(null); // every job, newest first, loaded on deman
 export const providers = signal([]);
 // The driver behind a provider instance, from T3's catalog once loaded; an instance named after its driver needs no catalog.
 export const instanceDriver = (instanceId) => providers.value.find((p) => p.instanceId === instanceId)?.driver ?? (instanceId === "codex" ? "codex" : "claudeAgent");
-export const sources = signal(null); // T3 projects, Kanvil projects with columns, and labels; loaded on demand
+export const sources = signal(null); // T3 projects, tracker projects with columns, and labels; loaded on demand
+// The tracker's display name from its catalog; before that loads, the configured kind, capitalized.
+export const trackerName = () => sources.value?.tracker.name ?? config.value.tracker.kind.replace(/^./, (c) => c.toUpperCase());
 export const live = signal({ enabled: false, schedule: {}, queue: true, upstream: false, repair: false, triage: false, concurrency: { claude: 1, codex: 1 } });
 export const busy = signal(false);
 export const operations = signal([]);
@@ -391,20 +393,20 @@ export const actions = {
   ensureSources: () => {
     if (!sources.value) loadSources().catch((e) => message(e.message, true));
   },
-  // A project starts from what T3 and Kanvil already know about it; everything stays editable.
-  addProject: (t3, kanvil) => {
+  // A project starts from what T3 and the tracker already know about it; everything stays editable.
+  addProject: (t3, picked) => {
     update((c) =>
       c.projects.push({
-        name: t3?.title ?? kanvil?.name ?? "New project",
+        name: t3?.title ?? picked?.name ?? "New project",
         enabled: false,
-        key: kanvil?.slug ?? "",
-        kanvilId: kanvil?.id ?? "",
-        ...(kanvil?.workspaceId ? { kanvilWorkspaceId: kanvil.workspaceId } : {}),
+        key: picked?.slug ?? "",
+        trackerProjectId: picked?.id ?? "",
+        ...(picked?.workspaceId ? { trackerWorkspaceId: picked.workspaceId } : {}),
         t3Id: t3?.id ?? "",
         repoPath: t3?.workspaceRoot ?? "",
-        githubRepo: kanvil?.githubRepo ?? repoFromPath(t3?.workspaceRoot),
+        githubRepo: picked?.githubRepo ?? repoFromPath(t3?.workspaceRoot),
         baseBranch: "main",
-        ...statusesFor(kanvil?.id),
+        ...statusesFor(picked?.id),
         priorityLabels: [],
         upstreams: [],
       }),
@@ -419,18 +421,18 @@ export const actions = {
     const t3 = sources.value?.t3.find((p) => p.id === id);
     update((c) => Object.assign(c.projects[index], { t3Id: id, repoPath: t3?.workspaceRoot ?? c.projects[index].repoPath }));
   },
-  linkKanvil: (index, id) => {
-    const kanvil = sources.value?.kanvil.projects.find((p) => p.id === id);
-    update((c) => Object.assign(c.projects[index], { kanvilId: id, kanvilWorkspaceId: kanvil?.workspaceId ?? c.projects[index].kanvilWorkspaceId ?? c.kanvil.workspaceId, key: kanvil?.slug ?? c.projects[index].key, ...statusesFor(id) }));
+  linkTracker: (index, id) => {
+    const picked = sources.value?.tracker.projects.find((p) => p.id === id);
+    update((c) => Object.assign(c.projects[index], { trackerProjectId: id, trackerWorkspaceId: picked?.workspaceId ?? c.projects[index].trackerWorkspaceId ?? c.tracker.workspaceId, key: picked?.slug ?? c.projects[index].key, ...statusesFor(id) }));
   },
   addUpstream: (project, entry) => update((c) => (c.projects[project].upstreams ??= []).push(entry)),
   setUpstream: (project, index, entry) => update((c) => (c.projects[project].upstreams[index] = entry)),
   removeUpstream: (project, index) => update((c) => c.projects[project].upstreams.splice(index, 1)),
 };
 
-// Ready is the first column, done is every final column, when the Kanvil catalog knows the project.
-export function statusesFor(kanvilId) {
-  const columns = sources.value?.kanvil.columns[kanvilId];
+// Ready is the first column, done is every final column, when the tracker catalog knows the project.
+export function statusesFor(trackerProjectId) {
+  const columns = sources.value?.tracker.columns[trackerProjectId];
   if (!columns?.length) return { readyStatuses: ["todo"], doneStatuses: ["done"] };
   const done = columns.filter((c) => c.isFinal).map((c) => c.slug);
   return { readyStatuses: [columns.find((c) => c.slug === "todo")?.slug ?? columns.find((c) => !c.isFinal)?.slug ?? columns[0].slug], doneStatuses: done.length ? done : [columns.at(-1).slug] };

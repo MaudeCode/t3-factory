@@ -8,7 +8,8 @@ import { z } from 'zod';
 import { fileURLToPath } from 'node:url';
 import { configSchema, loadConfig } from '../src/config.ts';
 import { saveSettings } from '../src/settings.ts';
-import type { T3, Kanvil } from '../src/clients.ts';
+import type { T3 } from '../src/clients.ts';
+import type { Tracker } from '../src/tracker.ts';
 import { Store, type Job } from '../src/store.ts';
 import { cycle, pendingRepairs, reconcile, repairRows, readStatus } from '../src/scheduler.ts';
 import { v2Thread } from './v2-fixture.ts';
@@ -52,17 +53,17 @@ function fixture(t: TestContext, repair: Record<string, unknown> = {}) {
     models: [{ id: 'opus', name: 'Opus', model: { instanceId: 'claudeAgent', model: 'claude-opus-5' }, automatic: true }],
     quota: { maxAgeSeconds: 300, claude: { fiveHour: budget, weekly: budget, fable: budget }, codex: { weekly: budget } },
     runtimeMode: 'full-access', stateDir: join(dir, 'state'), t3: { url: 'http://127.0.0.1:3773', credentialFile: join(dir, 'unused') },
-    kanvil: { url: 'https://kanvil.example.test', workspaceId: 'workspace' },
+    tracker: { kind: 'kanvil', url: 'https://kanvil.example.test', workspaceId: 'workspace' },
     discovery: { promptFile: join(dir, 'discovery.md'), emptyCooldownHours: 24 }, factorySkill: join(dir, 'skill'),
     repair: { enabled: true, promptFile: new URL('../prompts/repair.md', import.meta.url).pathname, ...repair },
-    projects: [{ name: 'FIX', key: 'FIX', enabled: true, kanvilId: 'FIX', t3Id: 'FIX', repoPath: repo, githubRepo: 'fixture/app', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'], repairWorkflows: ['ci.yml'] }],
+    projects: [{ name: 'FIX', key: 'FIX', enabled: true, trackerProjectId: 'FIX', t3Id: 'FIX', repoPath: repo, githubRepo: 'fixture/app', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'], repairWorkflows: ['ci.yml'] }],
   });
   const store = new Store(c.stateDir);
   t.after(() => { store.close(); process.env.PATH = oldPath; rmSync(dir, { recursive: true, force: true }); });
   return { dir, c, store, gh: fakeGitHub(dir) };
 }
 // The tracker as a repair report's verification reads it: every ticket it names is in the fixture project.
-const tracker = { task: async () => ({ projectId: 'FIX' }) } as unknown as Kanvil;
+const tracker = { task: async () => ({ projectId: 'FIX' }) } as unknown as Tracker;
 const repairJob = (overrides: Partial<Job> & { runId?: number; unrepaired?: string[] } = {}): Job => {
   const { runId = 4, unrepaired, ...job } = overrides;
   return { id: `repair-${runId}`, kind: 'repair', projectId: 'FIX', taskId: null, ticketKey: null, threadId: `thread-${runId}`, messageId: 'm', createdAt: at(-200), state: 'complete', reason: '', lastPersonalActivity: null, reportPath: '/nonexistent', command: null, prUrls: [], completedAt: null,
@@ -114,7 +115,7 @@ for (const scenario of ['cleaned', 'pinned', 'cleanup-pending'] as const) test(`
   const thread = v2Thread({ id: job.threadId, projectId: 'FIX', updatedAt: at(-5), ...scenario === 'pinned' ? { pinnedAt: at(-60) } : {} });
   const sent: z.infer<typeof autoSettle>[] = [];
   const t3 = { dispatch: async (command: unknown) => { sent.push(autoSettle.parse(command)); } } as unknown as T3;
-  await reconcile(c, store, t3, {} as Kanvil, [thread], true, false);
+  await reconcile(c, store, t3, {} as Tracker, [thread], true, false);
   assert.deepEqual(sent.map(command => [command.threadId, command.snapshotAt]), scenario === 'cleaned' ? [[job.threadId, thread.updatedAt]] : []);
 });
 
@@ -193,7 +194,7 @@ test('repair dispatch: a failed run takes the free slot ahead of a ready ticket,
   gh.runs('ci.yml', [run(5, 'failure', -1)]); gh.jobs(5, ['test', 'deploy'], ['lint']);
   // The owner's own running Codex session closes the idle gate for tickets.
   f.threads.push(v2Thread({ id: 'personal', projectId: 'FIX', status: 'running', activeRunId: 'run', updatedAt: new Date().toISOString(), latestUserMessageAt: new Date().toISOString(), providerInstanceId: 'codex', modelSelection: { instanceId: 'codex', model: 'fixture-sol' } }));
-  const result = await cycle(configSchema.parse(c), store, {}, { t3: f.t3, kanvil: f.kanvil });
+  const result = await cycle(configSchema.parse(c), store, {}, { t3: f.t3, tracker: f.kanvil });
   assert.equal(result.reason, 'dispatched');
   const [launch] = f.launches as { title: string; workspaceStrategy: Record<string, unknown>; initialMessage: { text: string } }[];
   assert.deepEqual([f.launches.length, launch.title], [1, 'CI repair: FIX ci.yml run 5'], 'the only slot goes to the repair, not FIX-1');
@@ -202,6 +203,6 @@ test('repair dispatch: a failed run takes the free slot ahead of a ready ticket,
   assert.match(launch.initialMessage.text, /"createdTaskIds":\["TICKET_ID"\],"repairedJobs":\["test"\],"unrepairedJobs":\["deploy"\]/, 'the report names the jobs it repaired, those it left, and the ticket that records them');
   assert.match(launch.initialMessage.text, /<software-factory-skill>\nSource: [^\n]+\n[^\n]+\n\n# Software factory\n<\/software-factory-skill>/, 'a repair publishes and merges under the configured delivery workflow');
   assert.deepEqual(store.jobs().map(j => [j.kind, j.repair?.runId]), [['repair', 5]]);
-  await cycle(configSchema.parse(c), store, {}, { t3: f.t3, kanvil: f.kanvil });
+  await cycle(configSchema.parse(c), store, {}, { t3: f.t3, tracker: f.kanvil });
   assert.equal(f.launches.length, 1, 'the same run never gets a second repair');
 });

@@ -38,7 +38,7 @@ export function SessionTickets({ lead } = {}) {
   const picked = rows.filter(t => selected.includes(t.taskId));
   const held = picked.map(t => startHold({ ...t, id: t.taskId }) ?? t.unavailable).find(Boolean);
   const narrowed = query.trim() || Object.values(filters).some(value => Array.isArray(value) && value.length);
-  const project = (id) => c.projects.find((p) => p.kanvilId === id);
+  const project = (id) => c.projects.find((p) => p.trackerProjectId === id);
   const dismiss = (tickets) => {
     const ids = tickets.map(t => t.taskId), keys = tickets.map(t => t.key).join(", ");
     confirmAction({ title: `Remove ${tickets.length === 1 ? keys : `${tickets.length} tickets`} from the session list?`, message: `${keys}. Kanvil tickets, their runs and automatic scheduling are unchanged. Removed entries do not come back when a session reports them again.`, label: "Remove" }, () => actions.dismissSessionTicket(ids));

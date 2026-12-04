@@ -20,7 +20,7 @@ const rows = [
   row("t1", "APP-1", "low", { title: "Dismissed later in the test", sources: [{ threadId: "thread-t1", messageId: "m-t1", title: "Plan APP-1", at }, { threadId: "thread-t1b", messageId: "m-t1b", title: "Second look", at }, { threadId: "thread-t1c", messageId: "m-t1c", title: "Third look", at }] }),
 ];
 const base = {
-  config: { enabled: false, kanvil: { url: "https://tracker.example", workspaceId: "w" }, models: [{ id: "preset-sol", name: "Sol", model: { instanceId: "codex", model: "sol" } }], projects: [{ kanvilId: "p", key: "APP", name: "Example", enabled: true, priorityLabels: ["agent-compat"] }] },
+  config: { enabled: false, tracker: { kind: "kanvil", url: "https://tracker.example", workspaceId: "w" }, models: [{ id: "preset-sol", name: "Sol", model: { instanceId: "codex", model: "sol" } }], projects: [{ trackerProjectId: "p", key: "APP", name: "Example", enabled: true, priorityLabels: ["agent-compat"] }] },
   status: { jobs: [], sessionTickets: { at, error: null, rows } },
 };
 let state = structuredClone(base), calls = [], release = () => {};

@@ -15,7 +15,7 @@ const job = (n, state, extra = {}) => ({ id: `run-${n}`, label: `APP-${n}`, task
 // Thirty runs so the list scrolls; one waits on the owner and is not the newest.
 const jobs = [...Array.from({ length: 28 }, (_, i) => job(i + 1, "running", i === 0 ? { prUrls: ["https://github.com/example/app/pull/7"] } : {})), job(40, "waiting", { reason: "Parked for inspection", thread: { title: "Needs a decision", pending: "question" } }), job(50, "complete", { completedAt: ago(2), kind: "repair", label: "ci.yml run 812", taskId: null, thread: { title: "CI repair: Example ci.yml run 812", status: "completed" } })];
 const state = {
-  config: { enabled: false, concurrency: { claude: 1, codex: 1 }, models: [], kanvil: { url: "https://tracker.example", workspaceId: "w" }, projects: [{ kanvilId: "p", key: "APP", name: "Example", enabled: true }] },
+  config: { enabled: false, concurrency: { claude: 1, codex: 1 }, models: [], tracker: { kind: "kanvil", url: "https://tracker.example", workspaceId: "w" }, projects: [{ trackerProjectId: "p", key: "APP", name: "Example", enabled: true }] },
   status: { jobs, journal: [] },
 };
 let reads = [], posts = [], historyRows = jobs, step = 0, readSteps = [];

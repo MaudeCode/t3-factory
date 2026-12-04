@@ -6,7 +6,8 @@ import { parse } from 'jsonc-parser';
 import { z } from 'zod';
 import { loadConfig } from '../src/config.ts';
 import { Store } from '../src/store.ts';
-import { Kanvil, T3 } from '../src/clients.ts';
+import { T3 } from '../src/clients.ts';
+import { openTracker } from '../src/trackers.ts';
 import { migrateKaneoState } from '../src/migration.ts';
 import { loadEnvironment } from '../src/env.ts';
 import { canonicalPath } from '../src/workspace.ts';
@@ -19,7 +20,7 @@ const sourceConfig = z.object({ stateDir: z.string(), projects: z.array(z.object
 const c = loadConfig();
 if (canonicalPath(sourceConfig.stateDir) === canonicalPath(c.stateDir)) throw new Error('Source and destination must be different state directories');
 const source = new DatabaseSync(join(sourceConfig.stateDir, 'state.sqlite'), { readOnly: true });
-const client = new Kanvil(c.kanvil);
+const client = openTracker(c);
 let target: Store | undefined;
 try {
   // Migration reads the old ledger directly; it never replays historical creation reports.

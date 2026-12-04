@@ -81,7 +81,7 @@ test('a T3 thread event wakes every lane but inbox triage; tracker, timer, confi
   });
   const service = new FactoryService(path), internal = service as any, lanes: string[] = [];
   t.mock.method(internal, 'pass', async () => ({ reason: 'disabled' }));
-  t.mock.method(internal, 'ensureKanvil', async () => ({}));
+  t.mock.method(internal, 'ensureTracker', async () => ({}));
   t.mock.method(internal, 'runLane', (name: string) => { lanes.push(name); });
   const wake = internal.wake.bind(internal);
   let woke: (reason: string) => void = () => {};

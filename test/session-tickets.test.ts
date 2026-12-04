@@ -5,7 +5,9 @@ import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configSchema } from '../src/config.ts';
-import { T3, Kanvil, KanvilTaskNotFound } from '../src/clients.ts';
+import { T3 } from '../src/clients.ts';
+import { Kanvil } from '../src/kanvil.ts';
+import { TicketNotFound } from '../src/tracker.ts';
 import { FactoryService } from '../src/service.ts';
 import { readStatus } from '../src/scheduler.ts';
 import { Store } from '../src/store.ts';
@@ -26,9 +28,9 @@ function serviceFixture(t: test.TestContext) {
     models: [{ id: 'sol', name: 'Sol', model: { instanceId: 'codex', model: 'fixture-sol' } }],
     quota: { maxAgeSeconds: 300, claude: { fiveHour: budget, weekly: budget, fable: budget }, codex: { weekly: budget } },
     runtimeMode: 'full-access', stateDir: join(dir, 'state'), t3: { url: 'http://127.0.0.1:3773', credentialFile: join(dir, 'unused') },
-    kanvil: { url: 'https://kanvil.example.test', workspaceId: 'workspace' },
+    tracker: { kind: 'kanvil', url: 'https://kanvil.example.test', workspaceId: 'workspace' },
     discovery: { promptFile: join(dir, 'prompt'), emptyCooldownHours: 24 }, factorySkill: join(dir, 'skill'),
-    projects: [{ name: 'Fixture', key: 'FIX', enabled: true, kanvilId: 'FIX', t3Id: 'FIX', repoPath: dir, githubRepo: 'fixture/FIX', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
+    projects: [{ name: 'Fixture', key: 'FIX', enabled: true, trackerProjectId: 'FIX', t3Id: 'FIX', repoPath: dir, githubRepo: 'fixture/FIX', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
   });
   const path = join(dir, 'config.jsonc'); writeFileSync(path, JSON.stringify(c));
   writeFileSync(c.t3.credentialFile, JSON.stringify({ token: 'fixture-token' }));
@@ -69,7 +71,7 @@ test('settings reload replaces the Kanvil client when a project workspace change
   try {
     await service.start();
     await f.until(() => workspaces.includes('workspace'));
-    f.c.projects[0].kanvilWorkspaceId = 'other';
+    f.c.projects[0].trackerWorkspaceId = 'other';
     writeFileSync(f.path, JSON.stringify(f.c));
     service.wake('fixture');
     await f.until(() => workspaces.includes('other'));
@@ -103,7 +105,7 @@ test('the scheduler collects a session-created ticket into status on its own and
 const { collectSessionTickets, creationReports, dismissSessionTicket, sessionTicketStatus, sessionTicketsError } = await import('../src/session-tickets.ts');
 // The notice's headline and each problem's affected tickets or sessions and raw causes, as one searchable text.
 const errorText = (error?: { message: string; problems?: { subjects: string[]; raw: string[] }[] } | null) => [error?.message, ...(error?.problems ?? []).flatMap(p => [...p.subjects, ...p.raw])].join('\n');
-const { T3: T3Client, Kanvil: KanvilClient } = await import('../src/clients.ts');
+const { T3: T3Client } = await import('../src/clients.ts'), { Kanvil: KanvilClient } = await import('../src/kanvil.ts');
 const LINK = (taskId: string, project = 'FIX', legacy = false) => legacy
   ? `https://tracker.example.test/dashboard/workspace/old-workspace/project/${project}/task/${taskId}`
   : `https://kanvil.example.test/projects/${project}/tickets/${taskId}`;
@@ -176,7 +178,7 @@ for (const invalid of ['duplicate', 'bad-date', 'truncated', 'unavailable', 'mis
   f.tasks.push(task('native', 77, 'FIX', { description, createdAt: '2026-03-10T00:00:00Z' }));
   if (invalid === 'duplicate') f.tasks.push(task('duplicate', 78, 'FIX', { description, createdAt: '2026-03-10T00:00:00Z' }));
   if (invalid === 'unavailable') f.failing.add('tickets');
-  if (invalid === 'missing-project') t.mock.method(f.kanvil, 'tasks', async () => { throw new KanvilTaskNotFound('Project snapshot unavailable'); });
+  if (invalid === 'missing-project') t.mock.method(f.kanvil, 'tasks', async () => { throw new TicketNotFound('Project snapshot unavailable'); });
   f.bounded.set('s1', { items: [message('filed', 'assistant_message', `Filed [FIX-7](${LINK('source-7', 'old-project', true)}).`, 2, AT.reported, 's1')], cursor: null, more: false });
   await f.collect();
   assert.equal(f.keys().length, 0);
@@ -567,14 +569,14 @@ function collectorFixture(t: test.TestContext) {
     models: [{ id: 'sol', name: 'Sol', model: { instanceId: 'codex', model: 'fixture-sol' } }],
     quota: { maxAgeSeconds: 300, claude: { fiveHour: budget, weekly: budget, fable: budget }, codex: { weekly: budget } },
     runtimeMode: 'full-access', stateDir: join(dir, 'state'), t3: { url: 'http://127.0.0.1:3773', credentialFile: join(dir, 'unused') },
-    kanvil: { url: 'https://kanvil.example.test', workspaceId: 'workspace' },
+    tracker: { kind: 'kanvil', url: 'https://kanvil.example.test', workspaceId: 'workspace' },
     discovery: { promptFile: join(dir, 'prompt'), emptyCooldownHours: 24 }, factorySkill: join(dir, 'skill'),
-    projects: [{ name: 'Fixture', key: 'FIX', enabled: true, kanvilId: 'FIX', t3Id: 'FIX', repoPath: dir, githubRepo: 'fixture/FIX', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
+    projects: [{ name: 'Fixture', key: 'FIX', enabled: true, trackerProjectId: 'FIX', t3Id: 'FIX', repoPath: dir, githubRepo: 'fixture/FIX', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
   });
   const session = (id: string, extra: Record<string, unknown> = {}) => ({ id, projectId: 'FIX', title: `Session ${id}`, createdAt: AT.threadStart, updatedAt: AT.threadEnd, lineage: { parentThreadId: null, relationshipToParent: null }, ...extra });
   type Page = { items: unknown[]; cursor: string | null; more: boolean };
   const f = {
-    dir, c, store: new Store(c.stateDir), t3: new T3Client(c.t3), kanvil: new KanvilClient(c.kanvil),
+    dir, c, store: new Store(c.stateDir), t3: new T3Client(c.t3), kanvil: new KanvilClient(c.tracker),
     sessions: [] as Record<string, unknown>[], bounded: new Map<string, Page>(), history: new Map<string, Page>(),
     details: new Map<string, unknown>(), tasks: [] as Record<string, unknown>[], labels: new Map<string, string[]>(), failing: new Set<string>(), down: new Set<string>(), calls: [] as string[],
     projects: [{ id: 'FIX', name: 'Fixture', slug: 'FIX' }, { id: 'OTH', name: 'Other', slug: 'OTH' }] as Record<string, unknown>[],
@@ -611,8 +613,8 @@ function collectorFixture(t: test.TestContext) {
     if (name === 'projects') return structuredClone(f.projects);
     if (name === 'columns') return [{ slug: 'backlog', name: 'Backlog', isFinal: false, position: 0 }, { slug: 'todo', name: 'To do', isFinal: false, position: 0 }, { slug: 'done', name: 'Done', isFinal: true, position: 1 }];
     if (name === 'tickets') return { data: { columns: [{ tasks: f.tasks.filter(row => row.projectId === args.projectId) }] }, pagination: { totalPages: 1 } };
-    if (name === 'ticketByKey') { const found = f.tasks.find(x => `${x.projectId}-${x.number}` === args.ticketId && x.projectId === args.projectId); if (!found) throw new KanvilTaskNotFound('Kanvil ticket not found or inaccessible'); return structuredClone(found); }
-    if (name === 'ticket') { const found = f.tasks.find(x => x.id === args.taskId); if (!found) throw new KanvilTaskNotFound('Kanvil ticket not found or inaccessible'); return structuredClone(found); }
+    if (name === 'ticketByKey') { const found = f.tasks.find(x => `${x.projectId}-${x.number}` === args.ticketId && x.projectId === args.projectId); if (!found) throw new TicketNotFound('Kanvil ticket not found or inaccessible'); return structuredClone(found); }
+    if (name === 'ticket') { const found = f.tasks.find(x => x.id === args.taskId); if (!found) throw new TicketNotFound('Kanvil ticket not found or inaccessible'); return structuredClone(found); }
     throw new Error(`Unexpected Kanvil tool ${name}`);
   });
   t.after(() => { f.store.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -656,7 +658,7 @@ test('missing session ticket references retire and missing saved tickets leave t
   // Persisted failures from before the client could distinguish absence from an outage.
   rec.pending = [{ kind: 'key', value: 'FIX-404' }, { kind: 'task', value: 'missing-task' }].map(ref => ({ ...ref, kind: ref.kind as 'key' | 'task', messageId: 'missing', at: AT.reported, attempts: 4, error: 'Old generic connection error', retryAfter: '2000-01-01T00:00:00Z' }));
   f.store.saveSessionThread(rec);
-  await httpTracker(t, f, url => { throw new KanvilTaskNotFound('Kanvil ticket not found or inaccessible'); });
+  await httpTracker(t, f, url => { throw new TicketNotFound('Kanvil ticket not found or inaccessible'); });
   await f.collect();
   assert.deepEqual(f.keys(), ['FIX-7'], 'existing rows survive absent creation references');
   assert.equal(f.store.sessionThread('s1')!.pending.length, 0, 'explicitly missing task and key references are retired');
@@ -672,7 +674,7 @@ test('missing session ticket references retire and missing saved tickets leave t
 
 test('session collection and refresh use the project catalog workspace rather than the default workspace', async t => {
   const f = collectorFixture(t);
-  f.c.projects[0].kanvilWorkspaceId = 'other';
+  f.c.projects[0].trackerWorkspaceId = 'other';
   f.projects[0].workspaceId = 'other';
   f.tasks.push(task('task-7', 7, 'FIX', { workspaceId: 'other' }));
   f.sessions.push(f.session('s1'));
@@ -1092,7 +1094,7 @@ test('a moved session ticket refreshes current identity and preserves provenance
   const saved = f.store.sessionTicket('task-7')!, original = f.kanvil.task.bind(f.kanvil);
   f.tasks[0] = task('task-7', 11, 'OTH', { key: 'OTH-11', title: 'Moved ticket' });
   t.mock.method(f.kanvil, 'task', async (id: string, projectId?: string) => {
-    if (projectId === 'FIX') throw new KanvilTaskNotFound('Ticket moved from the source project');
+    if (projectId === 'FIX') throw new TicketNotFound('Ticket moved from the source project');
     return original(id, projectId);
   });
   f.store.saveSessionTicket({ ...saved, refreshAfter: new Date(0).toISOString() });

@@ -291,7 +291,7 @@ test('racing automatic passes reserve the last provider slot exactly once', asyn
   f.tasks.push(f.task('second', 3, 'todo'));
   let reads = 0;
   f.hooks.quota = async refresh => { if (refresh && ++reads <= 2) { if (reads === 2) both.resolve(); await release.promise; } };
-  const runs = [1, 3].map(number => cycle(f.c, f.store, { ticket: `FIX-${number}` }, { t3: f.t3, kanvil: f.kanvil }));
+  const runs = [1, 3].map(number => cycle(f.c, f.store, { ticket: `FIX-${number}` }, { t3: f.t3, tracker: f.kanvil }));
   try { await both.promise; } finally { release.resolve(); await Promise.all(runs); }
   assert.equal(f.launches.length, 1);
   assert.equal(f.store.jobs().filter(job => job.state === 'dispatching').length, 1);
@@ -535,7 +535,7 @@ test('an agent Codex dispatch waits for the idle rule a manual one waives', asyn
   const f = dispatchFixture(t);
   f.threads.push(v2Thread({ id: 'personal', projectId: 'FIX', providerInstanceId: 'codex', modelSelection: { instanceId: 'codex', model: 'fixture-sol' }, status: 'completed', activeRunId: null, updatedAt: new Date().toISOString(), latestUserMessageAt: new Date().toISOString() }));
   t.mock.method(f.t3, 'detail', async () => ({ messages: [], responses: [] }));
-  const result = await cycle(f.c, f.store, { manual: true, agent: true, model: 'sol', ticket: 'FIX-1' }, { t3: f.t3, kanvil: f.kanvil });
+  const result = await cycle(f.c, f.store, { manual: true, agent: true, model: 'sol', ticket: 'FIX-1' }, { t3: f.t3, tracker: f.kanvil });
   assert.equal(result.reason, 'plan-started', 'held by the idle rule, the request waits as a queued run');
   assert.equal(f.launches.length, 0);
 });
@@ -545,7 +545,7 @@ test('an agent chain start keeps the idle rule for the launches it starts at onc
   f.tasks[1].status = 'todo';
   f.threads.push(v2Thread({ id: 'personal', projectId: 'FIX', providerInstanceId: 'codex', modelSelection: { instanceId: 'codex', model: 'fixture-sol' }, status: 'completed', activeRunId: null, updatedAt: new Date().toISOString(), latestUserMessageAt: new Date().toISOString() }));
   t.mock.method(f.t3, 'detail', async () => ({ messages: [], responses: [] }));
-  const result = await cycle(f.c, f.store, { manual: true, agent: true, model: 'sol', ticket: 'FIX-1', chain: 'all' }, { t3: f.t3, kanvil: f.kanvil });
+  const result = await cycle(f.c, f.store, { manual: true, agent: true, model: 'sol', ticket: 'FIX-1', chain: 'all' }, { t3: f.t3, tracker: f.kanvil });
   assert.equal(result.reason, 'plan-started');
   assert.equal(f.launches.length, 0, 'the runnable blocker waits for idle time');
 });
@@ -556,7 +556,7 @@ test('warm unnamed selection uses prepared queue hints and validates only the se
   const queue = await inventory(f.c, f.kanvil, f.threads, [], f.store);
   f.store.set('upNext', JSON.stringify(upNext(f.c, f.store, queue)));
   t.mock.method(f.kanvil, 'tasks', async () => { assert.fail('warm unnamed starts must not rescan project inventories'); });
-  const result = await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: '' }, { t3: f.t3, kanvil: f.kanvil, backgroundInventory: true });
+  const result = await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: '' }, { t3: f.t3, tracker: f.kanvil, backgroundInventory: true });
   assert.equal(result.reason, 'dispatched');
   assert.equal(result.ticket, 'FIX-1');
   assert.equal(f.launches.length, 1);
@@ -567,7 +567,7 @@ for (const manual of [true, false]) test(`standalone passes refresh persisted hi
   f.tasks[0].status = 'done';
   f.store.set('upNext', JSON.stringify(upNext(f.c, f.store, await inventory(f.c, f.kanvil, [], [], f.store))));
   f.tasks[0].status = 'todo';
-  const result = await cycle(f.c, f.store, manual ? { manual: true, model: 'sol', ticket: '' } : {}, { t3: f.t3, kanvil: f.kanvil });
+  const result = await cycle(f.c, f.store, manual ? { manual: true, model: 'sol', ticket: '' } : {}, { t3: f.t3, tracker: f.kanvil });
   assert.equal(result.reason, 'dispatched');
   assert.equal(f.store.jobs()[0].ticketKey, 'FIX-1', 'newly eligible tickets must beat discovery and cannot be hidden by an old empty projection');
 });
@@ -576,9 +576,9 @@ test('an upstream admission cannot erase the background inventory used by unname
   const f = dispatchFixture(t), { inventory, upNext } = await import('../src/scheduler.ts');
   const catalogue = JSON.stringify(upNext(f.c, f.store, await inventory(f.c, f.kanvil, [], [], f.store)));
   f.store.set('upNext', catalogue);
-  await cycle(f.c, f.store, {}, { t3: f.t3, kanvil: f.kanvil, workKind: 'upstream', backgroundInventory: true });
+  await cycle(f.c, f.store, {}, { t3: f.t3, tracker: f.kanvil, workKind: 'upstream', backgroundInventory: true });
   assert.equal(f.store.get('upNext'), catalogue, 'only the background inventory publisher may replace its catalogue');
-  const result = await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: '' }, { t3: f.t3, kanvil: f.kanvil, backgroundInventory: true });
+  const result = await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: '' }, { t3: f.t3, tracker: f.kanvil, backgroundInventory: true });
   assert.equal(result.reason, 'dispatched', 'the next unnamed start must still find its prepared ticket');
   assert.equal(result.ticket, 'FIX-1');
 });
@@ -589,7 +589,7 @@ test('prepared admission reads label occupancy once instead of reloading jobs fo
   f.store.set('upNext', JSON.stringify(upNext(f.c, f.store, await inventory(f.c, f.kanvil, [], [], f.store))));
   let reads = 0; const summaries = f.store.jobSummaries.bind(f.store);
   t.mock.method(f.store, 'jobSummaries', () => { reads++; return summaries(); });
-  const result = await cycle(f.c, f.store, {}, { t3: f.t3, kanvil: f.kanvil, backgroundInventory: true, deferReconcile: true, deferCleanup: true });
+  const result = await cycle(f.c, f.store, {}, { t3: f.t3, tracker: f.kanvil, backgroundInventory: true, deferReconcile: true, deferCleanup: true });
   assert.equal(result.reason, 'dispatched');
   assert.ok(reads <= 20, `200 extra hints must not amplify ledger reads; observed ${reads}`);
   assert.equal(f.launches.length, 1);
@@ -609,7 +609,7 @@ test('background inventory indexes an immutable shell instead of rescanning it p
 test('a warm service uses its GitHub connection instead of spawning the CLI for PR checks', async t => {
   const f = dispatchFixture(t); let reads = 0;
   writeFileSync(join(f.dir, 'gh'), '#!/bin/sh\necho "Unexpected GitHub CLI process on warm dispatch" >&2\nexit 1\n', { mode: 0o755 });
-  const clients = { t3: f.t3, kanvil: f.kanvil, github: { pullRequests: async () => { reads++; return []; } } };
+  const clients = { t3: f.t3, tracker: f.kanvil, github: { pullRequests: async () => { reads++; return []; } } };
   await assert.doesNotReject(async () => { assert.equal((await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: 'FIX-1' }, clients)).reason, 'dispatched'); }, 'a connected service must not invoke the GitHub CLI for fresh PR reads');
   assert.ok(reads > 0); assert.equal(f.launches.length, 1);
 });
@@ -620,7 +620,7 @@ test('queued fresh repo reads coalesce but a later request cannot reuse a read a
   f.store.set('upNext', JSON.stringify(upNext(f.c, f.store, await inventory(f.c, f.kanvil, [], [], f.store))));
   const initial = Promise.withResolvers<Awaited<ReturnType<GitHub['pullRequests']>>>(), late = Promise.withResolvers<Awaited<ReturnType<GitHub['pullRequests']>>>(), both = deferred(), later = deferred();
   let reads = 0, second: Promise<any> | undefined, third: Promise<any> | undefined;
-  const clients = { t3: f.t3, kanvil: f.kanvil, backgroundInventory: true, github: { pullRequests: async () => { reads++; return reads === 1 ? initial.promise : late.promise; } } };
+  const clients = { t3: f.t3, tracker: f.kanvil, backgroundInventory: true, github: { pullRequests: async () => { reads++; return reads === 1 ? initial.promise : late.promise; } } };
   const run = (context: ReadContext) => context.run(() => cycle(f.c, f.store, { manual: true, model: 'sol', ticket: '', dryRun: true }, clients));
   const now = Date.now();
   let time = now; t.mock.method(Date, 'now', () => time);
@@ -709,7 +709,7 @@ test('prepared selection rechecks selected-repository branches and moves to the 
   execFileSync('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--allow-empty', '-qm', 'fixture']);
   execFileSync('git', ['-C', repo, 'branch', 'fix/FIX-1-existing']);
   t.mock.method(f.kanvil, 'tasks', async () => { assert.fail('stale hints must not trigger a queue-wide scan'); });
-  const result = await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: '' }, { t3: f.t3, kanvil: f.kanvil, backgroundInventory: true });
+  const result = await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: '' }, { t3: f.t3, tracker: f.kanvil, backgroundInventory: true });
   assert.equal(result.reason, 'dispatched'); assert.equal(result.ticket, 'FIX-3', 'a newly conflicting branch must prevent the old hint from launching');
   assert.equal(f.launches.length, 1);
 });
@@ -761,10 +761,10 @@ test('an unnamed start skips a hint whose fresh labels hit an occupied slot', as
   f.c.concurrency.codex = 2;
   f.c.projects[0].labelLimits = { app: 1 }; writeFileSync(process.env.T3_FACTORY_CONFIG!, JSON.stringify(f.c));
   const app = f.task('occupied-app', 3, 'todo'); app.labels!.push({ name: 'app' }); f.tasks.push(app, f.task('other-web', 4, 'todo'));
-  assert.equal((await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: 'FIX-3' }, { t3: f.t3, kanvil: f.kanvil })).reason, 'dispatched');
+  assert.equal((await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: 'FIX-3' }, { t3: f.t3, tracker: f.kanvil })).reason, 'dispatched');
   f.store.set('upNext', JSON.stringify(upNext(f.c, f.store, await inventory(f.c, f.kanvil, [], f.store.jobs(), f.store))));
   f.tasks[0].labels!.push({ name: 'app' }); // The prepared hint predates this native metadata change.
-  const result = await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: '' }, { t3: f.t3, kanvil: f.kanvil, backgroundInventory: true });
+  const result = await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: '' }, { t3: f.t3, tracker: f.kanvil, backgroundInventory: true });
   assert.equal(result.reason, 'dispatched'); assert.equal(result.ticket, 'FIX-4');
   assert.equal(f.store.jobs().filter(job => job.labels?.includes('app')).length, 1);
 });
@@ -849,7 +849,7 @@ test('two simultaneous Epic starts make one plan', async t => {
   f.c.concurrency.codex = 2; writeFileSync(process.env.T3_FACTORY_CONFIG!, JSON.stringify(f.c));
   let arrivals = 0;
   f.hooks.epics = async () => { if (++arrivals === 2) gate.resolve(); await gate.promise; };
-  const start = () => cycle(f.c, f.store, { manual: true, epic: 'epic', model: 'auto', overrideLimits: ['idle', 'reserve', 'labels'] } as any, { t3: f.t3, kanvil: f.kanvil });
+  const start = () => cycle(f.c, f.store, { manual: true, epic: 'epic', model: 'auto', overrideLimits: ['idle', 'reserve', 'labels'] } as any, { t3: f.t3, tracker: f.kanvil });
   const results = await Promise.all([start(), start()]);
   assert.deepEqual(results.map(result => result.reason).toSorted(), ['epic-already-running', 'plan-started']);
   assert.equal(f.store.plans().length, 1);
@@ -866,7 +866,7 @@ test('an Epic started during an automatic pass final validation takes the ticket
     started = true;
     f.store.savePlan({ id: 'running', createdAt: new Date().toISOString(), epic: { id: 'epic', title: 'Launch' }, tickets: [{ id: 'a', key: 'FIX-1', title: 'Fixture', projectId: 'FIX', status: 'todo', priority: 'high', createdAt: '2026-01-01', runnable: true, blockedBy: [], done: false }], model: 'sol', overrideLimits: [], state: 'active' });
   };
-  const result = await cycle(f.c, f.store, {}, { t3: f.t3, kanvil: f.kanvil, workKind: 'tickets' });
+  const result = await cycle(f.c, f.store, {}, { t3: f.t3, tracker: f.kanvil, workKind: 'tickets' });
   assert.equal(started, true);
   assert.equal(f.launches.length, 0, JSON.stringify(result));
 });

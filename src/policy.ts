@@ -1,4 +1,4 @@
-import type { Task } from './clients.ts';
+import type { Ticket } from './tracker.ts';
 import { z } from 'zod';
 import type { ModelPreset } from './config.ts';
 
@@ -258,18 +258,18 @@ export function selectAssignment(candidates: Candidate[], models: { preset: Mode
 }
 
 // Kanvil's native fields are authoritative; inconsistent label metadata fails closed.
-export function taskDifficulty(task: Task) {
+export function taskDifficulty(task: Ticket) {
   const label = ticketDifficulty(task.labels ?? []);
   if (label && label !== task.difficulty) throw new Error('Native difficulty and label disagree');
   return task.difficulty ?? undefined;
 }
 // A choice recorded on the ticket that keeps every start off it, whatever the limits or overrides.
-export function automationHold(task: Pick<Task, 'holdReason' | 'automationReady'>): string {
+export function automationHold(task: Pick<Ticket, 'holdReason' | 'automationReady'>): string {
   if (task.holdReason) return `Ticket is on hold: ${task.holdReason}`;
   if (!task.automationReady) return 'Agent work is not enabled in Kanvil';
   return '';
 }
-export function taskHold(task: Task): string {
+export function taskHold(task: Ticket): string {
   if (task.archived) return 'Ticket is archived';
   const hold = automationHold(task);
   if (hold) return hold;

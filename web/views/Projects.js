@@ -1,5 +1,5 @@
 import { html, useEffect, useState } from "../lib/h.js";
-import { config, statusSection, needSection, jobs, history, sources, selectedProject, actions, set, update } from "../lib/store.js";
+import { config, statusSection, needSection, jobs, history, sources, trackerName, selectedProject, actions, set, update } from "../lib/store.js";
 import { isOpen, isActive, ago, until, projectLink, repoLink, span } from "../lib/format.js";
 import { Button, Field, Input, Select, Segmented, Chips, Slots, Toggle, Range, Tag, Icon, Link, Facts, Dialog, Empty, Section, Page, RowBody, SortableList, RelativeTime } from "../ui/index.js";
 import { follow } from "../lib/router.js";
@@ -8,22 +8,23 @@ const t3Options = (current) => {
   const list = sources.value?.t3 ?? [];
   return [...(current && !list.some((p) => p.id === current) ? [[current, current]] : []), ...list.map((p) => [p.id, p.title])];
 };
-const columnOptions = (kanvilId) => (sources.value?.kanvil.columns[kanvilId] ?? []).map((c) => [c.slug, c.name]);
-const workspaceLabels = () => sources.value?.kanvil.labels ?? [];
+const columnOptions = (trackerProjectId) => (sources.value?.tracker.columns[trackerProjectId] ?? []).map((c) => [c.slug, c.name]);
+const workspaceLabels = () => sources.value?.tracker.labels ?? [];
 
 // Add and Setup share the same workspace-scoped Select controls.
-function KanvilPicker({ value, workspaceId = config.value.kanvil.workspaceId, onChange, onWorkspaceChange, exclude = new Set() }) {
+function TrackerPicker({ value, workspaceId = config.value.tracker.workspaceId, onChange, onWorkspaceChange, exclude = new Set() }) {
   const [workspace, setWorkspace] = useState(workspaceId);
   useEffect(() => setWorkspace(workspaceId), [workspaceId]);
-  const catalog = sources.value?.kanvil;
+  const catalog = sources.value?.tracker;
   const workspaces = catalog?.workspaces ?? [];
   const workspaceOptions = [...(!workspaces.some(w => w.id === workspaceId) ? [[workspaceId, workspaceId]] : []), ...workspaces.map(w => [w.id, w.name])];
-  const projects = (catalog?.projects ?? []).filter(p => (p.workspaceId ?? config.value.kanvil.workspaceId) === workspace && (!exclude.has(p.id) || p.id === value));
+  const projects = (catalog?.projects ?? []).filter(p => (p.workspaceId ?? config.value.tracker.workspaceId) === workspace && (!exclude.has(p.id) || p.id === value));
   const selected = workspace === workspaceId ? value : projects.some(p => p.id === value) ? value : '';
   const options = [...(selected && !projects.some(p => p.id === selected) ? [[selected, selected]] : []), ...projects.map(p => [p.id, `${p.name} (${p.slug})`])];
-  return html`<${Field} label="Kanvil workspace"><${Select} label="Kanvil workspace" value=${workspace} options=${workspaceOptions}
+  const name = trackerName();
+  return html`<${Field} label=${`${name} workspace`}><${Select} label=${`${name} workspace`} value=${workspace} options=${workspaceOptions}
       onChange=${id => { setWorkspace(id); onWorkspaceChange?.(); }} /><//>
-    <${Field} label="Kanvil project"><${Select} label="Kanvil project" value=${selected} options=${[['', projects.length ? 'Choose' : 'No projects available'], ...options]} onChange=${id => id && onChange(id)} /><//>`;
+    <${Field} label=${`${name} project`}><${Select} label=${`${name} project`} value=${selected} options=${[['', projects.length ? 'Choose' : 'No projects available'], ...options]} onChange=${id => id && onChange(id)} /><//>`;
 }
 
 const OTHER = "\0other";
@@ -47,7 +48,7 @@ function PriorityTiers({ index, project }) {
   const path = ["projects", String(index), "priorityLabels"];
   const tiers = project.priorityLabels ?? [];
   const ranked = new Set(tiers.flat());
-  const queued = (needSection("upNext").value?.tickets ?? []).filter((t) => t.projectId === project.kanvilId);
+  const queued = (needSection("upNext").value?.tickets ?? []).filter((t) => t.projectId === project.trackerProjectId);
   const rankOf = (t) => tiers.findIndex((tier) => t.labels?.some((l) => tier.includes(l)));
   const count = (rank) => queued.filter((t) => rankOf(t) === rank).length;
   const save = (next) => set(path, next.filter((tier) => tier.length));
@@ -85,7 +86,7 @@ function LabelLimits({ index, project }) {
   return html`<div class="label-limits">
     ${Object.keys(limits).map((label) => {
       const setting = limits[label], legacy = typeof setting === 'number', mode = legacy ? 'running' : setting.mode;
-      const n = jobs.value.filter((j) => j.projectId === project.kanvilId && (mode === 'full' ? isOpen(j) : isActive(j)) && j.labels?.includes(label)).length;
+      const n = jobs.value.filter((j) => j.projectId === project.trackerProjectId && (mode === 'full' ? isOpen(j) : isActive(j)) && j.labels?.includes(label)).length;
       return html`<div class="label-limit" key=${label}>
         <span><${Tag}>${label}<//> <small class="muted">${n} ${mode === 'full' ? 'open' : 'running'}</small></span>
         <${Segmented} label=${`${label} block mode`} value=${mode} named options=${[['full', 'Full block'], ['running', 'Running block']]} icons=${{ full: 'lock', running: 'play' }}
@@ -100,28 +101,28 @@ function LabelLimits({ index, project }) {
   </div>`;
 }
 
-// New projects start from the T3 and Kanvil catalogs so nothing has to be typed.
+// New projects start from the T3 and tracker catalogs so nothing has to be typed.
 function AddProject({ open, onClose }) {
   const [t3, setT3] = useState("");
-  const [kanvil, setKanvil] = useState("");
+  const [picked, setPicked] = useState("");
   const src = sources.value;
-  const taken = new Set(config.value.projects.flatMap((p) => [p.t3Id, p.kanvilId]));
+  const taken = new Set(config.value.projects.flatMap((p) => [p.t3Id, p.trackerProjectId]));
   const t3Choices = (src?.t3 ?? []).filter((p) => !taken.has(p.id)).map((p) => [p.id, p.title]);
   const t3Project = src?.t3.find((p) => p.id === t3),
-    kanvilProject = src?.kanvil.projects.find((p) => p.id === kanvil);
+    trackerProject = src?.tracker.projects.find((p) => p.id === picked);
   const add = () => {
-    actions.addProject(t3Project, kanvilProject);
+    actions.addProject(t3Project, trackerProject);
     setT3("");
-    setKanvil("");
+    setPicked("");
     onClose();
   };
   return html`<${Dialog} open=${open} onClose=${onClose} title="Add a project"
-    actions=${html`<${Button} variant="ghost" onClick=${onClose}>Cancel<//><${Button} variant="primary" disabled=${!t3Project && !kanvilProject} onClick=${add}>Add project<//>`}>
+    actions=${html`<${Button} variant="ghost" onClick=${onClose}>Cancel<//><${Button} variant="primary" disabled=${!t3Project && !trackerProject} onClick=${add}>Add project<//>`}>
     ${src
       ? html`<${Field} label="T3 project" hint="Sets the repository path T3 works in."><${Select} label="T3 project" value=${t3} options=${[["", "Choose"], ...t3Choices]} onChange=${setT3} /><//>
-        <${KanvilPicker} value=${kanvil} onChange=${setKanvil} onWorkspaceChange=${() => setKanvil('')} exclude=${taken} />
-        ${(t3Project || kanvilProject) && html`<${Facts} items=${[["Path", t3Project?.workspaceRoot], ["Tickets", kanvilProject && `${kanvilProject.slug}-…`], ["GitHub", kanvilProject?.githubRepo]]} />`}`
-      : html`<p class="muted">Loading the T3 and Kanvil catalogs…</p>`}
+        <${TrackerPicker} value=${picked} onChange=${setPicked} onWorkspaceChange=${() => setPicked('')} exclude=${taken} />
+        ${(t3Project || trackerProject) && html`<${Facts} items=${[["Path", t3Project?.workspaceRoot], ["Tickets", trackerProject && `${trackerProject.slug}-…`], ["GitHub", trackerProject?.githubRepo]]} />`}`
+      : html`<p class="muted">Loading the T3 and ${trackerName()} catalogs…</p>`}
   <//>`;
 }
 
@@ -129,7 +130,7 @@ function Setup({ index, project }) {
   const p = ["projects", String(index)];
   const t3Project = sources.value?.t3.find((x) => x.id === project.t3Id);
   const pathMismatch = t3Project && t3Project.workspaceRoot !== project.repoPath;
-  const columns = columnOptions(project.kanvilId);
+  const columns = columnOptions(project.trackerProjectId);
   return html`<${Section} title="Repository">
       <div>
         <${Field} label="Name"><${Input} path=${[...p, "name"]} /><//>
@@ -143,7 +144,7 @@ function Setup({ index, project }) {
     <//>
     <${Section} title="Tickets">
       <div>
-        <${KanvilPicker} value=${project.kanvilId} workspaceId=${project.kanvilWorkspaceId ?? config.value.kanvil.workspaceId} onChange=${(v) => actions.linkKanvil(index, v)} />
+        <${TrackerPicker} value=${project.trackerProjectId} workspaceId=${project.trackerWorkspaceId ?? config.value.tracker.workspaceId} onChange=${(v) => actions.linkTracker(index, v)} />
         <${Field} label="Ticket prefix"><${Input} mono path=${[...p, "key"]} /><//>
       </div>
       <${Field} group label="Ready when in" hint="Tickets in these columns may be picked up."><${Chips} label="Ready statuses" path=${[...p, "readyStatuses"]} options=${columns} custom=${columns.length ? undefined : "Add a status"} /><//>
@@ -178,28 +179,28 @@ export function Projects({ lead } = {}) {
     current = entries[i];
   const all = history.value ?? jobs.value;
   const stats = (project) => {
-    const mine = all.filter((j) => j.projectId === project.kanvilId);
+    const mine = all.filter((j) => j.projectId === project.trackerProjectId);
     return {
-      active: jobs.value.filter((j) => j.projectId === project.kanvilId && isActive(j)).length,
-      waiting: jobs.value.filter((j) => j.projectId === project.kanvilId && j.state === "waiting").length,
+      active: jobs.value.filter((j) => j.projectId === project.trackerProjectId && isActive(j)).length,
+      waiting: jobs.value.filter((j) => j.projectId === project.trackerProjectId && j.state === "waiting").length,
       done: mine.filter((j) => j.state === "complete").length,
     };
   };
   const s = stats(current);
-  const inUse = jobs.value.some((j) => j.projectId === current.kanvilId && isOpen(j));
-  const discovery = (statusSection("discovery").value || []).find((d) => d.projectId === current.kanvilId);
+  const inUse = jobs.value.some((j) => j.projectId === current.trackerProjectId && isOpen(j));
+  const discovery = (statusSection("discovery").value || []).find((d) => d.projectId === current.trackerProjectId);
   const t3Project = sources.value?.t3.find((x) => x.id === current.t3Id);
   const pathMismatch = t3Project && t3Project.workspaceRoot !== current.repoPath;
   const ranks = (current.priorityLabels ?? []).length, limits = Object.keys(current.labelLimits ?? {}).length;
   const View = views[view];
-  return html`<${Page} class="settings-page" title="Settings" hint="A project pairs a T3 project with a Kanvil project." actions=${html`<${Button} variant="primary" size="sm" icon="plus" label="Add project" onClick=${() => setAdding(true)} />`}>
+  return html`<${Page} class="settings-page" title="Settings" hint=${`A project pairs a T3 project with a ${trackerName()} project.`} actions=${html`<${Button} variant="primary" size="sm" icon="plus" label="Add project" onClick=${() => setAdding(true)} />`}>
     ${lead}
     <${AddProject} open=${adding} onClose=${() => setAdding(false)} />
     <div class="split">
       <div class="list" role="listbox" aria-label="Projects">
         ${entries.map((x, j) => {
           const st = stats(x);
-          return html`<div class=${`item ${j === i ? "current" : ""}`} key=${x.kanvilId || j} role="option" aria-selected=${j === i} tabindex="0"
+          return html`<div class=${`item ${j === i ? "current" : ""}`} key=${x.trackerProjectId || j} role="option" aria-selected=${j === i} tabindex="0"
             onClick=${() => (selectedProject.value = j)} onKeyDown=${(e) => e.key === "Enter" && (selectedProject.value = j)}>
             <${RowBody} title=${html`<b>${x.name}</b>`}>
               <span class="mono">${x.githubRepo || x.repoPath || "not set"}</span> · ${st.active} running${st.waiting ? `, ${st.waiting} need you` : ""}${x.upstreams?.length ? `, ${x.upstreams.length} watched` : ""}
@@ -214,7 +215,7 @@ export function Projects({ lead } = {}) {
             <h2>${current.name}</h2>
             <p class="links-row">
               ${current.githubRepo && html`<${Link} href=${repoLink(current.githubRepo)}>GitHub<//>`}
-              ${current.kanvilId && html`<${Link} href=${projectLink(c, current.kanvilId)}>Kanvil<//>`}
+              ${current.trackerProjectId && html`<${Link} href=${projectLink(c, current.trackerProjectId)}>${trackerName()}<//>`}
             </p>
           </div>
           <${Button} variant="danger" size="sm" disabled=${inUse || entries.length === 1} icon="trash" label=${inUse ? "Runs are still open for this project" : "Remove project"} onClick=${() => actions.removeProject(i)} />
