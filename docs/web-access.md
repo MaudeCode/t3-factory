@@ -53,11 +53,39 @@ Private HTTP origins are accepted in pairing mode, but HTTPS protects the sessio
 
 ## Connect a remote MCP client
 
-Generate a dedicated token with `openssl rand -hex 32` and set `FACTORY_MCP_TOKEN` in the Factory web service's environment or its private `.env` file. Restart the web service to apply the setting. Without the token, `/mcp` is disabled. Set an HTTPS public origin for use from another computer. HTTP is available for loopback development.
+Each MCP client signs in at `/mcp` with its own Factory API token. Create tokens in Settings → Tokens. Factory serves `/mcp` when the public origin is HTTPS, or HTTP on a loopback address for local development, and refuses every request with 401 until a token exists. A wrong, revoked or missing token gets 401; a request from a foreign `Origin` gets 403.
 
-In a client that supports Streamable HTTP and bearer tokens, set the server URL to `https://factory.example.com/mcp`, using your actual Factory origin. Configure the client to send `Authorization: Bearer <token>` with every MCP request. The same URL works in OIDC and pairing deployments. Rotate the token by replacing it on the server and in your clients, then restarting the web service.
+In a client that supports Streamable HTTP and bearer tokens, set the server URL to `https://factory.example.com/mcp`, using your actual Factory origin. Configure the client to send `Authorization: Bearer <token>` with every MCP request. The same URL works in OIDC and pairing deployments.
 
-The token grants access to Factory's MCP tools, including dispatch, stop and dismiss. Remote dispatch uses automatic model selection and honors the scheduler's limits. Owner-only model, provider and limit overrides are available through the local stdio server with its worktree checks. If the connection drops after sending a dispatch, check Factory status before submitting it again.
+A token is `t3f_` followed by 43 base64url characters. Factory stores only its SHA-256 hash and shows the secret once, when the token is created or regenerated. Logs show any such value as `[redacted token]`. A token's row on the page shows its name, permissions, when it was created and when it was last used; use is recorded at most once a minute.
+
+### Permissions
+
+A new token can do nothing until it is granted permissions. Every token can list all the tools. A call to a tool its permissions do not grant returns an error result naming the missing permission.
+
+| Permission | Tools |
+|---|---|
+| `read` | `factory_status`, `get_ticket` |
+| `dispatch` | `dispatch` |
+| `stop` | `stop_run` |
+| `dismiss` | `dismiss_run` |
+| `plans` | `cancel_plan`, `order_plans` |
+
+Edit, Regenerate and Revoke are on each token's row. An edit applies on the token's next request. Regenerate keeps the token's ID, name and permissions and stops the old secret at once. Revoke stops the token at once; its name can be used again.
+
+Remote dispatch uses automatic model selection and honors the scheduler's limits. Owner-only model, provider and limit overrides are available through the local stdio server with its worktree checks. If the connection drops after sending a dispatch, check Factory status before submitting it again.
+
+### Token API
+
+Only the owner manages tokens: a signed-in session (OIDC or a paired device), or in pairing mode the `FACTORY_WEB_SESSION_SECRET` bearer. An API token cannot manage tokens: it gets 403 on `/api/tokens` and everywhere else outside `/mcp`, and opens no web session or page.
+
+- `GET /api/tokens` lists active tokens with `id`, `name`, `permissions`, `createdAt` and `lastUsedAt`, never a hash or secret.
+- `POST /api/tokens` with `{name, permissions}` returns 201 with `{token, secret}`.
+- `PUT /api/tokens/:id` replaces `name` and `permissions` and returns `{token}`.
+- `POST /api/tokens/:id/regenerate` returns `{token, secret}`.
+- `DELETE /api/tokens/:id` revokes the token and returns 204.
+
+A name has 1 to 100 characters and is unique among active tokens; permissions are the names above. An invalid request returns 400 with `fields`, an error per field, such as `{"fields": {"name": "Another token has this name"}}`.
 
 ## HTTPS and DNS
 

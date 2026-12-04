@@ -56,6 +56,8 @@ const icons = {
   checklist: octicon("checklist"),
   check: octicon("check"),
   x: octicon("x"),
+  copy: octicon("copy"),
+  pencil: octicon("pencil"),
   clock: octicon("clock"),
   meter: octicon("meter"),
   tag: octicon("tag"),

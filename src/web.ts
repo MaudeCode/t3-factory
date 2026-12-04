@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import { hookPath, type milestoneHooks } from "./milestones.ts";
 import { oidcSchema, type createOidc } from "./oidc.ts";
 import { handleHttpMcp } from "./mcp.ts";
+import { TokenError, type Tokens } from "./tokens.ts";
 import { overrideLimitsSchema, dispatchProviderSchema, type Config } from "./config.ts";
 import { spawn } from "node:child_process";
 import { z } from "zod";
@@ -192,7 +193,9 @@ function shown<T extends { status?: object }>(state: T, held: Set<string>) {
 export function createFactoryWeb(options: {
   config: WebConfig;
   secret: string;
-  mcp?: { token: string; config: () => Config };
+  // Served only where the public origin is HTTPS or loopback; `tokens` authenticate its clients.
+  mcp?: { config: () => Config };
+  tokens?: Tokens;
   milestone?: NonNullable<ReturnType<typeof milestoneHooks>>["receive"];
   oidc?: Awaited<ReturnType<typeof createOidc>>;
   dataDir: string;
@@ -359,15 +362,16 @@ export function createFactoryWeb(options: {
     const admin =
       !options.oidc &&
       equal(req.headers.authorization ?? "", `Bearer ${secret}`);
+    const bearer = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
     try {
       if (path === "/mcp") {
-        if (!options.mcp) return json(res, 404, { message: "Not found" });
+        if (!options.mcp || !options.tokens) return json(res, 404, { message: "Not found" });
         if (req.headers.origin !== undefined && !allowedOrigins.includes(req.headers.origin))
           return json(res, 403, { message: "Origin is not allowed" });
-        const token = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
-        if (!token || !equal(token, options.mcp.token)) {
+        const token = bearer && options.tokens.authenticate(bearer);
+        if (!token) {
           res.setHeader("WWW-Authenticate", 'Bearer realm="t3-factory-mcp"');
-          return json(res, 401, { message: "Factory MCP bearer token required" });
+          return json(res, 401, { message: "A Factory API token is required" });
         }
         if (req.method !== "POST") {
           res.setHeader("Allow", "POST");
@@ -375,13 +379,16 @@ export function createFactoryWeb(options: {
         }
         if (!hasJsonBody(req))
           return json(res, 415, { message: "Expected application/json" });
-        const reply = await handleHttpMcp(dataDir, req.headers, (await rawBody(req)).toString(), options.mcp.config);
+        const reply = await handleHttpMcp(dataDir, req.headers, (await rawBody(req)).toString(), options.mcp.config, token.permissions);
         if (reply.status === 202) {
           res.writeHead(202);
           return res.end();
         }
         return json(res, reply.status, reply.body);
       }
+      // An API token works only at /mcp: it opens no session, page or owner API, so it cannot manage tokens.
+      if (bearer?.startsWith("t3f_"))
+        return json(res, 403, { message: "Factory API tokens work only at /mcp" });
       if (path === hookPath && req.method === "POST" && options.milestone) {
         const reply = options.milestone(req.headers, await rawBody(req));
         return json(res, reply.status, reply.body);
@@ -474,7 +481,9 @@ export function createFactoryWeb(options: {
         return json(res, 200, { ok: true });
       }
       if (path.startsWith("/api/")) {
+        const tokenPath = options.tokens && path.match(/^\/api\/tokens(?:\/([\w-]{1,64})(\/regenerate)?)?$/);
         if (
+          !(tokenPath && admin) &&
           !(options.oidc
             ? await options.oidc.authenticated(req)
             : authenticated(req))
@@ -493,6 +502,28 @@ export function createFactoryWeb(options: {
           );
           options.oidc?.logout(req, res);
           return json(res, 200, { ok: true });
+        }
+        // Only the owner manages tokens: a signed-in session or, in pairing mode, the admin bearer.
+        if (tokenPath && options.tokens) {
+          const [, id, regenerate] = tokenPath, tokens = options.tokens;
+          if (req.method !== "GET" && !admin && !allowedOrigins.includes(req.headers.origin ?? ""))
+            return json(res, 403, { message: "Origin is not allowed" });
+          try {
+            if (!id && req.method === "GET") return json(res, 200, tokens.list());
+            if (!id && req.method === "POST") return json(res, 201, tokens.create(await body(req)));
+            const missing = () => json(res, 404, { message: "Token not found" });
+            if (id && regenerate && req.method === "POST") { const made = tokens.regenerate(id); return made ? json(res, 200, made) : missing(); }
+            if (id && !regenerate && req.method === "PUT") { const token = tokens.update(id, await body(req)); return token ? json(res, 200, { token }) : missing(); }
+            if (id && !regenerate && req.method === "DELETE") {
+              if (!tokens.revoke(id)) return missing();
+              res.writeHead(204);
+              return res.end();
+            }
+          } catch (error) {
+            if (error instanceof TokenError) return json(res, 400, { message: error.message, fields: error.fields });
+            throw error;
+          }
+          return json(res, 405, { message: "Method not allowed" });
         }
         const query = address.searchParams;
         if (path === "/api/state" && req.method === "GET") {
@@ -783,14 +814,9 @@ export function webSettings(env = process.env) {
     throw new Error(
       "Set FACTORY_WEB_SESSION_SECRET to at least 32 random characters",
     );
-  const mcpToken = env.FACTORY_MCP_TOKEN || undefined;
-  if (mcpToken) {
-    if (!/^[a-f0-9]{64}$/i.test(mcpToken) || mcpToken === secret)
-      throw new Error("Set FACTORY_MCP_TOKEN to a separate 32-byte random value encoded as hex");
-    const origin = new URL(config.publicOrigin);
-    if (origin.protocol !== "https:" &&
-        (!config.host.startsWith("127.") || !/^(?:127\.|localhost$|\[::1\]$)/.test(origin.hostname)))
-      throw new Error("Factory MCP requires HTTPS or a loopback address");
-  }
-  return { config, secret, oidc, mcpToken };
+  // Remote MCP clients send a bearer token, so /mcp is served only over HTTPS or on loopback.
+  const origin = new URL(config.publicOrigin);
+  const mcp = origin.protocol === "https:" ||
+    (config.host.startsWith("127.") && /^(?:127\.|localhost$|\[::1\]$)/.test(origin.hostname));
+  return { config, secret, oidc, mcp };
 }

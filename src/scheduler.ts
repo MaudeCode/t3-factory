@@ -21,6 +21,7 @@ import { loadConfig, overridableLimits, type Config, type OverridableLimit, type
 import { modelQuota, liveModelQuota, readModelQuota, readModelQuotas } from './models.ts';
 import { startedTickets, projectUnavailable, sessionTicketStatus } from './session-tickets.ts';
 import { pullRequestsSchema, type GitHub } from './github-client.ts';
+import { redactTokens } from './tokens.ts';
 
 const exec = promisify(execFile);
 // Blocked cleanups wait for something outside the scheduler to change, so retrying every cycle only repeats their cost.
@@ -63,11 +64,11 @@ export function log(event: string, fields: Record<string, unknown> = {}) {
       skipped: skipped?.slice(0, 5).map(({ key, reason }) => ({ key, reason })), triageSandbox: fields.triageSandbox,
       dryRun: fields.dryRun, wouldStart: fields.wouldStart, wouldWait: fields.wouldWait };
   }
-  console.log(JSON.stringify({ time: new Date().toISOString(), event, ...fields }));
+  console.log(redactTokens(JSON.stringify({ time: new Date().toISOString(), event, ...fields })));
 }
 export function safeError(error: unknown): string {
   // Read only diagnostic fields, never headers, bodies, stacks or socket/SDK objects.
-  const redact = (text: string) => text.replace(/(?:https?|wss?):\/\/[^\s"'<>]+/gi, '[redacted URL]')
+  const redact = (text: string) => redactTokens(text).replace(/(?:https?|wss?):\/\/[^\s"'<>]+/gi, '[redacted URL]')
     .replace(/(?:Bearer\s+|sk-)[^\s"']+/gi, '[redacted]')
     .replace(/((?:api[_-]?key|access[_-]?token|wsTicket|token|password|secret)["']?\s*[:=]\s*)(["']?)[^&\s"']+\2/gi, '$1$2[redacted]$2');
   const parts: string[] = [], seen = new Set<unknown>();

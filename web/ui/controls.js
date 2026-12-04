@@ -34,9 +34,9 @@ export const Switch = ({ checked, onChange, disabled, label }) =>
 export const Help = ({ text, glyph = "?", tone }) =>
   text ? html`<span class=${`help ${tone ? `help-${tone}` : ""}`} tabindex="0" role="note" aria-label=${text} data-tip=${text} onClick=${(e) => e.preventDefault()}>${glyph}</span>` : null;
 
-// `group` renders a div instead of a label, for controls made of several buttons.
-export const Field = ({ label, hint, children, group }) =>
-  html`<${group ? "div" : "label"} class="field"><span class="field-label">${label}<${Help} text=${hint} /></span>${children}<//>`;
+// `group` renders a div instead of a label, for controls made of several buttons. `error` is a server's word on the value.
+export const Field = ({ label, hint, children, group, error }) =>
+  html`<${group ? "div" : "label"} class="field"><span class="field-label">${label}<${Help} text=${hint} /></span>${children}${error && html`<span class="field-error" role="alert">${error}</span>`}<//>`;
 
 // Reads a bound config path, or an explicit value; writes through `set` or the given `onChange`.
 const bind = (path, value, onChange) => [path ? at(path) : value, onChange ?? ((v) => set(path, v))];
