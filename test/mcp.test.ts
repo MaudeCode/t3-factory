@@ -167,6 +167,9 @@ test('Streamable HTTP legacy clients initialize and dispatch with agent limits',
   assert.equal(initialized.status, 200);
   assert.equal(initialized.headers.get('mcp-session-id'), null);
   assert.equal((await initialized.json()).result.protocolVersion, '2025-11-25');
+  // The March revision required receiving batches. Negotiate a single-message revision instead.
+  const fallback = await post(rpc(5, 'initialize', { protocolVersion: '2025-03-26' }));
+  assert.equal((await fallback.json()).result.protocolVersion, '2025-11-25');
   const headers = { 'MCP-Protocol-Version': '2025-11-25' };
   const notification = await post({ jsonrpc: '2.0', method: 'notifications/initialized' }, headers);
   assert.equal(notification.status, 202);

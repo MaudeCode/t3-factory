@@ -79,7 +79,7 @@ export const tools: Record<string, Tool> = {
 
 // An HTTP request cannot prove the caller's worktree. Share the command, but admit only agent dispatch arguments.
 const httpTools = { ...tools, dispatch: { ...tools.dispatch, input: agentDispatchInput, description: dispatchDescription + ' Normal scheduler limits apply. Factory selects an automatic model and reports why work did not start.' } };
-const legacyVersions = ['2025-11-25', '2025-06-18', '2025-03-26'];
+const legacyVersions = ['2025-11-25', '2025-06-18'];
 const modernVersion = '2026-07-28';
 const supportedVersions = [modernVersion, ...legacyVersions];
 const capabilities = { tools: {} };
