@@ -1,3 +1,4 @@
+import { projectRuns, v2Thread } from './v2-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
@@ -8,7 +9,6 @@ import { configSchema, loadConfig } from '../src/config.ts';
 import { saveSettings } from '../src/settings.ts';
 import { busyProviders, fullLabel } from '../src/scheduler.ts';
 import type { Job } from '../src/store.ts';
-import { v2Thread } from './v2-fixture.ts';
 
 test('run limits default safely for old settings and persist independent edits', () => {
   const { concurrency, ...legacy } = loadConfig(fileURLToPath(new URL('../config.example.jsonc', import.meta.url)));
@@ -35,13 +35,13 @@ test('capacity counts active, resumed and uncertain runs but releases waiting an
   const jobs = [job('a', 'running'), job('b', 'dispatching'), job('wait', 'waiting'), job('done', 'complete')];
   assert.equal(busyProviders(jobs, [], instances, 30, limits).has('codex'), false);
   const resumed = v2Thread({ id: 'wait', providerInstanceId: 'codex', modelSelection: { instanceId: 'codex', model: 'fixture' }, status: 'running', activeRunId: 'run' });
-  assert.equal(busyProviders(jobs, [resumed], instances, 30, limits).has('codex'), true);
+  assert.equal(busyProviders(jobs, projectRuns([resumed]), instances, 30, limits).has('codex'), true);
   assert.equal(busyProviders(jobs, [], instances, 30, limits, new Map([['codex', 1]])).has('codex'), true);
   assert.deepEqual([...busyProviders([...jobs, job('unknown', 'dispatching', 'unknown')], [], instances, 30, limits)].sort(), ['claudeAgent', 'codex']);
   const finished = [job('done', 'complete'), job('gone', 'dismissed')];
   const executingThreads = finished.map(j => v2Thread({ id: j.threadId, providerInstanceId: 'codex', modelSelection: { instanceId: 'codex', model: 'fixture' }, status: 'running', activeRunId: 'run' }));
   for (const snapshot of [[], executingThreads])
-    assert.equal(busyProviders(finished, snapshot, instances, 30, { claude: 1, codex: 1 }).size, 0, 'finished runs hold no slot with a missing or executing thread');
+    assert.equal(busyProviders(finished, projectRuns(snapshot), instances, 30, { claude: 1, codex: 1 }).size, 0, 'finished runs hold no slot with a missing or executing thread');
 });
 
 test('capacity looks up threads only for unfinished runs', () => {
@@ -50,7 +50,7 @@ test('capacity looks up threads only for unfinished runs', () => {
     get: (target, key) => (key === 'threadId' && lookups++, Reflect.get(target, key)),
   });
   const jobs = [...Array.from({ length: 1000 }, (_, i) => job(`old-${i}`, 'dismissed')), job('a', 'running'), job('b', 'running')];
-  assert.equal(busyProviders(jobs, [v2Thread({ id: 'a' })], new Map(), 30, { claude: 2, codex: 2 }).has('codex'), true);
+  assert.equal(busyProviders(jobs, projectRuns([v2Thread({ id: 'a' })]), new Map(), 30, { claude: 2, codex: 2 }).has('codex'), true);
   assert.equal(lookups, 2, 'dismissed runs never reach the thread lookup');
 });
 
@@ -63,14 +63,14 @@ test('full label blocks retain waiting resource reservations independently of pr
   const ticket = { projectId, labels: [{ name: 'app' }] };
   const threads = jobs.map(j => v2Thread({ id: j.threadId, pendingRuntimeRequest: { kind: 'user_input' }, pendingBackgroundTasks: [{ kind: 'command', taskId: 'simulator' }] }));
   for (const snapshot of [[], threads]) {
-    assert.equal(fullLabel(c, jobs, snapshot, ticket), 'app', 'two human-waiting app runs must block a third resource user');
-    assert.equal(fullLabel(c, jobs, snapshot, { projectId, labels: [{ name: 'web' }] }), undefined, 'a running block releases waiting jobs');
-    assert.equal(fullLabel(c, jobs, snapshot, { ...ticket, projectId: 'another-project' }), undefined);
-    assert.equal(busyProviders(jobs, snapshot, new Map(), 30).has('codex'), false, 'provider capacity still releases human waits');
+    assert.equal(fullLabel(c, jobs, projectRuns(snapshot), ticket), 'app', 'two human-waiting app runs must block a third resource user');
+    assert.equal(fullLabel(c, jobs, projectRuns(snapshot), { projectId, labels: [{ name: 'web' }] }), undefined, 'a running block releases waiting jobs');
+    assert.equal(fullLabel(c, jobs, projectRuns(snapshot), { ...ticket, projectId: 'another-project' }), undefined);
+    assert.equal(busyProviders(jobs, projectRuns(snapshot), new Map(), 30).has('codex'), false, 'provider capacity still releases human waits');
   }
   for (const state of ['complete', 'dismissed'] as const) {
     jobs[0].state = state;
-    assert.equal(fullLabel(c, jobs, threads, ticket), undefined, `${state} frees a full-block slot`);
+    assert.equal(fullLabel(c, jobs, projectRuns(threads), ticket), undefined, `${state} frees a full-block slot`);
   }
   jobs[0].state = 'dispatching';
   assert.equal(fullLabel(c, jobs, [], ticket), 'app', 'uncertain dispatches retain reservations');
@@ -103,7 +103,7 @@ test('unfinished command waits retain capacity before and after automatic resump
   for (const driver of ['claudeAgent', 'codex']) {
     const jobs = Array.from({ length: 4 }, (_, i) => ({ id: `job-${i}`, threadId: `thread-${i}`, state: 'running', providerDriver: driver }) as Job);
     const threads = jobs.map(j => v2Thread({ id: j.threadId, providerInstanceId: driver, modelSelection: { instanceId: driver, model: 'fixture' }, status: 'completed', activeRunId: null, pendingBackgroundTasks: [{ taskId: 'pr-watch', kind: 'command' }] }));
-    const blocked = () => busyProviders(jobs, threads, new Map(), 30, { claude: 4, codex: 4 }).has(driver);
+    const blocked = () => busyProviders(jobs, projectRuns(threads), new Map(), 30, { claude: 4, codex: 4 }).has(driver);
     assert.equal(blocked(), true, `${driver}: four unfinished command waits must block a fifth automatic job`);
     threads[0].status = 'running'; threads[0].activeRunId = 'resumed-run'; threads[0].pendingBackgroundTasks = [];
     assert.equal(blocked(), true, `${driver}: automatic resumption must keep the same reservation`);

@@ -2,7 +2,7 @@
 // Read-only apart from starting a run; the tracker stays one link away. Its Factory tab holds what the scheduler
 // knows about the ticket: where it stands and its latest run.
 import { html, useState, useEffect, useLayoutEffect, useRef } from "../lib/h.js";
-import { config, needSection, statusSection, jobs, history, loadHistory, busy, launchOperations, actions, pendingRun, startRun } from "../lib/store.js";
+import { config, needSection, statusSection, jobs, history, loadHistory, busy, launchOperations, actions, pendingRun, startRun, runtimeName } from "../lib/store.js";
 import { api } from "../lib/api.js";
 import { ticketPanel, closeTicket, epicPanel, closeEpic, follow, ticketClick, navigate } from "../lib/router.js";
 import { ticketKey, safeLink, stateLabel, toneOf, overrideText, byNewest, ticketStatusLabel, isOpen, threadLink, PENDING_KINDS, ticketRefusal, evidenceLines, planLaunchBlock, holdNote, modelName } from "../lib/format.js";
@@ -60,7 +60,7 @@ function Detail({ ticket: t, tab }) {
     ${report?.data.stage === "owner" && decisions(report.data).toReversed().map((a, i, all) => html`<${Button} key=${a.id} variant=${i === all.length - 1 ? "primary" : ""} icon=${a.icon} label=${a.label} disabled=${busy.value} onClick=${a.run} />`)}
     ${project && !t.inbox && !current && block && !pendingRun(t.key) && html`<${Investigate} held=${{ ...block, key: t.key, id: t.id }} onStart=${() => refused && actions.dismissOperation(refused.id)} />`}
     ${!t.inbox && (current
-      ? current.threadId && html`<a class="btn btn-icon btn-primary" href=${threadLink(current)} aria-label="Open in T3 Code" title="Open in T3 Code"><${Icon} name="commentDiscussion" /></a>`
+      ? current.threadId && html`<a class="btn btn-icon btn-primary" href=${threadLink(current)} aria-label=${`Open in ${runtimeName()}`} title=${`Open in ${runtimeName()}`}><${Icon} name="commentDiscussion" /></a>`
       : html`<${Button} variant=${block ? undefined : "primary"} icon="play" disabled=${!!hold} aria-label="Run now" title=${hold ?? (force ? "Run now: any model, every limit overridden" : `Run now: ${overrideText(start.overrideLimits).toLowerCase()} and start this ticket`)}
           onClick=${() => force ? forceStart(t.key) : runNow(row, hold, undefined, start)} />`)}
   <//>`;

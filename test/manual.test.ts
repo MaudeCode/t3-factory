@@ -6,12 +6,12 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { configSchema, configuredModel } from '../src/config.ts';
-import { T3 } from '../src/clients.ts';
+import { T3 } from '../src/t3/clients.ts';
 import { Kanvil } from '../src/kanvil.ts';
 import { Store } from '../src/store.ts';
 import { cycle } from '../src/scheduler.ts';
 import { saveSettings } from '../src/settings.ts';
-import type { Thread } from '../src/policy.ts';
+import type { Thread } from '../src/t3/run.ts';
 import { v2Thread } from './v2-fixture.ts';
 import { dispatchFixture, mockLaunchConnection } from './dispatch-fixture.ts';
 
@@ -29,9 +29,9 @@ test('manual override runs the specified ticket/model while paused, but retains 
     tracker: { kind: 'kanvil', url: 'https://kanvil.example.test', workspaceId: 'workspace' },
     quota: { maxAgeSeconds: 300, fiveHourReservePercent: 40, weeklyReservePercent: 70 },
     discovery: { promptFile: join(dir, 'prompt'), emptyCooldownHours: 24 }, factorySkill: join(dir, 'skill'),
-    projects: [{ name: 'Fixture', enabled: true, key: 'FIX', trackerProjectId: 'kp', t3Id: 'tp', repoPath: repo, githubRepo: 'fixture/repo', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
+    projects: [{ name: 'Fixture', enabled: true, key: 'FIX', trackerProjectId: 'kp', runtimeProjectId: 'tp', repoPath: repo, githubRepo: 'fixture/repo', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
   });
-  const other = { ...c.projects[0], name: 'Library', key: 'LIB', trackerProjectId: 'library', t3Id: 'library' };
+  const other = { ...c.projects[0], name: 'Library', key: 'LIB', trackerProjectId: 'library', runtimeProjectId: 'library' };
   c.projects.push(other);
   writeFileSync(c.factorySkill, '# Software factory\nMerge without asking after review and CI.');
   c.models.forEach(m => { m.automatic = false; });
@@ -46,7 +46,7 @@ test('manual override runs the specified ticket/model while paused, but retains 
   let unrelatedUnavailable = false;
   const personal = v2Thread({ id: 'personal', projectId: 'tp', title: 'Personal work', modelSelection: configuredModel(c, 'opus').model, status: 'running', activeRunId: 'run', latestRunCompletedAt: null, latestUserMessageAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
   t.mock.method(T3.prototype, 'providers', async () => ['codex', 'claudeAgent'].map(instanceId => ({ instanceId, driver: instanceId, status: 'ready', enabled: true, installed: true, models: [] })));
-  t.mock.method(T3.prototype, 'shell', async () => ({ projects: c.projects.map(p => ({ id: p.t3Id, title: p.name, workspaceRoot: p.repoPath })), threads: [personal, ...owned] }));
+  t.mock.method(T3.prototype, 'shell', async () => ({ projects: c.projects.map(p => ({ id: p.runtimeProjectId, title: p.name, workspaceRoot: p.repoPath })), threads: [personal, ...owned] }));
   t.mock.method(T3.prototype, 'detail', async () => ({ messages: [], responses: [] }));
   t.mock.method(T3.prototype, 'provider', async (instanceId: string, refresh: boolean) => {
     providerCalls.push(instanceId);

@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configSchema } from '../src/config.ts';
-import { T3 } from '../src/clients.ts';
+import { T3 } from '../src/t3/clients.ts';
 import { Kanvil } from '../src/kanvil.ts';
 import { TicketNotFound } from '../src/tracker.ts';
 import { FactoryService } from '../src/service.ts';
@@ -30,10 +30,10 @@ function serviceFixture(t: test.TestContext) {
     runtimeMode: 'full-access', stateDir: join(dir, 'state'), t3: { url: 'http://127.0.0.1:3773', credentialFile: join(dir, 'unused') },
     tracker: { kind: 'kanvil', url: 'https://kanvil.example.test', workspaceId: 'workspace' },
     discovery: { promptFile: join(dir, 'prompt'), emptyCooldownHours: 24 }, factorySkill: join(dir, 'skill'),
-    projects: [{ name: 'Fixture', key: 'FIX', enabled: true, trackerProjectId: 'FIX', t3Id: 'FIX', repoPath: dir, githubRepo: 'fixture/FIX', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
+    projects: [{ name: 'Fixture', key: 'FIX', enabled: true, trackerProjectId: 'FIX', runtimeProjectId: 'FIX', repoPath: dir, githubRepo: 'fixture/FIX', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
   });
   const path = join(dir, 'config.jsonc'); writeFileSync(path, JSON.stringify(c));
-  writeFileSync(c.t3.credentialFile, JSON.stringify({ token: 'fixture-token' }));
+  writeFileSync(c.runtime.credentialFile, JSON.stringify({ token: 'fixture-token' }));
   const thread = v2Thread({ id: 'session-1', projectId: 'FIX', title: 'Plan the uploads fix', createdAt: AT.threadStart, updatedAt: AT.threadEnd, latestUserMessageAt: AT.threadStart });
   const turnItems = [message('u1', 'user_message', 'Please file a ticket for the upload bug.', 1, AT.threadStart), message('a1', 'assistant_message', 'Created FIX-7: Fix uploads.', 2)];
   const tasks = [task('task-7', 7)];
@@ -105,7 +105,7 @@ test('the scheduler collects a session-created ticket into status on its own and
 const { collectSessionTickets, creationReports, dismissSessionTicket, sessionTicketStatus, sessionTicketsError } = await import('../src/session-tickets.ts');
 // The notice's headline and each problem's affected tickets or sessions and raw causes, as one searchable text.
 const errorText = (error?: { message: string; problems?: { subjects: string[]; raw: string[] }[] } | null) => [error?.message, ...(error?.problems ?? []).flatMap(p => [...p.subjects, ...p.raw])].join('\n');
-const { T3: T3Client } = await import('../src/clients.ts'), { Kanvil: KanvilClient } = await import('../src/kanvil.ts');
+const { T3: T3Client } = await import('../src/t3/clients.ts'), { Kanvil: KanvilClient } = await import('../src/kanvil.ts');
 const LINK = (taskId: string, project = 'FIX', legacy = false) => legacy
   ? `https://tracker.example.test/dashboard/workspace/old-workspace/project/${project}/task/${taskId}`
   : `https://kanvil.example.test/projects/${project}/tickets/${taskId}`;
@@ -571,12 +571,12 @@ function collectorFixture(t: test.TestContext) {
     runtimeMode: 'full-access', stateDir: join(dir, 'state'), t3: { url: 'http://127.0.0.1:3773', credentialFile: join(dir, 'unused') },
     tracker: { kind: 'kanvil', url: 'https://kanvil.example.test', workspaceId: 'workspace' },
     discovery: { promptFile: join(dir, 'prompt'), emptyCooldownHours: 24 }, factorySkill: join(dir, 'skill'),
-    projects: [{ name: 'Fixture', key: 'FIX', enabled: true, trackerProjectId: 'FIX', t3Id: 'FIX', repoPath: dir, githubRepo: 'fixture/FIX', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
+    projects: [{ name: 'Fixture', key: 'FIX', enabled: true, trackerProjectId: 'FIX', runtimeProjectId: 'FIX', repoPath: dir, githubRepo: 'fixture/FIX', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
   });
   const session = (id: string, extra: Record<string, unknown> = {}) => ({ id, projectId: 'FIX', title: `Session ${id}`, createdAt: AT.threadStart, updatedAt: AT.threadEnd, lineage: { parentThreadId: null, relationshipToParent: null }, ...extra });
   type Page = { items: unknown[]; cursor: string | null; more: boolean };
   const f = {
-    dir, c, store: new Store(c.stateDir), t3: new T3Client(c.t3), kanvil: new KanvilClient(c.tracker),
+    dir, c, store: new Store(c.stateDir), t3: new T3Client(c.runtime), kanvil: new KanvilClient(c.tracker),
     sessions: [] as Record<string, unknown>[], bounded: new Map<string, Page>(), history: new Map<string, Page>(),
     details: new Map<string, unknown>(), tasks: [] as Record<string, unknown>[], labels: new Map<string, string[]>(), failing: new Set<string>(), down: new Set<string>(), calls: [] as string[],
     projects: [{ id: 'FIX', name: 'Fixture', slug: 'FIX' }, { id: 'OTH', name: 'Other', slug: 'OTH' }] as Record<string, unknown>[],

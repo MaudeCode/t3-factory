@@ -11,7 +11,7 @@ import * as RpcGroup from 'effect/unstable/rpc/RpcGroup';
 import * as RpcClient from 'effect/unstable/rpc/RpcClient';
 import * as RpcSerialization from 'effect/unstable/rpc/RpcSerialization';
 import * as Socket from 'effect/unstable/socket/Socket';
-import { ReadContext, readContext, readPhase, waitFor } from './read-context.ts';
+import { ReadContext, readContext, readPhase, waitFor } from '../read-context.ts';
 
 // Same transport and method contracts as T3. Validate the fields we consume at the caller.
 const group = RpcGroup.make(

@@ -23,7 +23,7 @@ test('blockers inherit downstream label rank and urgency without weakening eligi
   input.projects[0].priorityLabels = ['compatibility', 'security'];
   input.projects[0].readyStatuses = ['todo'];
   const c = configSchema.parse(input), p = c.projects[0];
-  const other = { ...p, key: 'LIB', name: 'Library', trackerProjectId: 'library', t3Id: 'library', priorityLabels: [['security']] };
+  const other = { ...p, key: 'LIB', name: 'Library', trackerProjectId: 'library', runtimeProjectId: 'library', priorityLabels: [['security']] };
   c.projects.push(other);
   const task = (number: number, priority: Ticket['priority'], names: string[] = []): Ticket => ({ id: `task-${number}`, projectId: p.trackerProjectId, number, title: 'Fixture', status: 'todo', priority, createdAt: '2026-01-01', labels: ['sf', 'med', ...names].map(name => ({ name })) });
   const tasks = [task(19, 'low'), task(20, 'urgent', ['compatibility']), task(21, 'urgent'), task(22, 'high', ['security']), task(18, 'low')];

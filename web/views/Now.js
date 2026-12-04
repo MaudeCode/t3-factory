@@ -1,6 +1,6 @@
 // Home: what the factory and each provider are doing right now, what waits on the owner, and what the owner queued.
 import { html, useState } from "../lib/h.js";
-import { config, statusSection, jobs, issues, launchOperations, busy } from "../lib/store.js";
+import { config, statusSection, jobs, issues, launchOperations, busy, runtimeName } from "../lib/store.js";
 import { follow, ticketClick } from "../lib/router.js";
 import { ago, duration, PROVIDERS, PENDING_KINDS, decisionSentence, providerOf, providerName, providerIcon, threadLink, byNewest, operationText, nowSections, factoryTicket, runTitle, holdNote, safeLink, prLabel, ticketKey } from "../lib/format.js";
 import { Icon, Empty, RelativeTime } from "../ui/index.js";
@@ -31,7 +31,7 @@ function Run({ job, needs }) {
   const pr = (job.prUrls ?? []).map(safeLink).filter(Boolean).at(-1);
   return html`<${Row} ...${runIcon(job)} tone=${needs ? "attention" : "ok"} id=${job.label} title=${runTitle(job)} note=${note} href=${`/runs/${job.id}`} onClick=${ticketClick(factoryTicket(config.value, job)) ?? follow}
     end=${html`${pr && html`<a class="now-pr" href=${pr} target="_blank" rel="noopener noreferrer" title=${prLabel(pr)}>${prLabel(pr).replace(/^PR /, "")}</a>`}${needs && job.threadId
-      ? html`<a class="btn btn-sm btn-icon btn-primary" href=${threadLink(job)} aria-label=${`Open ${job.label} in T3 Code`} title=${`Open ${job.label} in T3 Code`}><${Icon} name="commentDiscussion" /></a>`
+      ? html`<a class="btn btn-sm btn-icon btn-primary" href=${threadLink(job)} aria-label=${`Open ${job.label} in ${runtimeName()}`} title=${`Open ${job.label} in ${runtimeName()}`}><${Icon} name="commentDiscussion" /></a>`
       : html`<${RelativeTime} class="now-time" at=${needs ? waited : job.createdAt} form="for" title=${(now) => needs ? `Waiting for you since ${ago(waited, now)}` : `Running for ${duration(job.createdAt, now)}`} />`}`} />`;
 }
 function Report({ event }) {

@@ -6,7 +6,7 @@ import { parse } from 'jsonc-parser';
 import { z } from 'zod';
 import { loadConfig } from '../src/config.ts';
 import { Store } from '../src/store.ts';
-import { T3 } from '../src/clients.ts';
+import { openRuntime } from '../src/runtime.ts';
 import { openTracker } from '../src/trackers.ts';
 import { migrateKaneoState } from '../src/migration.ts';
 import { loadEnvironment } from '../src/env.ts';
@@ -29,10 +29,10 @@ try {
   const projects = Object.fromEntries(sourceConfig.projects.flatMap(p => { const native = catalog.find(n => n.key === p.key); return native ? [[p.kaneoId, native.id]] : []; }));
   const active = source.prepare("SELECT data FROM jobs WHERE json_extract(data,'$.state') NOT IN ('complete','dismissed')").all().map(r => JSON.parse(r.data as string));
   if (active.length) {
-    const shell = await new T3(c.t3).shell(true);
+    const shell = await openRuntime(c).snapshot(true);
     for (const job of active) {
-      const thread = shell.threads.find(t => t.id === job.threadId);
-      if (!thread || thread.activeRunId || thread.pendingRuntimeRequest || thread.pendingBackgroundTasks.length || !['completed', 'idle', 'archived'].includes(thread.status)) throw new Error('A legacy run may still be active; migration refused');
+      const thread = shell.runs.find(t => t.id === job.threadId);
+      if (!thread || thread.hasActiveRun || thread.pendingInput || thread.backgroundWork.length || !['completed', 'idle', 'archived'].includes(thread.status)) throw new Error('A legacy run may still be active; migration refused');
     }
   }
   if (!args.includes('--apply')) {

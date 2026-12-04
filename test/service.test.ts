@@ -1,3 +1,4 @@
+import { projectRuns, publicStopCommand, v2Projection, v2Thread } from './v2-fixture.ts';
 import { mockTracker } from './tracker-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -60,10 +61,9 @@ test('commands reach the running scheduler over its socket and fall back without
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { configSchema, loadConfig } from '../src/config.ts';
-import { T3 } from '../src/clients.ts';
+import { T3 } from '../src/t3/clients.ts';
 import { Kanvil } from '../src/kanvil.ts';
 import { FactoryService } from '../src/service.ts';
-import { publicStopCommand, v2Projection, v2Thread } from './v2-fixture.ts';
 import { Store, type Job } from '../src/store.ts';
 import { cycle, stopJob, reconcile, cleanupNextWorkspace, refreshQuota } from '../src/scheduler.ts';
 import { readCleanupCatalog } from '../src/cleanup.ts';
@@ -74,7 +74,7 @@ const deferred = () => { let resolve!: () => void; const promise = new Promise<v
 
 for (const model of ['sol', 'auto']) for (const afterOwnership of [false, true]) test(`manual expiry at the durable launch boundary: model=${model}, ownership=${afterOwnership}`, async t => {
   const f = dispatchFixture(t), service = new FactoryService(process.env.T3_FACTORY_CONFIG!), internal = service as any;
-  Object.assign(internal, { store: f.store, stateDir: f.c.stateDir, t3: f.t3, tracker: Promise.resolve(f.kanvil), t3Settings: JSON.stringify(f.c.t3), trackerSettings: JSON.stringify(f.c.tracker) });
+  Object.assign(internal, { store: f.store, stateDir: f.c.stateDir, runtime: f.t3, tracker: Promise.resolve(f.kanvil), runtimeSettings: JSON.stringify(f.c.runtime), trackerSettings: JSON.stringify(f.c.tracker) });
   for (const method of ['scheduleCleanup', 'scheduleCollection', 'scheduleInventory']) t.mock.method(internal, method, () => {});
   const entered = deferred(), release = deferred();
   if (!afterOwnership) f.hooks.quota = async refresh => { if (refresh) { entered.resolve(); await release.promise; } };
@@ -133,7 +133,7 @@ async function maintenanceFixture(t: import('node:test').TestContext) {
     runtimeMode: 'full-access', stateDir: join(dir, 'state'), t3: { url: 'http://127.0.0.1:3773', credentialFile: join(dir, 'unused') },
     tracker: { kind: 'kanvil', url: 'https://kanvil.example.test', workspaceId: 'workspace' },
     discovery: { promptFile: join(dir, 'prompt'), emptyCooldownHours: 24 }, factorySkill: join(dir, 'skill'),
-    projects: [{ name: 'FIX', key: 'FIX', enabled: true, trackerProjectId: 'FIX', t3Id: 'FIX', repoPath: dir, githubRepo: 'fixture/FIX', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
+    projects: [{ name: 'FIX', key: 'FIX', enabled: true, trackerProjectId: 'FIX', runtimeProjectId: 'FIX', repoPath: dir, githubRepo: 'fixture/FIX', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] }],
   });
   const path = join(dir, 'config.jsonc'); writeFileSync(path, JSON.stringify(c));
   const thread = v2Thread({ id: 'completed', projectId: 'FIX', status: 'completed', activeRunId: null, updatedAt: '2026-01-01T00:00:00Z', latestUserMessageAt: '2026-01-01T00:00:00Z', latestRunCompletedAt: '2026-01-01T00:00:00Z', worktreePath: null });
@@ -251,7 +251,7 @@ for (const options of [{ manual: true }, { manual: true, model: 'sol' }, { dryRu
       store.save(f.job);
       store.save({ ...f.job, id: 'reporting', threadId: f.thread.id, state: 'running', completedAt: null });
       writeFileSync(f.job.reportPath, JSON.stringify({ jobId: 'reporting', status: 'awaiting-human', reason: 'Needs a verdict', prUrls: [] }));
-      await cycle(f.c, store, options, { t3: new T3(f.c.t3), tracker: new Kanvil(f.c.tracker) });
+      await cycle(f.c, store, options, { runtime: new T3(f.c.runtime), tracker: new Kanvil(f.c.tracker) });
       assert.equal(!!store.job(f.job.id)?.workspaceCleanedAt, Object.keys(options).length === 0, 'only ordinary once performs cleanup inline');
       assert.equal(store.job('reporting')?.state, 'manual' in options ? 'running' : 'waiting', 'manual starts leave unrelated reconciliation to its independent worker');
     } finally { store.close(); rmSync(f.dir, { recursive: true, force: true }); }
@@ -261,7 +261,7 @@ for (const options of [{ manual: true }, { manual: true, model: 'sol' }, { dryRu
 // The shared writer yields an active read batch, while T3 wake bursts still coalesce.
 
 test('rejected or uncertain Stops preserve ownership and never record a false success or retry', async t => {
-  const f = await maintenanceFixture(t), store = new Store(f.c.stateDir), t3 = new T3(f.c.t3);
+  const f = await maintenanceFixture(t), store = new Store(f.c.stateDir), t3 = new T3(f.c.runtime);
   const job = { ...f.job, state: 'running' as const, completedAt: null };
   t.mock.method(t3, 'request', async () => ({ projection: { thread: { id: f.thread.id, activeProviderThreadId: null, pullRequests: [] }, runs: [{ id: 'fresh-run', status: 'running' }], providerThreads: [], turnItems: [] } }));
   try {
@@ -280,7 +280,7 @@ test('rejected or uncertain Stops preserve ownership and never record a false su
 
 test('cleanup page reads return stored inventory without waiting for the writer or external discovery', async t => {
   const f = await maintenanceFixture(t), service = new FactoryService(f.path), internal = service as any;
-  internal.store = new Store(f.c.stateDir); internal.stateDir = f.c.stateDir; internal.t3 = new T3(f.c.t3); internal.t3Settings = JSON.stringify(f.c.t3);
+  internal.store = new Store(f.c.stateDir); internal.stateDir = f.c.stateDir; internal.runtime = new T3(f.c.runtime); internal.runtimeSettings = JSON.stringify(f.c.runtime);
   const discoveryRelease = deferred(); let discoveryFinished = false;
   t.mock.method(T3.prototype, 'shell', async () => { await discoveryRelease.promise; discoveryFinished = true; return f.shell(); });
   const entered = deferred(), release = deferred();
@@ -435,7 +435,7 @@ test('reconcile, cleanup, quota refresh, the pass tail and the source lanes read
   t.mock.method(f.store, 'jobs', () => assert.fail('whole-table jobs() read'));
   t.mock.method(f.store, 'jobSummaries', (filter?: Parameters<Store['jobSummaries']>[0]) => filter ? filtered(filter) : assert.fail('whole-table jobSummaries() read'));
 
-  await reconcile(f.c, f.store, f.t3, f.kanvil, f.threads, true, false);
+  await reconcile(f.c, f.store, f.t3, f.kanvil, projectRuns(f.threads), true, false);
   assert.deepEqual(['live', 'finished', 'settled'].map(id => f.store.job(id)!.state), ['running', 'complete', 'dismissed']);
   assert.equal(await cleanupNextWorkspace(f.c, f.store, f.t3, f.kanvil, new Set()), false);
   // Paused, so the idle rule's activity read, which classifies every job, does not run.

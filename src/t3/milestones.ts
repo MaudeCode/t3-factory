@@ -3,9 +3,9 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
-import { jobLabel, type Store } from './store.ts';
+import { jobLabel, type Store } from '../store.ts';
 import { milestoneGrant, provisionGrant } from './milestone-grant.ts';
-import type { Config } from './config.ts';
+import type { Config } from '../config.ts';
 
 export const hookPath = '/api/t3/milestones';
 const names = ['thread.needs_input', 'thread.input_resolved', 'thread.run_settled', 'pr.watch_wake'] as const;
@@ -37,7 +37,7 @@ export function milestoneHooks(store: Store, config: () => Config, publicOrigin:
   catch { console.warn('Stored milestone grant is unreadable; Factory will request a replacement'); }
   let provisioning: ReturnType<typeof provisionGrant> | undefined;
   async function credential(c: Config, signal: AbortSignal) {
-    const origin = new URL(c.t3.url).origin;
+    const origin = new URL(c.runtime.url).origin;
     if (saved?.origin === origin && (!saved.expiresAt || saved.expiresAt > Date.now() + 30_000)) return saved;
     provisioning ??= provisionGrant(c, signal, saved?.origin === origin ? saved.secret : undefined).finally(() => { provisioning = undefined; });
     const issued = await provisioning;
@@ -47,7 +47,7 @@ export function milestoneHooks(store: Store, config: () => Config, publicOrigin:
   }
 
   function receive(headers: IncomingHttpHeaders, raw: Buffer) {
-    if (!saved || config().t3.milestones === false) return { status: 410 };
+    if (!saved || config().runtime.milestones === false) return { status: 410 };
     const key = Buffer.from(saved.secret.slice(6), 'base64');
     const msg = headers['webhook-id'], stamp = headers['webhook-timestamp'], signatures = headers['webhook-signature'];
     if (typeof msg !== 'string' || !msg || typeof stamp !== 'string' || typeof signatures !== 'string' ||
@@ -75,9 +75,9 @@ export function milestoneHooks(store: Store, config: () => Config, publicOrigin:
     if (!parsed.success || parsed.data.name !== parsed.data.data.type) return { status: 400 };
     const { data: event, cursor } = parsed.data;
     const current = config();
-    if (current.t3.milestones === false || new URL(current.t3.url).origin !== origin) return { status: 410 };
+    if (current.runtime.milestones === false || new URL(current.runtime.url).origin !== origin) return { status: 410 };
     const job = store.jobForThread(event.threadId);
-    if (job && current.projects.some(p => p.trackerProjectId === job.projectId && p.t3Id === event.projectId)) {
+    if (job && current.projects.some(p => p.trackerProjectId === job.projectId && p.runtimeProjectId === event.projectId)) {
       if (event.type === 'thread.needs_input') {
         store.recordInput(job, event.requestId, event.kind, event.occurredAt, event.id);
       } else {
@@ -104,8 +104,8 @@ export function milestoneHooks(store: Store, config: () => Config, publicOrigin:
       while (!signal.aborted) {
         let next = 30_000;
         try {
-          const c = config(), endpoint = new URL('/mcp', c.t3.url);
-          if (c.t3.milestones === false) {
+          const c = config(), endpoint = new URL('/mcp', c.runtime.url);
+          if (c.runtime.milestones === false) {
             if (feeds[name].mode !== 'starting') observe(name, { mode: 'starting' });
             subscriptions.delete(name);
             await delay(next, undefined, { signal }).catch(() => {});
@@ -115,7 +115,7 @@ export function milestoneHooks(store: Store, config: () => Config, publicOrigin:
           const webhook = Date.now() >= retryWebhookAt;
           const method = webhook ? 'events/subscribe' : 'events/poll';
           const params = {
-            name, arguments: { projectIds: [...new Set(c.projects.map(p => p.t3Id))].sort() },
+            name, arguments: { projectIds: [...new Set(c.projects.map(p => p.runtimeProjectId))].sort() },
             cursor: store.get(cursorKey(name)) ?? null,
             ...(webhook ? { ttlMs: 900_000, delivery: { mode: 'webhook', url: new URL(hookPath, publicOrigin).href, secret } } : { maxEvents: 100 }),
             _meta: {

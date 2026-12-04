@@ -44,7 +44,7 @@ function tokenServer(url, init = {}) {
 window.fetch = async (url, init) => {
   if (url.startsWith("/api/tokens")) return tokenServer(url, init);
   if (url === "/api/config" && init?.method === "POST") { const input = JSON.parse(init.body); writes.push(input); saved = structuredClone(input.config); return Response.json({ ok: true }); }
-  if (url === "/api/sources") return Response.json({ t3: [], tracker: { name: "Kanvil", projects: [], columns: {}, labels: ["app", "web"] } });
+  if (url === "/api/sources") return Response.json({ runtime: [], tracker: { name: "Kanvil", projects: [], columns: {}, labels: ["app", "web"] } });
   if (url === "/api/history") return Response.json([]);
   if (url === "/api/repair/enabled" && init?.method === "POST") { saved = { ...saved, repair: { ...saved.repair, enabled: JSON.parse(init.body).enabled } }; return Response.json({ ok: true }); }
   return Response.json(state());

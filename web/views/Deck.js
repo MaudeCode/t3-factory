@@ -1,6 +1,6 @@
 // Pieces shared by the pages that list runs and tickets: provider meters, the start bar, requests, rows.
 import { html, useRef, useState } from "../lib/h.js";
-import { config, statusSection, needSection, live, busy, jobs, launchOperations, quotaFor, actions, startRun, pendingRun, retryRequest, showBlockedChoice, sessionOverrides, setSessionOverrides, sessionProvider, setSessionProvider } from "../lib/store.js";
+import { config, statusSection, needSection, live, busy, jobs, launchOperations, quotaFor, actions, startRun, pendingRun, retryRequest, showBlockedChoice, sessionOverrides, setSessionOverrides, sessionProvider, setSessionProvider, runtimeName, runtimeShortName } from "../lib/store.js";
 import { follow, followRun, ticketClick, ticketPanel } from "../lib/router.js";
 import { confirmAction } from "../lib/confirmation.js";
 import {
@@ -281,10 +281,10 @@ export const RunNow = ({ ticket: t, hold, origin, overrideLimits = true, provide
 // A ticket refused by the scheduler can be investigated in a new T3 run after confirmation.
 // An icon button named by its tooltip, offered wherever the hold is stated. `quiet` is for a list of several, where one
 // accent button per row would shout. `onStart` runs once the request is on its way.
-export const Investigate = ({ held: h, quiet, onStart }) => html`<${Button} size="sm" variant=${quiet ? undefined : "primary"} icon="search" class="investigate next-run" label="Investigate and fix in T3" disabled=${!!pendingRun(h.key) || openJob(h)}
-  onClick=${() => confirmAction({ title: `Investigate ${h.key} in T3?`, message: h.conflict === "artifacts"
-    ? "A Factory run in a new T3 thread closes the ticket if its work already merged, delivers unmerged work, or removes clean abandoned branches, worktrees and threads so the ticket can start again. Active sessions are left alone."
-    : "A Factory run in a new T3 thread checks why the ticket cannot start and asks you if it needs a decision.", label: "Start run" },
+export const Investigate = ({ held: h, quiet, onStart }) => html`<${Button} size="sm" variant=${quiet ? undefined : "primary"} icon="search" class="investigate next-run" label=${`Investigate and fix in ${runtimeShortName()}`} disabled=${!!pendingRun(h.key) || openJob(h)}
+  onClick=${() => confirmAction({ title: `Investigate ${h.key} in ${runtimeShortName()}?`, message: h.conflict === "artifacts"
+    ? `A Factory run in a new ${runtimeShortName()} thread closes the ticket if its work already merged, delivers unmerged work, or removes clean abandoned branches, worktrees and threads so the ticket can start again. Active sessions are left alone.`
+    : `A Factory run in a new ${runtimeShortName()} thread checks why the ticket cannot start and asks you if it needs a decision.`, label: "Start run" },
     () => { if (startRun({ ticket: h.key, reconcile: true, model: "auto", ...startOptions() })) onStart?.(); })} />`;
 
 // What the factory would start next, in order. The same list feeds the deck and the runs page.
@@ -347,8 +347,8 @@ export function RunRow({ job, showProject = true, selected }) {
     badge=${html`<${Tag} state=${job.state} title=${note || stateLabel(job.state)} />`}
     secondaryActions=${(ticket || prs.length > 0 || job.threadId || isOpen(job)) && html`${ticket && html`<a class="btn btn-sm btn-icon next-run" href=${ticket} target="_blank" rel="noopener noreferrer" aria-label=${`Open ticket ${job.label}`} title=${`Open ticket ${job.label}`}><${Icon} name="tag" /><span class="next-action-label">Open ticket</span></a>`}
       ${prs.map(href => html`<a key=${href} class="btn btn-sm btn-icon next-run" href=${href} target="_blank" rel="noopener noreferrer" aria-label=${prLabel(href)} title=${prLabel(href)}><${Icon} name="pullRequest" /><span class="next-action-label">${prLabel(href)}</span></a>`)}
-      ${job.threadId && html`<a class="btn btn-sm btn-icon next-run" href=${threadLink(job)} aria-label=${`Open ${job.label} in T3 Code`} title=${`Open ${job.label} in T3 Code`}><${Icon} name="commentDiscussion" /><span class="next-action-label">Open session</span></a>`}
-      ${isOpen(job) && html`<${Button} variant="danger" size="sm" icon="circleSlash" class="btn-icon next-run" label=${`Stop run ${job.label}`} disabled=${busy.value} onClick=${() => confirmAction({ title: `Stop ${job.label}?`, message: "T3 ends the run; the worktree and any open PR stay as they are.", label: "Stop run" }, () => actions.stopJob(job.id))}><span class="next-action-label">Stop run</span><//>`}`}>
+      ${job.threadId && html`<a class="btn btn-sm btn-icon next-run" href=${threadLink(job)} aria-label=${`Open ${job.label} in ${runtimeName()}`} title=${`Open ${job.label} in ${runtimeName()}`}><${Icon} name="commentDiscussion" /><span class="next-action-label">Open session</span></a>`}
+      ${isOpen(job) && html`<${Button} variant="danger" size="sm" icon="circleSlash" class="btn-icon next-run" label=${`Stop run ${job.label}`} disabled=${busy.value} onClick=${() => confirmAction({ title: `Stop ${job.label}?`, message: `${runtimeShortName()} ends the run; the worktree and any open PR stay as they are.`, label: "Stop run" }, () => actions.stopJob(job.id))}><span class="next-action-label">Stop run</span><//>`}`}>
     <${RelativeTime} class="muted" text=${(now) => timing(now)[0]} title=${(now) => timing(now)[1]} />
     ${note && html`<span class="tone-attention meta-note">${note}</span>`}
   <//>`;

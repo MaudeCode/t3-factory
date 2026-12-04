@@ -1,10 +1,11 @@
 import { readFileSync, statSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { threadSchema, humanRequest, ORPHANED_RUN_GRACE_MINUTES, type Thread } from './policy.ts';
-import type { Config } from './config.ts';
+import { threadSchema, humanRequest, projectRuns, ORPHANED_RUN_GRACE_MINUTES, type Thread } from './run.ts';
+import type { Config } from '../config.ts';
+import type { ConversationItem, PreparedRun, Runtime, RuntimeRun, RuntimeToolCall } from '../runtime.ts';
 import { callT3Rpc, subscribeT3Shell, T3Rpc, type RpcAction } from './rpc.ts';
-import { ReadContext, readContext, waitFor, readAll, readPhase } from './read-context.ts';
+import { ReadContext, readContext, waitFor, readAll, readPhase } from '../read-context.ts';
 
 /** T3 orchestration protocol this client speaks; T3 rejects other versions. */
 export const ORCHESTRATION_PROTOCOL = 2;
@@ -20,6 +21,19 @@ const turnItemSchema = z.object({
   messageId: z.string().nullish(), text: z.string().nullish(),
 }).passthrough();
 export type TurnItem = z.infer<typeof turnItemSchema>;
+
+const toolCallSchema = z.object({ status: z.string().nullish(), toolName: z.string().nullish(), toolSource: z.object({ key: z.string() }).nullish(), output: z.unknown().optional() });
+function projectToolCall(item: unknown): RuntimeToolCall | undefined {
+  const call = toolCallSchema.safeParse(item).data;
+  if (!call) return;
+  let output = call.output;
+  // Codex returns the result object; Claude wraps it as JSON text in `content`.
+  const wrapped = z.object({ content: z.string() }).safeParse(output).data;
+  if (wrapped) { try { output = JSON.parse(wrapped.content); } catch { output = undefined; } }
+  const state = call.status === 'completed' ? 'completed' : ['idle', 'pending', 'running', 'waiting'].includes(call.status ?? '') ? 'pending' : 'other';
+  const key = call.toolSource?.key;
+  return { state, name: call.toolName, server: key?.startsWith('mcp:') ? key.slice(4) : undefined, output };
+}
 
 const shellSchema = z.object({ threads: z.array(threadSchema), archivedThreads: z.array(threadSchema).default([]), projects: z.array(z.object({ id: z.string(), title: z.string(), workspaceRoot: z.string() }).passthrough()) });
 const providerPayloadSchema = z.object({ providers: z.array(z.object({
@@ -51,9 +65,25 @@ export class T3HttpError extends Error {
   readonly status: number; readonly body: unknown;
   constructor(path: string, status: number, body: unknown) { super(`T3 ${path} returned HTTP ${status}`); this.status = status; this.body = body; }
 }
+const cleanupProjection = z.object({
+  thread: z.object({ id: z.string(), projectId: z.string(), worktreePath: z.string().nullable(), branch: z.string().nullable() }).passthrough(),
+  runs: z.array(z.object({ status: z.string() })),
+  runtimeRequests: z.array(z.object({ status: z.string(), resolvedAt: z.string().nullable() })),
+  messages: z.array(z.object({ role: z.string(), createdAt: z.string() })),
+  turnItems: z.array(z.object({ type: z.string(), status: z.string() })),
+  providerThreads: z.array(z.object({ pendingBackgroundTasks: z.array(z.object({ kind: z.string() })).nullish() })),
+  subagents: z.array(z.object({ status: z.string() })),
+}).passthrough();
+const launchReceipt = z.object({
+  threadId: z.string(),
+  projection: z.object({
+    thread: z.object({ branch: z.string().nullable(), worktreePath: z.string().nullable() }),
+    runs: z.array(z.object({ id: z.string() })),
+  }),
+});
 const threadNotFoundSchema = z.object({ _tag: z.literal('EnvironmentResourceNotFoundError'), code: z.literal('not_found'), reason: z.literal('thread_not_found') }).passthrough();
-export class T3 {
-  readonly config: Config['t3'];
+export class T3 implements Runtime {
+  readonly config: Omit<Config['runtime'], 'kind'>;
   private readonly orphanVerdicts = new Map<string, boolean>();
   private readonly providerSnapshots = new Map<string, { generation: number; at: number; pending: ReturnType<T3['readProviders']>; settled: boolean }>();
   private credential?: { stamp: string; token: string; expiresAt?: string };
@@ -77,7 +107,7 @@ export class T3 {
   private readonly quotaReadings = new Map<string, { generation: number; provider: Provider }>();
   /** The service's quota recovery owner: false when a refresh failed or a retained reading served, true after a fresh forced read. */
   onQuota?: (instanceId: string, healthy: boolean) => void;
-  constructor(config: Config['t3'], options: { persistent?: boolean } = {}) {
+  constructor(config: Omit<Config['runtime'], 'kind'>, options: { persistent?: boolean } = {}) {
     this.config = config; this.persistent = !!options.persistent; this.rpc = new T3Rpc(() => this.socketUrl());
   }
   private readCredential() {
@@ -179,6 +209,25 @@ export class T3 {
     if (!environmentId) throw new Error('T3 did not report its environment ID');
     return `t3code://threads/${encodeURIComponent(environmentId)}/${encodeURIComponent(id)}`;
   }
+  get autonomousRunIds() { return this.config?.autonomousThreadIds; }
+  async snapshot(includeArchived = false, fresh = false) {
+    const shell = await this.shell(includeArchived, fresh);
+    return { runs: projectRuns(shell.threads), projects: shell.projects };
+  }
+  peekSnapshot() {
+    const shell = this.peekShell();
+    return shell && { runs: projectRuns(shell.threads), projects: shell.projects };
+  }
+  async projects() { return z.object({ projects: shellSchema.shape.projects }).parse(await this.request('/api/orchestration/shell')).projects; }
+  runLink(id: string) { return this.threadLink(id); }
+  runMissing(id: string) { return this.threadMissing(id); }
+  async settleRun({ id, updatedAt }: RuntimeRun) {
+    await this.dispatch({ type: 'thread.auto-settle', commandId: randomUUID(), threadId: id, snapshotAt: updatedAt });
+  }
+  detachWorkspace({ id, worktreePath }: Pick<RuntimeRun, 'id' | 'worktreePath'>) {
+    return this.dispatch({ type: 'thread.metadata.update', commandId: randomUUID(), threadId: id, expectedWorktreePath: worktreePath, worktreePath: null, branch: null });
+  }
+
   async shell(includeArchived = false, fresh = false): Promise<z.infer<typeof shellSchema>> {
     const live = !includeArchived ? this.peekShell() : undefined;
     if (live) return live;
@@ -337,6 +386,15 @@ export class T3 {
   async turnItem(threadId: string, itemId: string) {
     return z.object({ item: z.unknown().nullable() }).passthrough().parse(await this.rpcCall({ type: 'turn-item', threadId, itemId })).item;
   }
+  async readConversation(id: string, cursor?: string) {
+    const page = await this.conversation(id, cursor);
+    return { ...page, items: page.items.map(({ id, type, ordinal, startedAt, updatedAt, messageId, text, ...tool }): ConversationItem => ({
+      id, ordinal, startedAt, updatedAt, messageId, text,
+      role: type === 'user_message' ? 'user' : type === 'assistant_message' ? 'assistant' : undefined,
+      tool: type === 'dynamic_tool' ? projectToolCall(tool) : undefined,
+    })) };
+  }
+  async readToolCall(id: string, itemId: string) { return projectToolCall(await this.turnItem(id, itemId)); }
   async socketUrl() {
     const stamp = this.readCredential().stamp;
     const ticket = z.object({ ticket: z.string() }).passthrough().parse(await this.request('/api/auth/websocket-ticket', {}));
@@ -394,6 +452,48 @@ export class T3 {
       await this.dispatch({ type: 'thread.pull-request.watch', commandId: randomUUID(), threadId: id, host: link.host, repository: link.repository, number: link.number, watching: false });
     }
   }
+  // The bounded projection is authoritative for queued work that a settled shell can hide. Contents are never returned.
+  async verifyIdle(thread: RuntimeRun, confirmedCommandStop = false) {
+    const { projection: p } = z.object({ projection: cleanupProjection }).parse(await this.request(`/api/orchestration/threads/${encodeURIComponent(thread.id)}/bounded`));
+    if (p.thread.id !== thread.id || p.thread.projectId !== thread.projectId || p.thread.worktreePath !== thread.worktreePath || p.thread.branch !== thread.branch) throw new Error('Bounded ownership differs from shell');
+    // Confirmed normal-maintenance stops can leave historical command items. Force reviews never get this waiver.
+    const final = ['completed', 'failed', 'interrupted', 'cancelled', 'rolled_back'];
+    if (p.runs.some(r => !final.includes(r.status)) || p.runtimeRequests.some(r => r.status === 'pending') ||
+        p.turnItems.some(i => !final.includes(i.status) && i.type !== 'todo_list' && !(confirmedCommandStop && i.type === 'command_execution')) ||
+        p.providerThreads.some(p => p.pendingBackgroundTasks?.length) || p.subagents.some(s => !final.includes(s.status))) throw new Error('Bounded thread has active, queued or pending work');
+    if (p.messages.some(m => m.role === 'user' && Date.parse(m.createdAt) > Date.parse(thread.latestUserMessageAt ?? '1970-01-01'))) throw new Error('Thread resumed during inspection');
+    return createHash('sha256').update(JSON.stringify(p)).digest('hex');
+  }
+  async stopCommands(thread: RuntimeRun, completedAt: number, userCompletedAt: number, beforeStop: () => Promise<void>) {
+    await this.stop(thread.id, async raw => {
+      const bounded = cleanupProjection.extend({ messages: z.array(z.object({ role: z.string(), createdAt: z.iso.datetime({ offset: true }) })) }).parse(raw);
+      if (bounded.thread.id !== thread.id || bounded.thread.projectId !== thread.projectId || bounded.thread.worktreePath !== thread.worktreePath || bounded.thread.branch !== thread.branch) throw new Error('Bounded ownership differs from shell');
+      // Persisted todo lists display the plan; their item status is not background execution.
+      if (bounded.runs.some(r => !['completed', 'failed', 'interrupted', 'cancelled', 'rolled_back'].includes(r.status)) ||
+          bounded.runtimeRequests.some(r => r.status === 'pending' || (r.resolvedAt && Date.parse(r.resolvedAt) > completedAt)) ||
+          bounded.messages.some(m => m.role === 'user' && Date.parse(m.createdAt) > userCompletedAt) ||
+          bounded.turnItems.some(i => !['completed', 'failed', 'cancelled', 'interrupted'].includes(i.status) && !['command_execution', 'todo_list'].includes(i.type)) ||
+          bounded.providerThreads.some(p => p.pendingBackgroundTasks?.some(t => t.kind !== 'command')) ||
+          bounded.subagents.some(a => !['completed', 'failed', 'cancelled', 'interrupted'].includes(a.status))) throw new Error('Bounded thread has new or non-command work');
+      await beforeStop();
+    });
+  }
+  async prepareRun(): Promise<PreparedRun> {
+    const prepared = await this.prepareLaunch();
+    return { check: prepared.check, close: prepared.close, prepare(input) {
+      const command = { commandId: randomUUID(), threadId: input.id, projectId: input.projectId, title: input.title,
+        modelSelection: input.model, runtimeMode: input.mode, interactionMode: 'default',
+        workspaceStrategy: { type: 'worktree', baseRef: input.baseRef, branch: input.branch, startFromOrigin: true },
+        initialMessage: { messageId: input.messageId, text: input.prompt, attachments: [] },
+      };
+      return { command, async launch() {
+        const response = await prepared.launch(command);
+        const receipt = launchReceipt.safeParse(response).data;
+        return { id: receipt?.threadId ?? input.id, remoteRunId: receipt?.projection.runs.at(-1)?.id,
+          branch: receipt?.projection.thread.branch ?? input.branch, worktreePath: receipt?.projection.thread.worktreePath ?? null };
+      } };
+    } };
+  }
   async prepareLaunch() {
     if (this.persistent) this.authenticateRpc();
     const credentialStamp = this.readCredential().stamp;
@@ -436,6 +536,28 @@ export class T3 {
     return value;
   }
   // Follows every shell change until the signal aborts; onItem receives snapshots, markers, and change events.
+  subscribeChanges(callback: (change: 'providers' | 'runs') => void, signal: AbortSignal, onError?: (error: unknown) => void) {
+    const threadWork = new Map<string, string>();
+    return this.subscribe(item => {
+      if (signal.aborted) return;
+      const kind = item && typeof item === 'object' && 'kind' in item ? String(item.kind) : '';
+      if (kind === 'providers.updated') { callback('providers'); return; }
+      if (kind === 'snapshot' || kind === 'synchronized') return;
+      this.invalidateShell();
+      if (kind === 'thread.removed' && item && typeof item === 'object' && 'threadId' in item) threadWork.delete(String(item.threadId));
+      if (kind === 'thread.updated' && item && typeof item === 'object' && 'thread' in item) {
+        const thread = item.thread;
+        if (thread && typeof thread === 'object' && 'id' in thread && typeof thread.id === 'string') {
+          // Stream and visit counters change continuously without changing the work the scheduler sees.
+          const { updatedAt, itemCount, visibleItemCount, latestVisibleMessage, lastVisitedAt, opens, ...work } = thread as Record<string, unknown>;
+          const identity = JSON.stringify(work), previous = threadWork.get(thread.id);
+          threadWork.set(thread.id, identity);
+          if (previous === identity) return;
+        }
+      }
+      callback('runs');
+    }, signal, onError);
+  }
   subscribe(onItem: (item: unknown) => void, signal: AbortSignal, onError?: (error: unknown) => void) {
     if (!this.persistent) return subscribeT3Shell(() => this.socketUrl(), onItem, signal, onError);
     if (this.streams) throw new Error('T3 streams already active');

@@ -442,7 +442,7 @@ test('a project added from the catalogs starts with its path, prefix, and column
   const added = store.config.value.projects.at(-1);
   assert.deepEqual(
     { ...added, upstreams: undefined },
-    { name: 'widgets', enabled: false, key: 'WID', trackerProjectId: 'k1', trackerWorkspaceId: 'other', t3Id: 't3-1', repoPath: '/Users/me/git/example/widgets', githubRepo: 'example/widgets', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done', 'cancelled'], priorityLabels: [], upstreams: undefined },
+    { name: 'widgets', enabled: false, key: 'WID', trackerProjectId: 'k1', trackerWorkspaceId: 'other', runtimeProjectId: 't3-1', repoPath: '/Users/me/git/example/widgets', githubRepo: 'example/widgets', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done', 'cancelled'], priorityLabels: [], upstreams: undefined },
   );
   assert.equal(store.selectedProject.value, 1);
   store.actions.linkTracker(0, 'k1');

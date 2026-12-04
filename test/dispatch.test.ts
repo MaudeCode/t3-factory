@@ -8,11 +8,11 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { configSchema, type Config } from '../src/config.ts';
-import { T3 } from '../src/clients.ts';
+import { T3 } from '../src/t3/clients.ts';
 import { Kanvil } from '../src/kanvil.ts';
 import { Store, assignedBranch, type Job } from '../src/store.ts';
 import { cycle, cancelPlan } from '../src/scheduler.ts';
-import type { Thread } from '../src/policy.ts';
+import type { Thread } from '../src/t3/run.ts';
 import { v2Thread } from './v2-fixture.ts';
 import { mockLaunchConnection, dispatchFixture, deferred } from './dispatch-fixture.ts';
 
@@ -23,7 +23,7 @@ for (const overrideLimits of [false, ['idle', 'reserve', 'labels'], ['providers'
   writeFileSync(process.env.T3_FACTORY_CONFIG!, JSON.stringify(f.c));
   t.mock.method(f.t3, 'providers', async () => [f.provider('claudeAgent'), f.provider('codex')]);
   t.mock.method(f.t3, 'provider', async (id: string) => f.provider(id));
-  const result = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', model: 'auto', overrideLimits: typeof overrideLimits === 'boolean' ? overrideLimits : [...overrideLimits] }, { t3: f.t3, tracker: f.kanvil });
+  const result = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', model: 'auto', overrideLimits: typeof overrideLimits === 'boolean' ? overrideLimits : [...overrideLimits] }, { runtime: f.t3, tracker: f.kanvil });
   assert.equal(result.reason, 'dispatched');
   const overridden = overrideLimits === true || Array.isArray(overrideLimits) && overrideLimits.includes('providers');
   assert.equal((f.launches[0] as any).modelSelection.instanceId, overridden ? 'claudeAgent' : 'codex');
@@ -33,7 +33,7 @@ for (const overrideLimits of [false, ['providers'], true] as const) test(`explic
   const f = dispatchFixture(t);
   f.c.concurrency.codex = 0;
   writeFileSync(process.env.T3_FACTORY_CONFIG!, JSON.stringify(f.c));
-  const result = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', model: 'sol', overrideLimits: typeof overrideLimits === 'boolean' ? overrideLimits : [...overrideLimits] }, { t3: f.t3, tracker: f.kanvil });
+  const result = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', model: 'sol', overrideLimits: typeof overrideLimits === 'boolean' ? overrideLimits : [...overrideLimits] }, { runtime: f.t3, tracker: f.kanvil });
   assert.equal(result.reason, overrideLimits === false ? 'plan-started' : 'dispatched');
   assert.equal(f.launches.length, overrideLimits === false ? 0 : 1);
 });
@@ -43,7 +43,7 @@ for (const scenario of ['override', 'model', 'provider', 'same', 'omitted'] as c
   f.c.concurrency.codex = 0;
   writeFileSync(process.env.T3_FACTORY_CONFIG!, JSON.stringify(f.c));
   const dispatch = (choices: Partial<Parameters<typeof cycle>[2]> = {}) =>
-    cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', ...choices }, { t3: f.t3, tracker: f.kanvil });
+    cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', ...choices }, { runtime: f.t3, tracker: f.kanvil });
   const initial = await dispatch({ model: 'auto', overrideLimits: ['idle', 'labels'] });
   assert.equal(initial.reason, 'plan-started');
   const prior = f.store.plans('active')[0];
@@ -90,7 +90,7 @@ test('queued redispatch waits for ticket preparation before cancellation', async
     await release.promise;
   });
   await entered.promise;
-  const redispatch = cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', overrideLimits: ['providers'] }, { t3: f.t3, tracker: f.kanvil });
+  const redispatch = cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', overrideLimits: ['providers'] }, { runtime: f.t3, tracker: f.kanvil });
   await new Promise(resolve => setImmediate(resolve));
   const stateDuringPreparation = f.store.plan(prior.id)?.state;
   release.resolve();
@@ -111,7 +111,7 @@ for (const model of ['auto', 'sol']) test(`manual ${model} rechecks provider cap
     occupied = true;
     f.store.save({ id: 'other', kind: 'ticket', projectId: 'FIX', taskId: 'other-task', ticketKey: 'FIX-99', threadId: 'other-thread', messageId: 'message', createdAt: new Date().toISOString(), state: 'dispatching', reason: 'Another start', lastPersonalActivity: null, reportPath: join(f.dir, 'other-report'), command: {}, prUrls: [], completedAt: null, modelSelection: f.c.models[0].model, providerDriver: 'codex' });
   };
-  const result = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', model, overrideLimits: ['idle', 'reserve', 'labels'] }, { t3: f.t3, tracker: f.kanvil });
+  const result = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', model, overrideLimits: ['idle', 'reserve', 'labels'] }, { runtime: f.t3, tracker: f.kanvil });
   assert.ok(occupied, 'the last slot is taken during final reads');
   assert.equal(f.launches.length, 0);
   assert.equal(result.reason, 'plan-started');
@@ -129,7 +129,7 @@ for (const provider of ['codex', 'claudeAgent'] as const) test(`manual provider 
   writeFileSync(process.env.T3_FACTORY_CONFIG!, JSON.stringify(f.c));
   t.mock.method(f.t3, 'providers', async () => [f.provider('claudeAgent'), f.provider('codex')]);
   t.mock.method(f.t3, 'provider', async (id: string) => f.provider(id));
-  const result = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', model: 'auto', provider, overrideLimits: true }, { t3: f.t3, tracker: f.kanvil });
+  const result = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', model: 'auto', provider, overrideLimits: true }, { runtime: f.t3, tracker: f.kanvil });
   assert.equal(result.reason, 'dispatched');
   assert.equal((f.launches[0] as any).modelSelection.instanceId, provider);
   assert.equal(f.store.jobs()[0].modelSelection?.model, provider === 'codex' ? 'fixture-sol' : 'fixture-claude');
@@ -146,7 +146,7 @@ for (const scenario of ['both', 'codex-busy', 'claude-waiting', 'claude-handoff'
     writeFileSync(join(dir, 'discovery.md'), 'Discover and validate useful work.');
     const budget = { reservePercent: 0, minRemainingPercent: 0 };
     const preset = (id: string, provider: string, model: string) => ({ id, name: id, model: { instanceId: provider, model }, automatic: true, maxDifficulty: 'high' });
-    const project = (id: string) => ({ name: id, key: id, enabled: true, trackerProjectId: id, t3Id: id, repoPath: repo, githubRepo: `fixture/${id}`, baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] });
+    const project = (id: string) => ({ name: id, key: id, enabled: true, trackerProjectId: id, runtimeProjectId: id, repoPath: repo, githubRepo: `fixture/${id}`, baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'] });
     const c = configSchema.parse({ enabled: true, pollSeconds: 60, idleMinutes: 30, maxWaitingPRs: null,
       models: [preset('astra', 'codex', 'gpt-6-astra'), preset('fable', 'claudeAgent', 'claude-fable-5-1'), preset('sol', 'codex', 'gpt-5.6-sol'), preset('opus', 'claudeAgent', 'claude-opus-5')],
       quota: { maxAgeSeconds: 300, claude: { fiveHour: budget, weekly: budget, fable: budget }, codex: { weekly: budget } },
@@ -185,7 +185,7 @@ for (const scenario of ['both', 'codex-busy', 'claude-waiting', 'claude-handoff'
       if (scenario === 'parallel-resumed' && shellReads >= 2) threads.forEach(thread => { thread.status = 'running'; thread.pendingRuntimeRequest = null; });
       if (scenario === 'new-open-pr' && shellReads === 2) writeFileSync(join(dir, 'prs'), JSON.stringify([{ title: 'Implement FIX-1', headRefName: 'fix/delivery', body: '' }]));
       else if (scenario.startsWith('new-') && shellReads === 2) threads.push(v2Thread({ id: 'new-reference', projectId: scenario === 'new-project-reference' ? 'FIX' : 'maintenance', title: 'Investigate FIX-1', branch: 'fix/FIX-1-investigation', status: 'running', activeRunId: 'run' }));
-      return { threads: [...threads], projects: c.projects.map(p => ({ id: p.t3Id, title: p.name, workspaceRoot: p.repoPath })) };
+      return { threads: [...threads], projects: c.projects.map(p => ({ id: p.runtimeProjectId, title: p.name, workspaceRoot: p.repoPath })) };
     });
     t.mock.method(T3.prototype, 'detail', async () => ({ messages: [], responses: [] }));
     t.mock.method(T3.prototype, 'provider', async (instanceId: string, refresh: boolean) => {
@@ -352,7 +352,7 @@ for (const scenario of ['both', 'codex-busy', 'claude-waiting', 'claude-handoff'
         else { assert.match(ordered[0].initialMessage.text, /Deliver FIX-1:/); assert.match(ordered[1].initialMessage.text, /Deliver FIX-2:/); }
       }
       for (const command of attempts) {
-        const project = c.projects.find(p => p.t3Id === command.projectId)!;
+        const project = c.projects.find(p => p.runtimeProjectId === command.projectId)!;
         assert.deepEqual(command.workspaceStrategy, { type: 'worktree', baseRef: project.baseBranch, branch: command.workspaceStrategy.branch, startFromOrigin: true });
         const saved = store.jobs().find(j => j.threadId === command.threadId)!;
         assert.equal(command.initialMessage.messageId, saved.messageId);
@@ -561,7 +561,7 @@ for (const change of ['unchanged', 'disabled', 'hold', 'claim', 'dependency', 'd
     const reasons = final && ['claim', 'dependency'].includes(change) ? [{ code: change === 'claim' ? 'claimed' : 'dependency', message: 'Not eligible' }] : [];
     return { ticket: row(), readiness: { ready: reasons.length === 0, reasons } };
   });
-  const result = await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: 'FIX-1' }, { t3: f.t3, tracker: tracker });
+  const result = await cycle(f.c, f.store, { manual: true, model: 'sol', ticket: 'FIX-1' }, { runtime: f.t3, tracker: tracker });
   assert.equal(result.reason, change === 'unchanged' ? 'dispatched' : 'ticket-changed-before-dispatch');
   assert.equal(f.launches.length, change === 'unchanged' ? 1 : 0, 'native Kanvil gates remain mandatory');
 });
@@ -599,7 +599,7 @@ for (const entry of ['manual', 'automatic', 'dry-run'] as const) for (const scen
     return { bavail: scenario === 'below' ? 999 : 1000, bsize: block };
   });
   syncBuiltinESMExports(); t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-  const outcome = await cycle(f.c, f.store, entry === 'automatic' ? {} : { manual: true, model: 'sol', ticket: 'FIX-1', dryRun: entry === 'dry-run' }, { t3: f.t3, tracker: f.kanvil });
+  const outcome = await cycle(f.c, f.store, entry === 'automatic' ? {} : { manual: true, model: 'sol', ticket: 'FIX-1', dryRun: entry === 'dry-run' }, { runtime: f.t3, tracker: f.kanvil });
   const result = entry === 'automatic' ? (outcome as any).dispatches[0] : outcome, repo = f.c.projects[0].repoPath;
   if (scenario === 'below') {
     assert.equal(result.reason, 'disk-space-low', JSON.stringify(result));

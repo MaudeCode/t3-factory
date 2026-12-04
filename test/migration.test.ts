@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, type Job, type SessionTicket } from '../src/store.ts';
-import type { T3 } from '../src/clients.ts';
+import type { T3 } from '../src/t3/clients.ts';
 import { Kanvil } from '../src/kanvil.ts';
 import type { Ticket } from '../src/tracker.ts';
 import type { Config } from '../src/config.ts';

@@ -5,13 +5,13 @@ import * as store from '../../web/lib/store.js';
 import { navigate } from '../../web/lib/router.js';
 import { App } from '../../web/views/App.js';
 import { checkTimesFollowClock } from './search.js';
-const project = (over) => ({ name: 'Example app', key: 'APP', trackerProjectId: 'app-project', t3Id: 'app-project', enabled: true, repoPath: '/example/app', githubRepo: 'example/app', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'], priorityLabels: [], labelLimits: {}, upstreams: [], ...over });
+const project = (over) => ({ name: 'Example app', key: 'APP', trackerProjectId: 'app-project', runtimeProjectId: 'app-project', enabled: true, repoPath: '/example/app', githubRepo: 'example/app', baseBranch: 'main', readyStatuses: ['todo'], doneStatuses: ['done'], priorityLabels: [], labelLimits: {}, upstreams: [], ...over });
 const initial = {
   enabled: false, concurrency: { claude: 2, codex: 6 }, models: [], pollSeconds: 60, idleMinutes: 30, monitoringTimeoutMinutes: 30, maxWaitingPRs: null,
   tracker: { kind: "kanvil", url: 'https://tracker.example.test', workspaceId: 'workspace' }, discovery: { emptyCooldownHours: 24, promptFile: '/example/discovery.md' },
   projects: [
     project({ priorityLabels: [['user-report', 'sec'], ['agent-compat']], labelLimits: { app: 2 }, upstreams: [{ name: 'Framework', repo: 'example/framework', prereleases: false, firstBase: 'v1' }] }),
-    project({ name: 'Library', key: 'LIB', trackerProjectId: 'lib-project', t3Id: 'lib-project', repoPath: '/example/lib', githubRepo: 'example/lib', enabled: false }),
+    project({ name: 'Library', key: 'LIB', trackerProjectId: 'lib-project', runtimeProjectId: 'lib-project', repoPath: '/example/lib', githubRepo: 'example/lib', enabled: false }),
   ],
 };
 const ticket = (n, labels, priority = 'low') => ({ id: `t${n}`, key: `APP-${n}`, title: `Ticket ${n}`, projectId: 'app-project', difficulty: 'med', priority, labels, after: [], model: null, modelId: null });
@@ -21,7 +21,7 @@ const discovery = [{ projectId: 'app-project', lastAt: new Date(Date.now() - 3 *
 const state = () => ({ config: saved, status: { jobs: [], journal: [], upNext, discovery } });
 window.fetch = async (url, init) => {
   if (url === '/api/config' && init?.method === 'POST') { const input = JSON.parse(init.body); writes.push(input); saved = structuredClone(input.config); return Response.json({ ok: true }); }
-  if (url === '/api/sources') return Response.json({ t3: [{ id: 'app-project', title: 'Example app', workspaceRoot: '/example/app' }, { id: 'lib-project', title: 'Library', workspaceRoot: '/example/lib' }, { id: 'second-t3', title: 'Second app', workspaceRoot: '/example/second' }], tracker: { name: "Ledger",
+  if (url === '/api/sources') return Response.json({ runtime: [{ id: 'app-project', title: 'Example app', workspaceRoot: '/example/app' }, { id: 'lib-project', title: 'Library', workspaceRoot: '/example/lib' }, { id: 'second-t3', title: 'Second app', workspaceRoot: '/example/second' }], tracker: { name: "Ledger",
     workspaces: [{ id: 'workspace', name: 'First workspace' }, { id: 'other', name: 'Other workspace' }, { id: 'empty', name: 'Empty workspace' }],
     projects: [{ id: 'app-project', workspaceId: 'workspace', name: 'Example app', slug: 'APP' }, { id: 'lib-project', workspaceId: 'workspace', name: 'Library', slug: 'LIB' }, { id: 'second-project', workspaceId: 'other', name: 'Second app', slug: 'SEC' }],
     columns: { 'second-project': [{ slug: 'todo', name: 'To do', isFinal: false }, { slug: 'done', name: 'Done', isFinal: true }] }, labels: ['agent-compat', 'app', 'perf', 'sec', 'software-factory-ready', 'user-report', 'web'] } });

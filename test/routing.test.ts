@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { selectAssignment, acceptsDifficulty, ticketDifficulty, quotaDecision, providerQuotaSnapshot } from '../src/policy.ts';
 import { readModelQuota, liveModelQuota } from '../src/models.ts';
-import { T3 } from '../src/clients.ts';
+import { T3 } from '../src/t3/clients.ts';
 import type { Config } from '../src/config.ts';
 
 test('weekly-only Claude accounts work in reads and live admission while retaining every applicable budget', async t => {

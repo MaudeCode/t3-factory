@@ -1,3 +1,4 @@
+import { projectRuns, mockT3, v2Thread } from './v2-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -5,8 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { personalActivity, pruneActivityMarkers } from '../src/scheduler.ts';
 import { Store, type Job } from '../src/store.ts';
-import type { T3 } from '../src/clients.ts';
-import { v2Thread } from './v2-fixture.ts';
+import type { T3 } from '../src/t3/clients.ts';
 
 test('factory initial prompt is excluded, manual validation replies count, Codex is ignored', async () => {
   const dir = mkdtempSync(join(tmpdir(), 't3-factory-activity-'));
@@ -19,17 +19,17 @@ test('factory initial prompt is excluded, manual validation replies count, Codex
   let answered = false;
   const t3 = { detail: async () => ({ messages: [{ id: 'initial', role: 'user', createdAt: start }], responses: answered ? [{ createdAt: reply }] : [] }) } as unknown as T3;
   try {
-    let result = await personalActivity(t3, [thread], store.jobs(), store);
+    let result = await personalActivity(t3, projectRuns([thread]), store.jobs(), store);
     assert.equal(result.last, '1970-01-01T00:00:00.000Z');
     answered = true; thread.updatedAt = reply;
-    result = await personalActivity(t3, [thread], store.jobs(), store);
+    result = await personalActivity(t3, projectRuns([thread]), store.jobs(), store);
     assert.equal(result.last, reply);
     const codex = v2Thread({ id: 'codex', providerInstanceId: 'codex-work', modelSelection: { instanceId: 'codex-work', model: 'test' }, latestUserMessageAt: new Date().toISOString(), status: 'running', activeRunId: 'run' });
     const instances = new Map([['codex-work', 'codex'], ['claude-work', 'claudeAgent']]);
-    result = await personalActivity(t3, [codex], store.jobs(), store, 30, 'claudeAgent', instances);
+    result = await personalActivity(t3, projectRuns([codex]), store.jobs(), store, 30, 'claudeAgent', instances);
     assert.equal(result.last, reply); assert.equal(result.active, false);
     const custom = v2Thread({ ...codex, id: 'custom', providerInstanceId: 'claude-work', modelSelection: { instanceId: 'claude-work', model: 'test' } });
-    assert.equal((await personalActivity(t3, [custom], store.jobs(), store, 30, 'claudeAgent', instances)).active, true, 'a custom instance counts for its driver');
+    assert.equal((await personalActivity(t3, projectRuns([custom]), store.jobs(), store, 30, 'claudeAgent', instances)).active, true, 'a custom instance counts for its driver');
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 test('passive personal monitoring uses actual completion time, not polling time or the old inflated cache', async () => {
@@ -39,17 +39,17 @@ test('passive personal monitoring uses actual completion time, not polling time 
   const t3 = { detail: async () => ({ messages: [], responses: [] }) } as unknown as T3;
   try {
     store.set('lastPersonalActivity', new Date().toISOString());
-    let result = await personalActivity(t3, [thread], [], store);
+    let result = await personalActivity(t3, projectRuns([thread]), [], store);
     assert.equal(result.active, false); assert.equal(result.last, completed);
     assert.ok(result.idleMinutes >= 16 && result.idleMinutes < 17);
-    result = await personalActivity(t3, [thread], [], store);
+    result = await personalActivity(t3, projectRuns([thread]), [], store);
     assert.equal(result.last, completed, 'polling a passive monitor never renews activity');
     result = await personalActivity(t3, [], [], store);
     assert.equal(result.last, completed, 'retain real activity when a thread leaves the snapshot');
     thread.status = 'running'; thread.activeRunId = 'run-2';
-    assert.equal((await personalActivity(t3, [thread], [], store)).active, true);
+    assert.equal((await personalActivity(t3, projectRuns([thread]), [], store)).active, true);
     thread.status = 'completed'; thread.activeRunId = null; thread.pendingBackgroundTasks = [{ taskId: 'bash-1', kind: 'command' }];
-    assert.equal((await personalActivity(t3, [thread], [], store)).active, false, 'local commands do not consume a provider turn');
+    assert.equal((await personalActivity(t3, projectRuns([thread]), [], store)).active, false, 'local commands do not consume a provider turn');
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -64,7 +64,7 @@ test('finished child agents and local wait commands cannot keep renewing persona
   try {
     store.set('lastPersonalActivity.v2', new Date().toISOString());
     for (let poll = 0; poll < 2; poll++) {
-      const result = await personalActivity(t3, [parent, child, command], [], store);
+      const result = await personalActivity(t3, projectRuns([parent, child, command]), [], store);
       assert.equal(result.active, false, 'completed child records and local commands are not active Claude usage');
       assert.equal(result.last, completed, 'discard the old clock inflated by polling and retain actual activity');
       assert.ok(result.idleMinutes >= 60);
@@ -72,19 +72,19 @@ test('finished child agents and local wait commands cannot keep renewing persona
     response = new Date(Date.now() - 60_000).toISOString();
     const answered = v2Thread({ id: 'answered', status: 'waiting', activeRunId: null, updatedAt: response, latestUserMessageAt: completed, latestRunCompletedAt: completed, pendingRuntimeRequest: { kind: 'user_input', createdAt: response } });
     store.set('seenPersonal:answered', response);
-    assert.equal((await personalActivity(t3, [answered], [], store)).last, response, 'clock migration rereads human answers even when the old cache saw that thread');
+    assert.equal((await personalActivity(t3, projectRuns([answered]), [], store)).last, response, 'clock migration rereads human answers even when the old cache saw that thread');
     response = null;
     child.updatedAt = new Date().toISOString();
-    assert.equal((await personalActivity(t3, [parent, child], [], store)).active, true, 'a fresh native child without a managed run stays protected');
+    assert.equal((await personalActivity(t3, projectRuns([parent, child]), [], store)).active, true, 'a fresh native child without a managed run stays protected');
     child.updatedAt = completed;
     child.status = 'running'; child.activeRunId = 'run';
-    assert.equal((await personalActivity(t3, [parent, child], [], store)).active, true, 'a child with a live provider run must still block');
+    assert.equal((await personalActivity(t3, projectRuns([parent, child]), [], store)).active, true, 'a child with a live provider run must still block');
     const live = v2Thread({ id: 'live', status: 'running', activeRunId: 'run', updatedAt: completed, latestUserMessageAt: completed });
-    assert.equal((await personalActivity(t3, [live], [], store)).active, true, 'a live personal run blocks');
+    assert.equal((await personalActivity(t3, projectRuns([live]), [], store)).active, true, 'a live personal run blocks');
     live.orphanedRun = true;
-    assert.equal((await personalActivity(t3, [live], [], store)).active, false, 'a run orphaned by stopped provider sessions does not');
+    assert.equal((await personalActivity(t3, projectRuns([live]), [], store)).active, false, 'a run orphaned by stopped provider sessions does not');
     parent.pendingBackgroundTasks = [{ taskId: 'unknown-child', kind: 'subagent', childThreadId: 'missing' }];
-    assert.equal((await personalActivity(t3, [parent], [], store)).active, true, 'unresolved child activity stays protected');
+    assert.equal((await personalActivity(t3, projectRuns([parent]), [], store)).active, true, 'unresolved child activity stays protected');
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -97,23 +97,23 @@ test('designated autonomous workflows and their child runs do not block personal
   const personal = v2Thread({ id: 'personal', status: 'completed', activeRunId: null, updatedAt: old, latestUserMessageAt: old, latestRunCompletedAt: old });
   const config = { url: 'http://localhost', credentialFile: '/unused', autonomousThreadIds: [] as string[] };
   const details: string[] = [];
-  const t3 = { config, detail: async (id: string) => { details.push(id); return { messages: [], responses: [] }; } } as unknown as T3;
+  const t3 = { get autonomousRunIds() { return config.autonomousThreadIds; }, detail: async (id: string) => { details.push(id); return { messages: [], responses: [] }; } } as unknown as T3;
   try {
     const threads = [workflow, child, lineageChild, personal];
-    assert.equal((await personalActivity(t3, threads, [], store)).active, true);
+    assert.equal((await personalActivity(t3, projectRuns(threads), [], store)).active, true);
     config.autonomousThreadIds = ['workflow']; details.length = 0;
     for (let poll = 0; poll < 2; poll++) {
-      const result = await personalActivity(t3, threads, [], store);
+      const result = await personalActivity(t3, projectRuns(threads), [], store);
       assert.equal(result.active, false, 'autonomous workflow execution is not personal activity');
       assert.equal(result.last, old, 'changing the designation discards its previously inflated clock');
     }
     assert.ok(!details.includes('workflow') && !details.includes('child') && !details.includes('lineage-child'), 'autonomous messages and responses cannot restart the idle timer');
     const fork = v2Thread({ ...lineageChild, id: 'personal-fork', lineage: { parentThreadId: 'workflow', relationshipToParent: 'fork', rootThreadId: 'workflow' } });
-    assert.equal((await personalActivity(t3, [...threads, fork], [], store)).active, true, 'a separate personal fork is not an autonomous child');
+    assert.equal((await personalActivity(t3, projectRuns([...threads, fork]), [], store)).active, true, 'a separate personal fork is not an autonomous child');
     personal.status = 'running'; personal.activeRunId = 'personal-run';
-    assert.equal((await personalActivity(t3, [workflow, child, personal], [], store)).active, true, 'interactive work still blocks');
+    assert.equal((await personalActivity(t3, projectRuns([workflow, child, personal]), [], store)).active, true, 'interactive work still blocks');
     personal.status = 'completed'; personal.activeRunId = null; config.autonomousThreadIds = [];
-    assert.equal((await personalActivity(t3, [workflow, child, personal], [], store)).active, true, 'removing the designation restores normal activity checks');
+    assert.equal((await personalActivity(t3, projectRuns([workflow, child, personal]), [], store)).active, true, 'removing the designation restores normal activity checks');
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -125,11 +125,11 @@ function markerFixture(t: import('node:test').TestContext) {
   store.set('prMerged:https://github.com/owner/repo/pull/1', '{}'); store.set('lastPersonalActivity', 'clock');
   let failure: Error | undefined;
   // shell(true) lists active and archived threads together; any other read is not what the prune needs.
-  const t3 = { shell: async (includeArchived: boolean) => {
+  const t3 = mockT3({ shell: async (includeArchived: boolean) => {
     if (includeArchived !== true) throw new Error('the prune reads archived threads too');
     if (failure) throw failure;
     return { threads: [v2Thread({ id: 'active' }), v2Thread({ id: 'archived', archivedAt: '2026-01-01T00:00:00.000Z' })], archivedThreads: [] };
-  } } as unknown as T3;
+  } });
   const markers = () => ['active', 'archived', 'gone'].flatMap(id => [`seenOwned:${id}`, `seenPersonal.v3:${id}`]).filter(key => store.get(key) !== null);
   return { store, t3, markers, fail: (error?: Error) => { failure = error; } };
 }

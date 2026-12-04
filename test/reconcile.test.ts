@@ -4,7 +4,7 @@ import { writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { cycle, refreshInventory } from '../src/scheduler.ts';
-import { T3 } from '../src/clients.ts';
+import { T3 } from '../src/t3/clients.ts';
 import type { OverrideLimits } from '../src/config.ts';
 import type { ReconcileEvidence } from '../src/store.ts';
 import { v2Thread } from './v2-fixture.ts';
@@ -41,7 +41,7 @@ for (const [name, arrange] of Object.entries(leftovers)) test(`a ticket held bac
 });
 
 const reconcileRun = (f: Fixture, overrideLimits: OverrideLimits = ['idle', 'reserve', 'labels']) =>
-  cycle(f.c, f.store, { manual: true, model: 'auto', reconcile: 'FIX-1', overrideLimits }, { t3: f.t3, tracker: f.kanvil });
+  cycle(f.c, f.store, { manual: true, model: 'auto', reconcile: 'FIX-1', overrideLimits }, { runtime: f.t3, tracker: f.kanvil });
 
 test('a named start refused for its ticket status can launch a diagnostic reconcile', async t => {
   const f = dispatchFixture(t);
@@ -49,7 +49,7 @@ test('a named start refused for its ticket status can launch a diagnostic reconc
   f.c.concurrency.codex = 0;
   writeFileSync(process.env.T3_FACTORY_CONFIG!, JSON.stringify(f.c));
   const refusal = 'Ticket is in_progress; it must be in todo';
-  const result = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', model: 'sol' }, { t3: f.t3, tracker: f.kanvil });
+  const result = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', model: 'sol' }, { runtime: f.t3, tracker: f.kanvil });
   assert.deepEqual(result.skipped, [{ key: 'FIX-1', id: 'root', reason: refusal }]);
   assert.equal((await reconcileRun(f, true)).reason, 'dispatched');
   const [launch] = f.launches as { initialMessage: { text: string } }[];
@@ -71,7 +71,7 @@ test('a reconcile run starts for a ticket held back by earlier work, in its own 
 // A reconcile frees a ticket from an abandoned session by archiving its thread: T3 lists archived threads apart,
 // and the queue reads only the active ones. Settling alone leaves the thread referencing the ticket.
 for (const archived of [true, false]) test(`${archived ? 'an archived' : 'a settled'} thread that names the ticket ${archived ? 'no longer holds it back' : 'still holds it back'}`, async t => {
-  const f = dispatchFixture(t), t3 = new T3(f.c.t3);
+  const f = dispatchFixture(t), t3 = new T3(f.c.runtime);
   const thread = v2Thread({ id: 'earlier', projectId: 'FIX', title: 'FIX-1 earlier attempt', status: 'completed', settledOverride: 'settled', branch: null, worktreePath: null, ...archived ? { archivedAt: '2026-01-02T00:00:00.000Z' } : {} });
   t.mock.method(t3, 'request', async (route: string) => {
     assert.equal(route, '/api/orchestration/shell');

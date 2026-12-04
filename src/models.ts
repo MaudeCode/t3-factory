@@ -1,21 +1,27 @@
 import { z } from 'zod';
-import { T3 } from './clients.ts';
+import type { Runtime, RuntimeProvider as Provider } from './runtime.ts';
 import { configuredModel, type Config } from './config.ts';
 import { providerQuotaSnapshot, quotaDecision, reserveAt } from './policy.ts';
 import type { Reservations } from './store.ts';
 
 type ModelConfig = Pick<Config, 'models' | 'quota'>;
 type Consumed = Pick<Reservations, 'lastCreatedAt'>;
+type ModelRuntime = Pick<Runtime, 'providers' | 'provider' | 'peekProvider' | 'retainedQuota' | 'onQuota'>;
 class QuotaRefreshError extends Error {}
 
-// One evaluator serves network reads and the synchronous reservation boundary.
-// `reservations` are the dispatches on the preset's instance: a reading taken before the newest one is stale.
-export function modelQuota(c: ModelConfig, reservations: Consumed, id: string, provider: Awaited<ReturnType<T3['provider']>>, manual: boolean, requireFreshAfter?: number, reservationPercent = 0) {
-  const preset = configuredModel(c, id);
-  const consumedAfter = reservations.lastCreatedAt ?? 0;
+function validateProvider(preset: ReturnType<typeof configuredModel>, provider: Provider) {
   const name = provider.driver === 'codex' ? 'Codex' : 'Claude';
   if (!['codex', 'claudeAgent'].includes(provider.driver) || !provider.enabled || !provider.installed || provider.status !== 'ready') throw new Error(`Configured ${name} provider is not ready in T3`);
   if (!provider.models.some(m => m.slug === preset.model.model || m.aliases?.includes(preset.model.model))) throw new Error(`T3 does not advertise model ${preset.model.model}`);
+  return name;
+}
+
+// One evaluator serves network reads and the synchronous reservation boundary.
+// `reservations` are the dispatches on the preset's instance: a reading taken before the newest one is stale.
+export function modelQuota(c: ModelConfig, reservations: Consumed, id: string, provider: Provider, manual: boolean, requireFreshAfter?: number, reservationPercent = 0) {
+  const preset = configuredModel(c, id);
+  const consumedAfter = reservations.lastCreatedAt ?? 0;
+  const name = validateProvider(preset, provider);
   const limits = provider.usageLimits;
   if (!limits || limits.unavailable) throw new QuotaRefreshError(`T3 could not read ${name} subscription quota`);
   const now = Date.now(), checked = Date.parse(limits.checkedAt);
@@ -61,11 +67,11 @@ export function modelQuota(c: ModelConfig, reservations: Consumed, id: string, p
   };
 }
 
-type Provider = Awaited<ReturnType<T3['provider']>>;
+
 // A stale or failed reading falls back to the newest retained reading of the same account, judged by the
 // same checks: it never authorizes a start once expired, before a reservation, or exhausted. Only a
 // failed probe is replaced; an authoritative unavailable reason, a not-ready provider or another account is not.
-function retainedModelQuota(t3: T3, c: ModelConfig, reservations: Consumed, id: string, provider: Provider, manual: boolean, reservationPercent = 0) {
+function retainedModelQuota(t3: ModelRuntime, c: ModelConfig, reservations: Consumed, id: string, provider: Provider, manual: boolean, reservationPercent = 0) {
   const unavailable = provider.usageLimits?.unavailable as { reason?: unknown } | undefined, kept = t3.retainedQuota?.(provider);
   if (!kept || unavailable && unavailable.reason !== 'probeFailed') return;
   const snapshot = { ...provider, usageLimits: kept.usageLimits };
@@ -73,7 +79,8 @@ function retainedModelQuota(t3: T3, c: ModelConfig, reservations: Consumed, id: 
   catch { return; }
 }
 
-export function liveModelQuota(t3: T3, c: ModelConfig, reservations: Consumed, id: string, manual = false) {
+export function liveModelQuota(t3: ModelRuntime, c: ModelConfig, reservations: Consumed, id: string, manual = false) {
+  if (!t3.provider) return;
   const preset = configuredModel(c, id), provider = t3.peekProvider?.(preset.model.instanceId);
   if (!provider) return;
   // The caller supplies the reservations its preparation must account for. Native usage
@@ -86,20 +93,31 @@ export function liveModelQuota(t3: T3, c: ModelConfig, reservations: Consumed, i
   return retained;
 }
 
-export async function readModelQuota(t3: T3, c: ModelConfig, reservations: Consumed, id: string, manual = false, refresh = false, reservationPercent = 0) {
+export async function readModelQuota(t3: ModelRuntime, c: ModelConfig, reservations: Consumed, id: string, manual = false, refresh = false, reservationPercent = 0) {
   const result = (await readModelQuotas(t3, c, reservations, [id], manual, refresh, reservationPercent))[0];
   if ('error' in result) throw result.error;
   return result.quota!;
 }
 
 // Evaluate every preset on an instance from one authoritative allowance snapshot.
-export async function readModelQuotas(t3: T3, c: ModelConfig, reservations: Consumed, ids: string[], manual = false, refresh = false, reservationPercent = 0) {
+export async function readModelQuotas(t3: ModelRuntime, c: ModelConfig, reservations: Consumed, ids: string[], manual = false, refresh = false, reservationPercent = 0) {
   const preset = configuredModel(c, ids[0]);
   if (ids.some(id => configuredModel(c, id).model.instanceId !== preset.model.instanceId)) throw new Error('Quota models must share a provider instance');
-  type Result = ({ id: string; quota: ReturnType<typeof modelQuota> & { retained?: true }; error?: never } | { id: string; error: unknown; quota?: never }) & { snapshot?: Provider };
+  type Result = ({ id: string; quota: Omit<ReturnType<typeof modelQuota>, 'capturedAt'> & { capturedAt?: string; retained?: true }; error?: never } | { id: string; error: unknown; quota?: never }) & { snapshot?: Provider };
+  if (!t3.provider) {
+    const provider = (await t3.providers()).find(row => row.instanceId === preset.model.instanceId);
+    return ids.map((id): Result => {
+      try {
+        if (!provider) throw new Error(`Runtime does not advertise provider ${preset.model.instanceId}`);
+        const model = configuredModel(c, id), name = validateProvider(model, provider);
+        return { id, snapshot: provider, quota: { provider: name, driver: provider.driver, allowed: true, hasAllowance: true, windows: [], weeklyReserveApplied: false,
+          factoryRouting: { model: model.model, modelId: id, reason: `Assigned model: ${model.name}`, fableRemainingPercent: null } } };
+      } catch (error) { return { id, error }; }
+    });
+  }
   // Replace a stale or failed reading with the retained one where it still passes.
   const fallback = (results: Result[], provider: Provider) => results.map(result => result.error instanceof QuotaRefreshError ? { id: result.id, ...retainedModelQuota(t3, c, reservations, result.id, provider, manual, reservationPercent) ?? result } as Result : result);
-  const live = t3.peekProvider(preset.model.instanceId);
+  const live = t3.peekProvider?.(preset.model.instanceId);
   if (live) {
     const evaluated: Result[] = ids.map(id => {
       try { return { id, quota: modelQuota(c, reservations, id, live, manual, undefined, reservationPercent), snapshot: live }; }
@@ -115,11 +133,11 @@ export async function readModelQuotas(t3: T3, c: ModelConfig, reservations: Cons
   }
   for (let attempt = 0; ; attempt++) {
     const force = refresh || attempt > 0;
-    const requestedAt = Date.now(), before = t3.peekProvider(preset.model.instanceId);
+    const requestedAt = Date.now(), before = t3.peekProvider?.(preset.model.instanceId);
     let results: Result[];
     try {
       let provider = await t3.provider(preset.model.instanceId, force);
-      const current = t3.peekProvider(preset.model.instanceId);
+      const current = t3.peekProvider?.(preset.model.instanceId);
       if (before && !current) throw new Error('Provider identity changed during quota refresh');
       if (current && JSON.stringify(current) !== JSON.stringify(before)) provider = current;
       results = ids.map(id => {

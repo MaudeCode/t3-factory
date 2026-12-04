@@ -3,7 +3,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as oauth from 'openid-client';
 import { z } from 'zod';
-import type { Config } from './config.ts';
+import type { Config } from '../config.ts';
 import { T3 } from './clients.ts';
 
 const grant = z.object({ origin: z.url(), token: z.string().min(1), secret: z.string().regex(/^whsec_[A-Za-z0-9+/]{43}=$/), expiresAt: z.number().optional() });
@@ -11,12 +11,12 @@ const file = (config: Config) => join(config.stateDir, 'milestone-grant.json');
 export function milestoneGrant(config: Config) {
   if (!existsSync(file(config))) return;
   const saved = grant.parse(JSON.parse(readFileSync(file(config), 'utf8')));
-  if (saved.origin === new URL(config.t3.url).origin) return saved;
+  if (saved.origin === new URL(config.runtime.url).origin) return saved;
 }
 
 // T3 authorizes pairing-token issuance against the configured session's access:write and delegated scopes.
 export async function provisionGrant(config: Config, signal: AbortSignal, previousSecret?: string) {
-  const issuer = new URL(new URL(config.t3.url).origin);
+  const issuer = new URL(new URL(config.runtime.url).origin);
   if (issuer.protocol !== 'https:' && !(issuer.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(issuer.hostname)))
     throw new Error('T3 OAuth requires HTTPS or loopback HTTP');
   const resource = new URL('/mcp', issuer).href;
@@ -26,7 +26,7 @@ export async function provisionGrant(config: Config, signal: AbortSignal, previo
     client_name: 'T3 Factory milestones', redirect_uris: [redirect], grant_types: ['authorization_code'], token_endpoint_auth_method: 'none',
   }, oauth.None(), { algorithm: 'oauth2', timeout: 15, execute: issuer.protocol === 'http:' ? [oauth.allowInsecureRequests] : [] });
   signal.throwIfAborted();
-  const t3 = new T3(config.t3);
+  const t3 = new T3(config.runtime);
   let pairing;
   try {
     pairing = z.object({ credential: z.string().min(1), access: z.literal('read-only') }).parse(
