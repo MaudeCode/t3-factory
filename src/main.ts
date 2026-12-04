@@ -46,7 +46,7 @@ const switches: Record<string, { path: string[]; value: boolean; message: string
 // Sections that need a prompt in the file before their switch means anything. Repairs default theirs, so they are not here.
 const sections: Record<string, string> = { upstream: 'No upstream reviews are configured', triage: 'No inbox triage is configured' };
 if (command === 'web') {
-  const { config, secret, oidc } = webSettings();
+  const { config, secret, oidc, mcpToken } = webSettings();
   const c = loadConfig(configPath), store = new Store(c.stateDir), version = runtimeVersion(join(import.meta.dirname, '..'));
   // A run stores its ticket's title from dispatch on. Earlier runs borrow one from the plans and session tickets that named
   // their ticket. ponytail: re-read at most every 30 s; drop the lookup once runs without a stored title have aged out.
@@ -75,6 +75,7 @@ if (command === 'web') {
   const leases = new AbortController();
   store.onEvent = new CowtailNotifier(store, () => cowtailSettings(loadConfig(configPath))).notify;
   const server = createFactoryWeb({ config, secret, milestone: hooks.receive, oidc: oidc ? await createOidc(oidc, config.publicOrigin, undefined, Date.now, join(c.stateDir, "web-sessions.json")) : undefined, dataDir: c.stateDir, run: viaService,
+    mcp: mcpToken ? { token: mcpToken, config: () => loadConfig(configPath) } : undefined,
     readState: () => {
       refreshRequested = true;
       const current = loadConfig(configPath), serialized = JSON.stringify(current);
