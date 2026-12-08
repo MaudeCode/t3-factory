@@ -1,7 +1,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { threadSchema, humanRequest, projectRuns, ORPHANED_RUN_GRACE_MINUTES, type Thread } from './run.ts';
+import { threadSchema, humanRequest, projectRuns, checksRunning, ORPHANED_RUN_GRACE_MINUTES, type Thread } from './run.ts';
 import type { Config } from '../config.ts';
 import type { ConversationItem, PreparedRun, Runtime, RuntimeRun, RuntimeToolCall } from '../runtime.ts';
 import { callT3Rpc, subscribeT3Shell, T3Rpc, type RpcAction } from './rpc.ts';
@@ -57,7 +57,7 @@ type Provider = z.infer<typeof providerPayloadSchema>['providers'][number];
 // latestUserMessageAt move with every streamed event and stay out: the idle-window deadline and recheck interval cover time.
 const admissionThread = (t: Thread) => [t.id, t.projectId, t.title, t.branch, t.worktreePath, t.providerInstanceId, t.modelSelection.instanceId, t.modelSelection.model,
   t.archivedAt, t.deletedAt ?? null, t.status, t.activeRunId, t.latestRunCompletedAt ?? null, t.pendingRuntimeRequest && [t.pendingRuntimeRequest.kind, t.pendingRuntimeRequest.createdAt],
-  t.pendingBackgroundTasks.map(task => [task.taskId, task.kind, task.childThreadId ?? null]), t.pullRequests.map(pr => [pr.url, pr.source, pr.watch != null]),
+  t.pendingBackgroundTasks.map(task => [task.taskId, task.kind, task.childThreadId ?? null]), t.pullRequests.map(pr => [pr.url, pr.source, pr.watch != null, checksRunning(pr)]),
   t.lineage?.parentThreadId ?? null, t.lineage?.relationshipToParent ?? null, t.settledOverride, t.pinnedAt ?? null, t.autoSettleDisabledAt ?? null, !!t.orphanedRun, t.activeProviderThreadId ?? null];
 const account = (p: Provider) => { const auth = (p as { auth?: { email?: unknown; workspaceId?: unknown } }).auth; return JSON.stringify([typeof auth?.email === 'string' ? auth.email.toLowerCase() : null, auth?.workspaceId ?? null]); };
 // A refused T3 request keeps its status and JSON body, so a caller can tell an authoritative answer from a failure.

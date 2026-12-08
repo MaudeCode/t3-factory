@@ -19,7 +19,7 @@ The scheduler log records a lane's pass only when its wake reason or outcome cha
 | `maxWaitingPRs` | Maximum parked jobs before further dispatches are held; `null` means unlimited. |
 | `holdEpicTicketsUntilStarted` | When `true`, automatic scheduling skips members of an Epic that has not started and shows why on the held row, so the model and overrides chosen for the Epic apply. Defaults to `false`. Named manual starts are unaffected, a running Epic always keeps its tickets, and members of an archived Epic are not held. |
 | `minFreeSpaceBytes` | Free bytes required on the target repository's filesystem before any run starts, default `1073741824` (1 GiB). `0` disables the check. Automatic, manual, chain, discovery, upstream and repair starts are all checked. |
-| `monitoringTimeoutMinutes` | When an inactive factory-owned monitor may be stopped and parked. Defaults to 30. |
+| `monitoringTimeoutMinutes` | When an inactive factory-owned monitor may be stopped and parked. Defaults to 30. A pull request watch whose checks are still running is progressing: it keeps its slot and is never stopped, whatever its age. |
 | `runtimeMode` | T3 execution permission mode: `full-access`, `auto`, or `auto-accept-edits`. Choose according to the permissions you intend to grant. |
 | `stateDir` | Absolute directory for the SQLite ledger, reports, and status. |
 | `runtime` | `kind: "t3"` selects T3 Code. Set `url` to the local server origin and `credentialFile` to the private session credential file. Session milestones start automatically. Set `milestones: false` to disable them. |
