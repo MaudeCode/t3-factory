@@ -104,7 +104,7 @@ export class FactoryService {
     this.control = serveControl(c.stateDir, (command, receivedAt) => this.handle(command, receivedAt));
     this.watcher = watch(dirname(this.configPath), (_, name) => this.onConfigChange(name));
     this.wake('start');
-    this.scheduleQuota(c);
+    this.scheduleQuota(c, true);
     this.eventLoop.enable();
     log('service-started', { pid: process.pid, stateDir: c.stateDir });
   }
@@ -194,6 +194,7 @@ export class FactoryService {
     if (!LANES_UNCHANGED_BY.get(reason)?.includes('inbox-triage')) this.triage();
     this.scheduleCleanup(true); this.scheduleCollection();
     const now = reason === 'start' || reason === 'config';
+    if (reason === 'config') this.scheduleQuota(undefined, true);
     if (now || !this.store.get('cleanupCatalog') || Date.now() - (Date.parse(this.store.get('cleanupCatalogAttempt') ?? '') || 0) >= this.pollSeconds * 1000) this.scheduleInventory(now);
   }
 
@@ -446,16 +447,16 @@ export class FactoryService {
 
 
   // Allowance readings stay within quota.maxAgeSeconds even when nothing else happens.
-  private scheduleQuota(c: Config) {
+  private scheduleQuota(c?: Config, now = false) {
     clearTimeout(this.quotaTimer);
     if (this.stopped) return;
-    this.quotaTimer = setTimeout(() => void this.enqueue(async () => {
+    this.quotaTimer = setTimeout(() => this.runLane('quota-refresh', async () => {
       if (this.stopped) return;
       let current: Config | undefined;
       try { current = loadConfig(this.configPath); await refreshQuota(current, this.store, this.runtime, () => loadConfig(this.configPath)); }
       catch (error) { log('quota-refresh-failed', { message: safeError(error) }); }
       finally { this.scheduleQuota(current ?? c); } // an unreadable config keeps the last cadence rather than stopping the refreshes
-    }, false, { reason: 'quota-refresh' }), Math.max(15, c.quota.maxAgeSeconds / 2) * 1000);
+    }), now ? 0 : Math.max(15, (c?.quota.maxAgeSeconds ?? 300) / 2) * 1000);
   }
 
   // One recovery lifecycle per provider instance. Failure reports from timers, streams and foreground

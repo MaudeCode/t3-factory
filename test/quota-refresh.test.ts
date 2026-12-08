@@ -259,6 +259,35 @@ test('scoped admission initializes an Off provider for background quota recovery
   assert.equal(f.launches.length, 0);
 });
 
+test('background quota refresh seeds newly supported providers absent from persisted streams', async t => {
+  const f = quotaFixture(t);
+  f.c.enabled = false;
+  f.c.models.push({ id: 'neon', name: 'Neon', automatic: true, maxDifficulty: 'high', model: { instanceId: 'antigravity', model: 'gemini-4-neon', options: [] } });
+  const ag = {
+    ...f.provider('antigravity'),
+    models: [{ slug: 'gemini-4-neon' }],
+    usageLimits: {
+      checkedAt: new Date().toISOString(),
+      windows: [
+        { id: 'gemini-5h', usedPercent: 40, windowDurationMins: 300, resetsAt: new Date(Date.now() + 3_600_000).toISOString() },
+        { id: 'gemini-weekly', usedPercent: 12, windowDurationMins: 10080, resetsAt: new Date(Date.now() + 5 * 86_400_000).toISOString() },
+      ],
+    },
+  };
+  f.providers.push(ag);
+  // Persisted pre-upgrade state only contains Claude and Codex.
+  f.store.set('streams', JSON.stringify(JSON.parse(f.store.get('streams') ?? '[]').filter((s: { driver: string }) => s.driver !== 'antigravity')));
+  await f.refresh();
+  const stream = f.stream('antigravity');
+  assert.ok(stream, 'refreshQuota must seed and publish missing supported provider streams');
+  assert.equal(stream.provider, 'Antigravity');
+  assert.equal(stream.reason, 'disabled');
+  assert.equal(stream.quotaError, undefined);
+  assert.deepEqual(stream.quota?.windows.map((w: { name: string; remaining: number }) => [w.name, w.remaining]), [['fiveHour', 60], ['weekly', 88]]);
+  assert.deepEqual(stream.models, [{ id: 'neon', name: 'Neon', reason: 'disabled' }]);
+  assert.equal(f.launches.length, 0);
+});
+
 test('background quota recovery retires stale live reasons while paused and capacity is Off', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const f = dispatchFixture(t);
