@@ -18,11 +18,11 @@ const light = () => [job(1, "running"), job(2, "running", { prUrls: ["https://gi
 const heavy = () => [...Array.from({ length: 16 }, (_, i) => job(i + 20, "running", i % 2 ? { prUrls: [`https://github.com/example/app/pull/${i}`] } : {})), ...Array.from({ length: 11 }, (_, i) => job(i + 60, "waiting", { thread: { title: `Waiting ${i}`, pending: "approval" } }))];
 const base = (jobs) => ({
   version: "v0.5.0",
-  config: { enabled: true, concurrency: { claude: 16, codex: 2 }, models: [], tracker: { kind: "kanvil", url: "https://tracker.example", workspaceId: "w" }, triage: { enabled: true }, projects: [{ trackerProjectId: "p", key: "APP", name: "Example", enabled: true, inbox: { trackerProjectId: "pin" } }] },
+  config: { enabled: true, concurrency: { claude: 16, codex: 2, antigravity: 1 }, models: [], tracker: { kind: "kanvil", url: "https://tracker.example", workspaceId: "w" }, triage: { enabled: true }, projects: [{ trackerProjectId: "p", key: "APP", name: "Example", enabled: true, inbox: { trackerProjectId: "pin" } }] },
   status: {
     jobs, journal: [{ id: 1, time: ago(3), kind: "runs", text: "Journal entry that belongs on the Activity page" }],
     decision: { reason: "no-eligible-ticket", at: ago(0.2), eligible: 0 },
-    streams: [{ driver: "claudeAgent", reason: "provider-running", models: [] }, { driver: "codex", reason: "quota-budget", models: [] }],
+    streams: [{ driver: "claudeAgent", reason: "provider-running", models: [] }, { driver: "codex", reason: "quota-budget", models: [] }, { driver: "antigravity", reason: "no-eligible-ticket", models: [] }],
     upNext: { at: ago(1), tickets: [{ id: "u1", key: "APP-900", title: "Automatic queue ticket", projectId: "p" }], held: [] },
     triageReports: [report("PIN-2", "triage-failed", { stage: "owner" }), report("PIN-6", "needs-owner", { stage: "owner" }), report("PIN-7", "waiting", { stage: "working" })],
     plans: [
@@ -67,7 +67,7 @@ async function run() {
   const strip = main.querySelector(".strip"), grid = main.querySelector(".now-grid");
   // A phone-width column lists what needs the owner first and the limits after it.
   const stacked = getComputedStyle(grid).gridTemplateColumns.split(" ").length === 1;
-  assert(strip.querySelectorAll(".machine").length === 2 && (stacked ? grid.getBoundingClientRect().bottom <= strip.getBoundingClientRect().top + 1 : strip.getBoundingClientRect().bottom <= grid.getBoundingClientRect().top + 1), "both providers' limits sit above the sections, or under them in one column");
+  assert(strip.querySelectorAll(".machine").length === 3 && (stacked ? grid.getBoundingClientRect().bottom <= strip.getBoundingClientRect().top + 1 : strip.getBoundingClientRect().bottom <= grid.getBoundingClientRect().top + 1), "all three providers' limits sit above the sections, or under them in one column");
   assert(!/Finished|Activity|Up next|Journal entry|APP-900|APP-9\b/.test(main.textContent), "no finished runs, activity log or automatic queue");
   // Needs you: two waiting runs, the two owner-stage reports. Working: active without a PR. CI: active with one.
   if (width() > 700) {
@@ -85,7 +85,7 @@ async function run() {
   assert(time().textContent !== before[0] && time().title !== before[1], `a run's time and tooltip follow the clock: ${before} -> ${time().textContent}, ${time().title}`);
   store.clock.value = Date.now();
   // Provider identity and state are not colour alone.
-  for (const r of [...rows(s.Working), ...rows(s.CI)]) assert(["Claude", "Codex"].includes(r.querySelector(".now-icon svg").getAttribute("aria-label")), "every run row names its provider");
+  for (const r of [...rows(s.Working), ...rows(s.CI)]) assert(["Claude", "Codex", "Antigravity"].includes(r.querySelector(".now-icon svg").getAttribute("aria-label")), "every run row names its provider");
   const asked = rows(s["Needs you"])[0];
   assert(asked.textContent.includes("asked a question") && asked.querySelector("a.btn").getAttribute("href") === "/api/threads/th3/open" && asked.querySelector("a.btn").getAttribute("aria-label") === "Open APP-3 in T3 Code", "a waiting run says what it waits for and opens in T3 Code");
   // Held back by quota: reason beside the name, with the one way past it.

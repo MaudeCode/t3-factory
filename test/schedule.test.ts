@@ -11,7 +11,7 @@ import { dispatchFixture } from './dispatch-fixture.ts';
 
 const NOW = Date.parse('2026-03-10T12:00:00Z'), PAST = '2026-03-10T11:00:00Z', EARLIER = '2026-03-10T10:00:00Z', FUTURE = '2026-03-12T12:00:00Z';
 const none = { onAt: null, offAt: null, offAtReset: null };
-type Schedule = { onAt: string | null; offAt: string | null; offAtReset: 'claude' | 'codex' | null };
+type Schedule = { onAt: string | null; offAt: string | null; offAtReset: 'claude' | 'codex' | 'antigravity' | null };
 // [name, schedule, each provider's weekly reset as last read, both switches and the schedule afterwards, the journal line]
 const cases: [string, Partial<Schedule>, Record<string, string>, { on: boolean; schedule: Partial<Schedule> }, string?][] = [
   ['no timer leaves the switches alone', {}, {}, { on: true, schedule: {} }],
@@ -20,6 +20,7 @@ const cases: [string, Partial<Schedule>, Record<string, string>, { on: boolean; 
   ['timers missed while stopped apply in time order', { onAt: PAST, offAt: EARLIER }, {}, { on: true, schedule: {} }, 'Automation and queued runs turned on by the schedule'],
   ['off wins two timers at the same time', { onAt: PAST, offAt: PAST }, {}, { on: false, schedule: {} }, 'Automation and queued runs turned off by the schedule'],
   ['the reset time itself turns both off', { offAt: PAST, offAtReset: 'codex' }, { codex: PAST }, { on: false, schedule: {} }, 'Automation and queued runs turned off at the Codex weekly reset'],
+  ['an Antigravity reset turns both off with its provider name', { offAt: PAST, offAtReset: 'antigravity' }, { antigravity: PAST }, { on: false, schedule: {} }, 'Automation and queued runs turned off at the Antigravity weekly reset'],
   ['a reset that came early turns both off before its recorded time', { offAt: FUTURE, offAtReset: 'claude' }, { claude: '2026-03-19T12:00:00Z', codex: FUTURE }, { on: false, schedule: {} }, 'Automation and queued runs turned off at the Claude weekly reset'],
   ['a reset reading that drifts by seconds, or another provider resetting, changes nothing', { offAt: FUTURE, offAtReset: 'claude' }, { claude: '2026-03-12T12:00:05Z', codex: '2026-03-19T12:00:00Z' }, { on: true, schedule: { offAt: FUTURE, offAtReset: 'claude' } }],
 ];

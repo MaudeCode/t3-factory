@@ -10,7 +10,7 @@ test('weekly-only Claude accounts work in reads and live admission while retaini
   const budget = (reservePercent = 0, minRemainingPercent = 0) => ({ reservePercent, minRemainingPercent });
   const c: Pick<Config, 'models' | 'quota'> = {
     models: ['opus', 'fable'].map(id => ({ id, name: id, automatic: true, maxDifficulty: 'high', model: { instanceId: 'claudeAgent', model: id, options: [] }, ...(id === 'fable' ? { quotaWindowId: 'seven_day_fable' } : {}) })),
-    quota: { maxAgeSeconds: 300, claude: { fiveHour: budget(40, 15), weekly: budget(70, 20), fable: budget(0, 15) }, codex: { weekly: budget() } },
+    quota: { maxAgeSeconds: 300, claude: { fiveHour: budget(40, 15), weekly: budget(70, 20), fable: budget(0, 15) }, codex: { weekly: budget() }, antigravity: { fiveHour: budget(), weekly: budget() } },
   };
   const t3 = new T3({ url: 'http://localhost', credentialFile: '/unused' });
   const window = (id: string, usedPercent: number, minutes = 10080) => ({ id, usedPercent, windowDurationMins: minutes, resetsAt: new Date(Date.now() + minutes * 60_000).toISOString() });
@@ -56,7 +56,7 @@ test('budgets are independent pools shared by every model that uses them', async
     { id: 'opus', name: 'Opus', model: selection('claudeAgent', 'claude-opus-5'), automatic: true, maxDifficulty: 'high' },
     { id: 'sol', name: 'Sol', model: selection('codex', 'gpt-5.6-sol'), automatic: true, maxDifficulty: 'med' },
     { id: 'astra', name: 'Astra', model: selection('codex', 'gpt-6-astra'), automatic: true, maxDifficulty: 'high' },
-  ], quota: { maxAgeSeconds: 300, claude: { fiveHour: budget(40), weekly: budget(70), fable: budget(0, 15) }, codex: { weekly: budget(50) } } };
+  ], quota: { maxAgeSeconds: 300, claude: { fiveHour: budget(40), weekly: budget(70), fable: budget(0, 15) }, codex: { weekly: budget(50) }, antigravity: { fiveHour: budget(50, 10), weekly: budget(50, 10) } } };
   let fableUsed = 17, fiveUsed = 0, weeklyUsed = 0, codexUsed = 0, missing = false, advertised = true;
   const t3 = new T3({ url: 'http://127.0.0.1', credentialFile: '/unused' });
   t.mock.method(t3, 'provider', async (driver: string) => {
@@ -119,4 +119,58 @@ test('classification requires one recognized difficulty', () => {
   assert.equal(ticketDifficulty([{ name: 'sf' }, { name: 'med' }]), 'med');
   assert.equal(ticketDifficulty([{ name: 'sf' }]), undefined);
   assert.throws(() => ticketDifficulty([{ name: 'med' }, { name: 'high' }]));
+});
+
+test('Antigravity evaluates Gemini and 3p quota pools independently and fails closed when unavailable', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const budget = (reservePercent: number, minRemainingPercent = 0) => ({ reservePercent, minRemainingPercent });
+  const c: Pick<Config, 'models' | 'quota'> = {
+    models: [
+      { id: 'neon', name: 'Gemini 4 Neon', automatic: true, maxDifficulty: 'high', model: { instanceId: 'antigravity', model: 'antigravity-default', options: [] } },
+      { id: 'ag-opus', name: 'AG Opus', automatic: true, maxDifficulty: 'high', model: { instanceId: 'antigravity', model: 'claude-opus-5-5', options: [] } },
+    ],
+    quota: {
+      maxAgeSeconds: 300,
+      claude: { fiveHour: budget(0), weekly: budget(0), fable: budget(0) },
+      codex: { weekly: budget(0) },
+      antigravity: { fiveHour: budget(40, 10), weekly: budget(60, 15) },
+    },
+  };
+  const t3 = new T3({ url: 'http://127.0.0.1', credentialFile: '/unused' });
+  const win = (id: string, usedPercent: number, minutes: number, withReset = true) => ({
+    id, usedPercent, windowDurationMins: minutes,
+    ...(withReset ? { resetsAt: new Date(Date.now() + minutes * 60_000).toISOString() } : {}),
+  });
+  let provider: any = {
+    instanceId: 'antigravity', driver: 'antigravity', enabled: true, installed: true, status: 'ready',
+    models: [{ slug: 'gemini-4-neon', aliases: ['antigravity-default'] }, { slug: 'claude-opus-5-5' }],
+    usageLimits: {
+      checkedAt: new Date().toISOString(),
+      windows: [win('gemini-5h', 10, 300), win('gemini-weekly', 20, 10080), win('3p-5h', 0, 300, false), win('3p-weekly', 0, 10080, false)],
+    },
+  };
+  t.mock.method(t3, 'peekProvider', () => provider);
+  t.mock.method(t3, 'provider', async () => provider);
+
+  const gemini = await readModelQuota(t3, c, {}, 'neon');
+  assert.equal(gemini.provider, 'Antigravity');
+  assert.equal(gemini.allowed, true);
+  assert.deepEqual(gemini.windows.map(w => w.name), ['fiveHour', 'weekly']);
+  // Unused 3p windows omit resetsAt (epoch 0 stripped by T3) and still pass with full starting reserve.
+  const thirdParty = await readModelQuota(t3, c, {}, 'ag-opus');
+  assert.equal(thirdParty.allowed, true);
+  assert.equal(thirdParty.windows.find(w => w.name === 'weekly')?.reserved, 60);
+  // Exhausting Gemini weekly blocks Gemini but leaves 3p unaffected, and vice versa.
+  provider.usageLimits.windows[1].usedPercent = 100;
+  assert.equal((await readModelQuota(t3, c, {}, 'neon')).hasAllowance, false);
+  assert.equal((await readModelQuota(t3, c, {}, 'ag-opus')).allowed, true);
+  provider.usageLimits.windows[1].usedPercent = 20;
+  provider.usageLimits.windows[3] = win('3p-weekly', 90, 10080);
+  assert.equal((await readModelQuota(t3, c, {}, 'ag-opus')).allowed, false);
+  assert.equal((await readModelQuota(t3, c, {}, 'neon')).allowed, true);
+  // Unavailable or missing weekly quota fails closed.
+  provider = { ...provider, usageLimits: { checkedAt: new Date().toISOString(), unavailable: { reason: 'unsupported', message: 'Sign in with Google' }, windows: [] } };
+  await assert.rejects(readModelQuota(t3, c, {}, 'neon'), /could not read Antigravity subscription quota/);
+  provider = { ...provider, usageLimits: { checkedAt: new Date().toISOString(), windows: [win('gemini-5h', 0, 300)] } };
+  await assert.rejects(readModelQuota(t3, c, {}, 'neon'), /Antigravity weekly quota window is missing/);
 });

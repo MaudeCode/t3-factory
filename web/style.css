@@ -1701,7 +1701,7 @@ button.conn[aria-expanded="true"] {
 /* Providers and runs ------------------------------------------------------ */
 .strip {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
   padding-left: env(safe-area-inset-left);
@@ -3209,10 +3209,23 @@ h1 .crumb::after {
   font-weight: 500;
 }
 
-@container page (max-width: 600px) {
+@container page (max-width: 900px) {
   .pips {
     display: none;
   }
+}
+
+@container page (max-width: 700px) {
+  .strip {
+    grid-template-columns: 1fr;
+  }
+  .machine + .machine {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+}
+
+@container page (max-width: 600px) {
   /* Storage has five tools; its tabs already carry the count. */
   .cleanup-page .page-head .title-meta > small {
     display: none;
@@ -3229,13 +3242,6 @@ h1 .crumb::after {
   }
   .queued-item {
     gap: var(--space-2);
-  }
-  .strip {
-    grid-template-columns: 1fr;
-  }
-  .machine + .machine {
-    border-left: 0;
-    border-top: 1px solid var(--line);
   }
   /* A phone row gives its title two lines before it cuts it, and a long Epic title three. */
   /* A phone row is two lines whatever its title: the title alone on the first, its key leading the facets on the second. */

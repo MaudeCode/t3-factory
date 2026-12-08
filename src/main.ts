@@ -4,7 +4,7 @@ import { readFileSync, existsSync, watch } from 'node:fs';
 import { join, dirname, basename } from 'node:path';
 import { parse } from 'jsonc-parser';
 import { setTimeout as delay } from 'node:timers/promises';
-import { loadConfig, defaultConfigPath } from './config.ts';
+import { loadConfig, defaultConfigPath, SUPPORTED_DRIVERS } from './config.ts';
 import { Store, jobLabel, planTickets } from './store.ts';
 import { cycle, log, safeError, stopJob, dismissDeletedJob, cancelPlan, setPlanOverrides, orderPlans, readStatus, readCachedStatus } from './scheduler.ts';
 import { FactoryService } from './service.ts';
@@ -251,7 +251,7 @@ if (command === 'web') {
 } else if (command === 'model-catalog') {
   try {
     const providers = await openRuntime(loadConfig(configPath)).providers();
-    console.log(JSON.stringify({ providers: providers.filter(p => ['claudeAgent', 'codex'].includes(p.driver)).map(({ instanceId, driver, status, enabled, installed, models }) => ({ instanceId, driver, status, enabled, installed, models })) }));
+    console.log(JSON.stringify({ providers: providers.filter(p => (SUPPORTED_DRIVERS as readonly string[]).includes(p.driver)).map(({ instanceId, driver, status, enabled, installed, models }) => ({ instanceId, driver, status, enabled, installed, models })) }));
   } catch (e) { console.error(safeError(e)); process.exitCode = 1; }
 } else if (command === 'sources') {
   // Catalogs the settings pages pick from: T3 projects, Tracker projects with their columns and workspace labels, under the tracker's display name.
@@ -350,6 +350,6 @@ if (command === 'web') {
   } finally { store?.close(); }
   }
 } else {
-  console.error('Usage: t3-factory status | doctor | once [--dry-run] | run | pause | resume | queue-pause | queue-resume | upstream-pause | upstream-resume | repair-pause | repair-resume | triage-pause | triage-resume | triage-run | triage-retry TICKET_ID [--override-limits] | triage-promote TICKET_ID [--override-limits] | triage-close TICKET_ID | ticket KEY | epic EPIC_ID | config-get | config-save | model-catalog | sources | cowtail-test | web | web-pair | mcp | job-stop JOB_ID | job-dismiss JOB_ID [--reset-ticket] | plan-cancel PLAN_ID | plan-order PLAN_ID... | plan-override PLAN_ID [--override-limits | --override idle,reserve,labels,providers] | session-dismiss TASK_ID | dispatch [--ticket KEY | --upstream OWNER/REPO | --epic EPIC_ID] [--model auto|MODEL_ID] [--provider codex|claudeAgent] [--override-limits | --override idle,reserve,labels,providers] [--chain first|all] [--dry-run]');
+  console.error('Usage: t3-factory status | doctor | once [--dry-run] | run | pause | resume | queue-pause | queue-resume | upstream-pause | upstream-resume | repair-pause | repair-resume | triage-pause | triage-resume | triage-run | triage-retry TICKET_ID [--override-limits] | triage-promote TICKET_ID [--override-limits] | triage-close TICKET_ID | ticket KEY | epic EPIC_ID | config-get | config-save | model-catalog | sources | cowtail-test | web | web-pair | mcp | job-stop JOB_ID | job-dismiss JOB_ID [--reset-ticket] | plan-cancel PLAN_ID | plan-order PLAN_ID... | plan-override PLAN_ID [--override-limits | --override idle,reserve,labels,providers] | session-dismiss TASK_ID | dispatch [--ticket KEY | --upstream OWNER/REPO | --epic EPIC_ID] [--model auto|MODEL_ID] [--provider codex|claudeAgent|antigravity] [--override-limits | --override idle,reserve,labels,providers] [--chain first|all] [--dry-run]');
   process.exitCode = 2;
 }

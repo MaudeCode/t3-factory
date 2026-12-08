@@ -42,9 +42,23 @@ function migrateLegacy(value: unknown): unknown {
     discoveryModel: 'opus', fallbackAtRemainingPercent: preferred?.minRemainingPercent ?? 15,
   } };
 }
+export const SUPPORTED_PROVIDERS = [
+  { driver: 'claudeAgent', key: 'claude', name: 'Claude' },
+  { driver: 'codex', key: 'codex', name: 'Codex' },
+  { driver: 'antigravity', key: 'antigravity', name: 'Antigravity' },
+] as const;
+export type ProviderDriver = typeof SUPPORTED_PROVIDERS[number]['driver'];
+export type ProviderConfigKey = typeof SUPPORTED_PROVIDERS[number]['key'];
+export const SUPPORTED_DRIVERS = ['claudeAgent', 'codex', 'antigravity'] as const;
+export const PROVIDER_CONFIG_KEYS = ['claude', 'codex', 'antigravity'] as const;
+export function providerMeta(driver: string) { return SUPPORTED_PROVIDERS.find(p => p.driver === driver); }
+export function providerKey(driver: string): ProviderConfigKey { return providerMeta(driver)?.key ?? 'claude'; }
+export function providerDisplayName(driver: string): string { return providerMeta(driver)?.name ?? driver; }
+
 // A Cowtail urgency for one event type; off posts nothing.
 const delivery = (urgency: 'whenever' | 'today') => z.enum(['off', 'whenever', 'today', 'now']).default(urgency);
 const budget = z.object({ reservePercent: z.number().min(0).max(100), minRemainingPercent: z.number().min(0).max(100).default(0) }).strict();
+const antigravityBudget = z.object({ reservePercent: z.number().min(0).max(100).default(50), minRemainingPercent: z.number().min(0).max(100).default(10) }).strict().prefault({});
 export const configSchema = z.preprocess(input => {
   const value = migrateConfigKeys(migrateLegacy(input));
   if (!value || typeof value !== 'object' || Array.isArray(value) || !('routing' in value)) return value;
@@ -69,7 +83,7 @@ export const configSchema = z.preprocess(input => {
   // `offAtReset` names the provider whose weekly reset `offAt` was taken from, so a reset that comes early also turns them off.
   schedule: z.object({
     onAt: z.iso.datetime({ offset: true }).nullable().default(null), offAt: z.iso.datetime({ offset: true }).nullable().default(null),
-    offAtReset: z.enum(['claude', 'codex']).nullable().default(null),
+    offAtReset: z.enum(PROVIDER_CONFIG_KEYS).nullable().default(null),
   }).strict().prefault({}),
   manualPrelaunchSeconds: positive.max(2_147_483).default(60),
   maxWaitingPRs: z.number().int().positive().nullable(),
@@ -77,7 +91,7 @@ export const configSchema = z.preprocess(input => {
   holdEpicTicketsUntilStarted: z.boolean().default(false),
   // Dispatch admission floor for the target repository's filesystem; 0 disables it.
   minFreeSpaceBytes: z.number().int().min(0).default(1_073_741_824),
-  concurrency: z.object({ claude: z.number().int().min(0).default(1), codex: z.number().int().min(0).default(1) }).strict().default({ claude: 1, codex: 1 }),
+  concurrency: z.object({ claude: z.number().int().min(0).default(1), codex: z.number().int().min(0).default(1), antigravity: z.number().int().min(0).default(1) }).strict().prefault({}),
   models: z.array(preset).min(1),
   launchWindowMinutes: positive.default(30),
   monitoringTimeoutMinutes: positive.default(DEFAULT_MONITORING_TIMEOUT_MINUTES),
@@ -97,6 +111,7 @@ export const configSchema = z.preprocess(input => {
     maxAgeSeconds: positive,
     claude: z.object({ fiveHour: budget, weekly: budget, fable: budget }).strict(),
     codex: z.object({ weekly: budget }).strict(),
+    antigravity: z.object({ fiveHour: antigravityBudget, weekly: antigravityBudget }).strict().prefault({}),
   }).strict(),
   discovery: z.object({ promptFile: absolute, emptyCooldownHours: positive }).strict(),
   // Reviews have their own switch so pausing ticket automation does not stop release reviews.
@@ -196,6 +211,6 @@ export const overridableLimits = ['idle', 'reserve', 'labels', 'providers'] as c
 export type OverridableLimit = typeof overridableLimits[number];
 export const overrideLimitsSchema = z.union([z.boolean(), z.array(z.enum(overridableLimits))]);
 export type OverrideLimits = z.infer<typeof overrideLimitsSchema>;
-// Manual provider routing is limited to the two supported Factory drivers.
-export const dispatchProviderSchema = z.enum(['codex', 'claudeAgent']);
+// Manual provider routing is limited to the supported Factory drivers.
+export const dispatchProviderSchema = z.enum(SUPPORTED_DRIVERS);
 export type DispatchProvider = z.infer<typeof dispatchProviderSchema>;

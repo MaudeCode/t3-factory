@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { Runtime, RuntimeProvider as Provider } from './runtime.ts';
-import { configuredModel, type Config } from './config.ts';
+import { configuredModel, providerDisplayName, SUPPORTED_DRIVERS, type Config } from './config.ts';
 import { providerQuotaSnapshot, quotaDecision, reserveAt } from './policy.ts';
 import type { Reservations } from './store.ts';
 
@@ -10,8 +10,8 @@ type ModelRuntime = Pick<Runtime, 'providers' | 'provider' | 'peekProvider' | 'r
 class QuotaRefreshError extends Error {}
 
 function validateProvider(preset: ReturnType<typeof configuredModel>, provider: Provider) {
-  const name = provider.driver === 'codex' ? 'Codex' : 'Claude';
-  if (!['codex', 'claudeAgent'].includes(provider.driver) || !provider.enabled || !provider.installed || provider.status !== 'ready') throw new Error(`Configured ${name} provider is not ready in T3`);
+  const name = providerDisplayName(provider.driver);
+  if (!(SUPPORTED_DRIVERS as readonly string[]).includes(provider.driver) || !provider.enabled || !provider.installed || provider.status !== 'ready') throw new Error(`Configured ${name} provider is not ready in T3`);
   if (!provider.models.some(m => m.slug === preset.model.model || m.aliases?.includes(preset.model.model))) throw new Error(`T3 does not advertise model ${preset.model.model}`);
   return name;
 }
@@ -37,6 +37,26 @@ export function modelQuota(c: ModelConfig, reservations: Consumed, id: string, p
       const start = manual || w.windowDurationMins !== 10080 ? 0 : rule.reservePercent;
       return { name: w.windowDurationMins === 10080 ? 'weekly' : w.windowDurationMins === 300 ? 'fiveHour' : w.id, remaining: 100 - w.usedPercent, reserved: Math.max(reserveAt(start, Date.parse(reset), w.windowDurationMins * 60_000, now), manual ? 0 : rule.minRemainingPercent), resetsAt: reset };
     });
+  } else if (provider.driver === 'antigravity') {
+    const matched = provider.models.find(m => m.slug === preset.model.model || m.aliases?.includes(preset.model.model));
+    const slug = (matched?.slug ?? preset.model.model).toLowerCase();
+    const thirdParty = slug.startsWith('claude-') ? 'claude' : slug.startsWith('gpt-') ? 'gpt' : null;
+    const pick = (ids: string[], minutes: number, label: 'fiveHour' | 'weekly', required: boolean) => {
+      const found = limits.windows.filter(w => ids.includes(w.id));
+      if (found.length > 1) throw new Error(`Antigravity ${label} quota window is ambiguous; refresh required`);
+      if (!found.length) {
+        if (required) throw new Error(`Antigravity ${label} quota window is missing; refresh required`);
+        return undefined;
+      }
+      const w = z.object({ usedPercent: z.number().min(0).max(100), windowDurationMins: z.literal(minutes), resetsAt: z.iso.datetime({ offset: true }).optional() }).parse(found[0]);
+      const reset = w.resetsAt ?? (w.usedPercent === 0 ? new Date(now + minutes * 60_000).toISOString() : '');
+      if (!Number.isFinite(Date.parse(reset)) || Date.parse(reset) <= now || Date.parse(reset) > now + minutes * 60_000 + 60_000) throw new Error(`Invalid or expired Antigravity ${label} quota window; refresh required`);
+      const rule = c.quota.antigravity[label];
+      return { name: label, remaining: 100 - w.usedPercent, reserved: Math.max(reserveAt(rule.reservePercent, Date.parse(reset), minutes * 60_000, now), rule.minRemainingPercent), resetsAt: reset };
+    };
+    const fiveHour = pick(thirdParty ? ['3p-5h'] : ['gemini-5h'], 300, 'fiveHour', false);
+    const weekly = pick(thirdParty ? ['3p-weekly', `${thirdParty}-weekly`] : ['gemini-weekly'], 10080, 'weekly', true)!;
+    windows = [...fiveHour ? [fiveHour] : [], weekly];
   } else {
     if (preset.quotaWindowId) {
       const found = limits.windows.filter(w => w.id === preset.quotaWindowId);
@@ -52,7 +72,7 @@ export function modelQuota(c: ModelConfig, reservations: Consumed, id: string, p
   }
   // Report the model allowance for display even when another preset on this provider was routed.
   let displayedRemaining = specificRemaining;
-  if (displayedRemaining === null && provider.driver !== 'codex') {
+  if (displayedRemaining === null && provider.driver === 'claudeAgent') {
     for (const id of new Set(c.models.filter(p => p.model.instanceId === preset.model.instanceId && p.quotaWindowId).map(p => p.quotaWindowId!))) {
       const found = limits.windows.filter(w => w.id === id);
       const used = found.length === 1 ? Number((found[0] as { usedPercent?: unknown }).usedPercent) : NaN;

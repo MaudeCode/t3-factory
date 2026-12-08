@@ -32,6 +32,7 @@ const octicon = (name: string) => ({ box: 16, d: [...octicons[name].heights[16].
 const icons = {
   claude: { box: 24, d: svgPath("@lobehub/icons-static-svg/icons/claude.svg") },
   openai: { box: 24, d: svgPath("@lobehub/icons-static-svg/icons/openai.svg") },
+  antigravity: { box: 24, d: svgPath("@lobehub/icons-static-svg/icons/antigravity.svg") },
   pullRequest: octicon("git-pull-request"),
   play: octicon("play"),
   lock: octicon("lock"),

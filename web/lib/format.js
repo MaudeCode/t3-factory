@@ -141,13 +141,14 @@ export function decisionSentence(decision) {
 }
 
 export const PROVIDERS = [
-  { driver: "claudeAgent", name: "Claude", concurrency: "claude" },
-  { driver: "codex", name: "Codex", concurrency: "codex" },
+  { driver: "claudeAgent", name: "Claude", concurrency: "claude", icon: "claude" },
+  { driver: "codex", name: "Codex", concurrency: "codex", icon: "openai" },
+  { driver: "antigravity", name: "Antigravity", concurrency: "antigravity", icon: "antigravity" },
 ];
 export const providerName = (driver) => PROVIDERS.find((p) => p.driver === driver)?.name ?? driver;
-export const providerIcon = (driver) => (driver === "codex" ? "openai" : "claude");
+export const providerIcon = (driver) => PROVIDERS.find((p) => p.driver === driver)?.icon ?? "claude";
 export const providerOf = (job) =>
-  job.providerDriver || (job.modelSelection?.instanceId === "codex" ? "codex" : "claudeAgent");
+  job.providerDriver || (PROVIDERS.find((p) => p.driver === job.modelSelection?.instanceId)?.driver ?? "claudeAgent");
 
 export const WINDOW_NAMES = { fiveHour: "Five-hour", weekly: "Weekly", fable: "Fable" };
 export const DIFFICULTIES = [

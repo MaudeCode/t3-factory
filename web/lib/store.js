@@ -73,7 +73,7 @@ export const journal = computed(() => statusSection("journal").value ?? []);
 export const history = signal(null); // every job, newest first, loaded on demand
 export const providers = signal([]);
 // The driver behind a provider instance, from T3's catalog once loaded; an instance named after its driver needs no catalog.
-export const instanceDriver = (instanceId) => providers.value.find((p) => p.instanceId === instanceId)?.driver ?? (instanceId === "codex" ? "codex" : "claudeAgent");
+export const instanceDriver = (instanceId) => providers.value.find((p) => p.instanceId === instanceId)?.driver ?? (PROVIDERS.find((p) => p.driver === instanceId)?.driver ?? "claudeAgent");
 export const sources = signal(null); // T3 projects, tracker projects with columns, and labels; loaded on demand
 // Runtime labels arrive with the state, independently of the on-demand project catalog.
 const runtimeLabels = signal({ name: "T3 Code", shortName: "T3" });
@@ -81,7 +81,7 @@ export const runtimeName = () => runtimeLabels.value.name;
 export const runtimeShortName = () => runtimeLabels.value.shortName;
 // The tracker's display name from its catalog; before that loads, the configured kind, capitalized.
 export const trackerName = () => sources.value?.tracker.name ?? config.value.tracker.kind.replace(/^./, (c) => c.toUpperCase());
-export const live = signal({ enabled: false, schedule: {}, queue: true, upstream: false, repair: false, triage: false, concurrency: { claude: 1, codex: 1 } });
+export const live = signal({ enabled: false, schedule: {}, queue: true, upstream: false, repair: false, triage: false, concurrency: { claude: 1, codex: 1, antigravity: 1 } });
 export const busy = signal(false);
 export const operations = signal([]);
 export const launchOperations = computed(() => operations.value.filter(op => op.kind !== "cleanup"));

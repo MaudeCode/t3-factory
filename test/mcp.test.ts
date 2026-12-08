@@ -52,6 +52,7 @@ test('an owner session overrides limits, model and provider with the same comman
     [{ ticket: 'FIX-7', overrideLimits: true, chain: 'all' }, ['--ticket', 'FIX-7', '--chain', 'all', '--override-limits']],
     [{ epic: 'epic-1', overrideLimits: ['idle', 'labels'], model: 'opus' }, ['--epic', 'epic-1', '--override', 'idle,labels', '--model', 'opus']],
     [{ ticket: 'FIX-7', provider: 'codex' }, ['--ticket', 'FIX-7', '--provider', 'codex']],
+    [{ ticket: 'FIX-7', provider: 'antigravity' }, ['--ticket', 'FIX-7', '--provider', 'antigravity']],
   ];
   for (const [args, cli] of cases) {
     const ok = await call(dir, 'dispatch', args);

@@ -56,7 +56,10 @@ export function dispatchFixture(t: TestContext, options: { liveT3?: boolean } = 
   let shellReads = 0, labelReads = 0;
   let final = false;
   t.mock.method(t3, 'shell', async () => { const isFinal = ++shellReads > 1; if (isFinal) final = true; calls.push(`shell:${isFinal}`); await hooks.shell(isFinal); return { threads: [...threads], projects: c.projects.map(p => ({ id: p.runtimeProjectId, title: p.name, workspaceRoot: p.repoPath })) }; });
-  const provider = (instanceId = 'codex') => ({ instanceId, driver: instanceId, status: 'ready', installed: true, enabled: true, models: [{ slug: instanceId === 'codex' ? 'fixture-sol' : 'fixture-claude' }], usageLimits: { checkedAt: new Date(Date.now() + 1000).toISOString(), windows: instanceId === 'codex' ? [{ id: 'primary', usedPercent: 0, windowDurationMins: 10080, resetsAt: new Date(Date.now() + 86_400_000).toISOString() }] : [
+  const provider = (instanceId = 'codex') => ({ instanceId, driver: instanceId, status: 'ready', installed: true, enabled: true, models: [{ slug: instanceId === 'codex' ? 'fixture-sol' : instanceId === 'antigravity' ? 'gemini-4-neon' : 'fixture-claude' }], usageLimits: { checkedAt: new Date(Date.now() + 1000).toISOString(), windows: instanceId === 'codex' ? [{ id: 'primary', usedPercent: 0, windowDurationMins: 10080, resetsAt: new Date(Date.now() + 86_400_000).toISOString() }] : instanceId === 'antigravity' ? [
+    { id: 'gemini-5h', usedPercent: 0, windowDurationMins: 300, resetsAt: new Date(Date.now() + 4 * 3600000).toISOString() },
+    { id: 'gemini-weekly', usedPercent: 0, windowDurationMins: 10080, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
+  ] : [
     { id: 'five_hour', usedPercent: 0, windowDurationMins: 300, resetsAt: new Date(Date.now() + 4 * 3600000).toISOString() },
     { id: 'seven_day', usedPercent: 0, windowDurationMins: 10080, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
   ] } });
