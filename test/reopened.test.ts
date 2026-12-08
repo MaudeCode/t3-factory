@@ -148,7 +148,7 @@ for (const [settled, launched, pushedElsewhere] of [[false, false, false], [true
   } finally { store.close(); process.env.PATH = oldPath; rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('a ticket closed without delivery can be dispatched again once ready', async t => {
+for (const scenario of ['settled mid-cleanup', 'thread and worktree deleted'] as const) test(`a ticket closed without delivery can be dispatched again once ready: ${scenario}`, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'factory-reopened-')), repo = join(dir, 'repo'), tree = join(dir, 'old-tree'); mkdirSync(repo);
   const git = (path: string, ...args: string[]) => execFileSync('/usr/bin/git', ['-C', path, '-c', 'user.name=Test', '-c', 'user.email=test@example.test', ...args], { encoding: 'utf8' }).trim();
   git(repo, 'init', '-q', '-b', 'main'); writeFileSync(join(repo, 'file'), 'released\n'); git(repo, 'add', 'file'); git(repo, 'commit', '-qm', 'released');
@@ -174,6 +174,16 @@ test('a ticket closed without delivery can be dispatched again once ready', asyn
   const store = new Store(c.stateDir); store.save(job);
   const inspect = () => inventory(c, new Kanvil(c.tracker), projectRuns([thread]), store.jobs(), store, 'FIX-1');
   try {
+    if (scenario === 'thread and worktree deleted') {
+      // T3 deleted the thread with its worktree before dismissal could read the head, so the job records none.
+      git(repo, 'worktree', 'remove', '--force', tree);
+      store.save({ ...job, state: 'dismissed', reason: 'Dismissed because its T3 thread was deleted', dismissedAt: '2026-01-03T00:00:00Z', dismissedBranch: branch, dismissedWorktreePath: tree, workspaceCleanedAt: '2026-01-03T00:00:00Z' });
+      const orphaned = () => inventory(c, new Kanvil(c.tracker), projectRuns([]), store.jobs(), store, 'FIX-1');
+      assert.equal((await orphaned()).selected?.key, 'FIX-1', 'the branch untouched at its released creation commit releases the ticket');
+      git(repo, 'checkout', '-q', branch); writeFileSync(join(repo, 'file'), 'kept work\n'); git(repo, 'commit', '-qam', 'kept work'); git(repo, 'checkout', '-q', 'main');
+      assert.match((await orphaned()).skipped[0].reason, /Git branch/, 'a commit on the branch still blocks');
+      return;
+    }
     assert.equal((await inspect()).selected?.key, 'FIX-1', 'a released, idle, clean history does not block the ready ticket');
     // Cleanup verified the head and unbound the thread, then the owner settled it before the directory was removed.
     store.save({ ...job, workspaceCleanup: { path: tree, branch, head: git(tree, 'rev-parse', 'HEAD') } });
