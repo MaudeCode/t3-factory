@@ -841,9 +841,11 @@ async function historicalArtifacts(project: Project, history: Job[], threads: re
     const branch = expectedBranch ?? job.workspaceCleanup?.branch ?? job.dismissedBranch ?? assignedBranch(job) ?? thread?.branch;
     if (!branch) continue;
     if (job.state === 'dismissed') {
+      if (!job.dismissedAt) continue;
       // Settled after cleanup unbound the thread: the head cleanup verified as released stands in for the one dismissal could not read.
-      const dismissedHead = job.dismissedHead ?? job.workspaceCleanup?.head;
-      if (!job.dismissedAt || !dismissedHead) continue;
+      // T3 can also delete the thread with its worktree before dismissal reads it; the branch untouched at its released creation commit then speaks for itself.
+      const dismissedHead = job.dismissedHead ?? job.workspaceCleanup?.head ?? await untouchedHead(project, branch, thread?.worktreePath ?? job.dismissedWorktreePath);
+      if (!dismissedHead) continue;
       const cleanedBinding = (job.workspaceCleanedAt || job.workspaceCleanup) && thread?.branch === null && thread.worktreePath === null;
       if (thread && (thread.settlement !== 'settled' || thread.phase() === 'executing' || (thread.branch !== branch && !cleanedBinding) || Date.parse(thread.latestUserMessageAt ?? job.createdAt) > Date.parse(job.dismissedAt) || Date.parse(thread.latestRunCompletedAt ?? job.createdAt) > Date.parse(job.dismissedAt))) continue;
       const worktreePath = thread?.worktreePath ?? job.dismissedWorktreePath ?? job.workspaceCleanup?.path;
