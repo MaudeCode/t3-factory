@@ -2232,11 +2232,20 @@ export function upNext(c: Config, store: Store, queue: Pick<Queue, 'ready' | 'sk
 // Resolves false when a read failed or only a retained reading served. `instanceId` limits it to one provider.
 export async function refreshQuota(c: Config, store: Store, runtime: Runtime, currentConfig = () => c, instanceId?: string) {
   if (!runtime.provider) return true;
-  const streams = JSON.parse(store.get('streams') ?? '[]') as ProviderStream[];
-  const publish = streamUpdate(store, 'streams', streams.map(stream => stream.driver));
   const identity = (config: Config) => JSON.stringify([config.runtime, config.models, config.quota, config.enabled, config.concurrency, config.idleMinutes, config.monitoringTimeoutMinutes]);
   const startedWith = identity(c);
   const instances = new Map((await backgroundRead(() => { return runtime.providers(); })).map(p => [p.instanceId, p.driver]));
+  const stored = JSON.parse(store.get('streams') ?? '[]') as ProviderStream[];
+  const present = new Set(stored.map(stream => stream.driver));
+  const streams: ProviderStream[] = [
+    ...stored,
+    ...SUPPORTED_PROVIDERS.filter(p => !present.has(p.driver)).map((p): ProviderStream => ({
+      driver: p.driver, provider: p.name, reason: c.enabled ? 'no-eligible-ticket' : 'disabled',
+      active: [], planned: [], models: [],
+    })),
+  ];
+  const targets = streams.filter(stream => !instanceId || c.models.some(p => instances.get(p.model.instanceId) === stream.driver && p.model.instanceId === instanceId));
+  const publish = streamUpdate(store, 'streams', targets.map(stream => stream.driver));
   let threads: readonly RuntimeRun[] = [], shellError: string | undefined;
   try { threads = (await backgroundRead(() => runtime.snapshot())).runs; }
   catch (error) { shellError = safeError(error); }
