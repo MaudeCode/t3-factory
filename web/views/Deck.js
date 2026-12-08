@@ -259,9 +259,9 @@ export function StartOptions({ limits } = {}) {
   const provider = sessionProvider.value;
   const summary = `${provider === "auto" ? "Auto" : providerName(provider)}, ${overrideText(sessionOverrides.value).toLowerCase()}`;
   return html`<span ref=${anchor} class="start-options"><${Button} size="sm" icon=${provider === "auto" ? "zap" : providerIcon(provider)} label=${`Start options: ${summary}`} aria-expanded=${open} onClick=${() => setOpen(!open)} /></span>
-    <${Popover} mounted class="start-options-panel" open=${open} onClose=${() => setOpen(false)} anchor=${anchor} label="Start options" width=${340}>
+    <${Popover} mounted class="start-options-panel" open=${open} onClose=${() => setOpen(false)} anchor=${anchor} label="Start options" width=${320}>
       <div class="field"><span class="field-label">Start on</span>
-        <${Segmented} label="Start provider" value=${provider} onChange=${setSessionProvider} options=${[["auto", "Auto"], ...PROVIDERS.map(p => [p.driver, p.name])]} /></div>
+        <${Segmented} icons=${Object.fromEntries([["auto", "zap"], ...PROVIDERS.map(p => [p.driver, providerIcon(p.driver)])])} label="Start provider" value=${provider} onChange=${setSessionProvider} options=${[["auto", "Auto"], ...PROVIDERS.map(p => [p.driver, p.name])]} /></div>
       <div class="field"><span class="field-label">Override</span><${OverrideChips} value=${sessionOverrides.value} onChange=${setSessionOverrides} /></div>
     <//>`;
 }

@@ -444,8 +444,8 @@ async function providerChoice() {
   const radios = () => root.querySelectorAll('[role="radiogroup"][aria-label="Start provider"] button');
   const limits = () => [...root.querySelectorAll('[role="group"][aria-label="Override limits"] button')];
   await startOptionsPanel();
-  const radio = name => [...radios()].find(control => control.textContent.trim() === name);
-  assert([...radios()].map(control => control.textContent.trim()).join() === 'Auto,Claude,Codex,Antigravity', 'the panel names Auto, Claude, Codex and Antigravity');
+  const radio = name => [...radios()].find(control => control.getAttribute('aria-label') === name);
+  assert([...radios()].map(control => control.getAttribute('aria-label')).join() === 'Auto,Claude,Codex,Antigravity' && [...radios()].every(control => !control.textContent.trim() && control.querySelector('svg')), 'the panel shows icon-only Auto, Claude, Codex and Antigravity choices');
   for (const control of radios()) assert(touchTarget(control), 'provider choices have touch targets');
   radio('Codex').click(); await pause();
   assert(limits().every(control => !control.disabled), 'an explicit provider keeps limit overrides editable');
