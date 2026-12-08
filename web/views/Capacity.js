@@ -103,6 +103,7 @@ export function Capacity({ lead } = {}) {
       <div>
         <${Allowance} provider=${PROVIDERS[0]} title="Claude allowance" windows=${[["fiveHour", WINDOW_NAMES.fiveHour], ["weekly", WINDOW_NAMES.weekly], ["fable", WINDOW_NAMES.fable]]} />
         <${Allowance} provider=${PROVIDERS[1]} title="Codex allowance" windows=${[["weekly", WINDOW_NAMES.weekly]]} />
+        <${Allowance} provider=${PROVIDERS[2]} title="Antigravity allowance" windows=${[["fiveHour", WINDOW_NAMES.fiveHour], ["weekly", WINDOW_NAMES.weekly]]} />
       </div>
     </div>
     <${Notifications} />

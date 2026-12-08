@@ -4,7 +4,7 @@ import { watch, type FSWatcher } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import type { Server } from 'node:http';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
-import { loadConfig, type Config } from './config.ts';
+import { loadConfig, providerKey, SUPPORTED_DRIVERS, SUPPORTED_PROVIDERS, type Config } from './config.ts';
 import { Store } from './store.ts';
 import { openRuntime, type Runtime } from './runtime.ts';
 import type { Tracker } from './tracker.ts';
@@ -220,16 +220,18 @@ export class FactoryService {
   }
 
   private scheduleAdmissions(reason: string, workKind: NonNullable<Clients['workKind']>) {
-    for (const driver of ['codex', 'claudeAgent']) this.runLane(`${workKind}:${driver}`, async () => {
+    for (const driver of SUPPORTED_DRIVERS) this.runLane(`${workKind}:${driver}`, async () => {
       const c = this.configure();
-      const matches = (model: Config['models'][number]) => model.model.instanceId === driver || !['codex', 'claudeAgent'].includes(model.model.instanceId);
+      const matches = (model: Config['models'][number]) => model.model.instanceId === driver || !(SUPPORTED_DRIVERS as readonly string[]).includes(model.model.instanceId);
+      const limit = c.concurrency[providerKey(driver)];
       if (workKind === 'chains') {
         const plans = this.store.plans('active');
         if (!plans.length) return;
         // One lane still observes completion when all capacities are zero. Only a chain that overrides provider limits launches on a provider set to Off.
-        if (c.concurrency[driver === 'codex' ? 'codex' : 'claude'] === 0 && (driver === 'claudeAgent' || c.concurrency.claude > 0) && !plans.some(plan => skips({ manual: true, overrideLimits: plan.overrideLimits }).has('providers'))) return;
+        const allOff = SUPPORTED_PROVIDERS.every(p => c.concurrency[p.key] === 0);
+        if (limit === 0 && !(allOff && driver === 'codex') && !plans.some(plan => skips({ manual: true, overrideLimits: plan.overrideLimits }).has('providers'))) return;
       } else {
-        if (c.concurrency[driver === 'codex' ? 'codex' : 'claude'] === 0) return;
+        if (limit === 0) return;
         if (workKind === 'tickets' ? !c.enabled : !c.upstream?.enabled && !c.repair.enabled) return;
         if (!c.models.some(model => model.automatic && matches(model))) return;
       }

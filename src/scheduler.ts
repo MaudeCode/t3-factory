@@ -18,7 +18,7 @@ import { openTracker } from './trackers.ts';
 import { subagentDescendants, ticketDifficulty, ticketLabelRank, branchKind, compareTicketPriority, mentionsTicket, threadsReferencingTicket, selectTicket, queueOrder, acceptsDifficulty, selectAssignment, type Candidate, type TicketPriority } from './policy.ts';
 import { Store, assignedBranch, jobLabel, planTickets, cleanupActionPending, type Job, type Plan, type PlanTicket, type Decision, type TicketLaunchBlock } from './store.ts';
 import { promptFor } from './prompts.ts';
-import { loadConfig, overridableLimits, type Config, type OverridableLimit, type OverrideLimits, type Project, type DispatchProvider } from './config.ts';
+import { loadConfig, overridableLimits, providerDisplayName, providerKey, providerMeta, SUPPORTED_DRIVERS, SUPPORTED_PROVIDERS, type Config, type OverridableLimit, type OverrideLimits, type Project, type ProviderConfigKey, type DispatchProvider } from './config.ts';
 
 import { modelQuota, liveModelQuota, readModelQuota, readModelQuotas } from './models.ts';
 import { startedTickets, projectUnavailable, sessionTicketStatus } from './session-tickets.ts';
@@ -743,7 +743,7 @@ const activityClock = (driver: string) => driver === 'claudeAgent' ? 'lastPerson
 export function nextDeadline(c: Config, store: Store, decision: Outcome & { quota?: { windows?: { resetsAt?: string }[] } }, now = Date.now()): number {
   const resets = (d: typeof decision): (string | undefined)[] => [d.quota, ...((d.streams ?? []) as typeof decision[]).map(s => s.quota)].flatMap(q => q?.windows?.map(w => w.resetsAt) ?? [])
     .concat(((d.dispatches ?? []) as typeof decision[]).flatMap(resets));
-  const idle = ['claudeAgent', 'codex'].map(driver => Date.parse(store.get(activityClock(driver)) ?? '') + c.idleMinutes * 60_000);
+  const idle = SUPPORTED_DRIVERS.map(driver => Date.parse(store.get(activityClock(driver)) ?? '') + c.idleMinutes * 60_000);
   const cooldowns = c.projects.map(project => Number(store.get(`discoveryAfter:${project.trackerProjectId}`) ?? 0));
   return Math.min(...[...resets(decision).map(at => Date.parse(at ?? '')), ...idle, ...cooldowns].filter(at => at > now));
 }
@@ -1166,7 +1166,7 @@ function threadsById(threads: readonly RuntimeRun[]) {
   return byId;
 }
 
-export function busyProviders(jobs: Job[], threads: readonly RuntimeRun[], instances: Map<string, string>, timeout: number, limits: Config['concurrency'] = { claude: 1, codex: 1 }, planned = new Map<string, number>(), options: CycleOptions = {}): Set<string> {
+export function busyProviders(jobs: Job[], threads: readonly RuntimeRun[], instances: Map<string, string>, timeout: number, limits: Config['concurrency'] = { claude: 1, codex: 1, antigravity: 1 }, planned = new Map<string, number>(), options: CycleOptions = {}): Set<string> {
   if (skips(options).has('providers')) return new Set();
   const counts = new Map(planned), byId = threadsById(threads);
   for (const job of jobs) {
@@ -1176,14 +1176,14 @@ export function busyProviders(jobs: Job[], threads: readonly RuntimeRun[], insta
     const thread = byId.get(job.threadId);
     if (late ? !thread || !lateLaunchHasWork(thread, timeout) : !holdsSlot(job, thread, timeout)) continue;
     const instance = job.modelSelection?.instanceId ?? thread?.modelProviderId ?? 'claudeAgent';
-    const driver = job.providerDriver ?? instances.get(instance) ?? (thread && instances.get(thread.providerInstanceId)) ?? (['codex', 'claudeAgent'].includes(instance) ? instance : null);
+    const driver = job.providerDriver ?? instances.get(instance) ?? (thread && instances.get(thread.providerInstanceId)) ?? ((SUPPORTED_DRIVERS as readonly string[]).includes(instance) ? instance : null);
     // Unknown ownership must be reconciled before any further automatic starts.
-    if (driver !== 'codex' && driver !== 'claudeAgent') return new Set(['codex', 'claudeAgent']);
+    if (!driver || !(SUPPORTED_DRIVERS as readonly string[]).includes(driver)) return new Set(SUPPORTED_DRIVERS);
     // A Stop request can fail or be applied after this snapshot. Fence additional starts until T3 shows the late work is gone.
-    const limit = limits[driver === 'codex' ? 'codex' : 'claude'];
+    const limit = limits[providerKey(driver)];
     counts.set(driver, late ? Math.max(counts.get(driver) ?? 0, limit) : (counts.get(driver) ?? 0) + 1);
   }
-  return new Set(['claudeAgent', 'codex'].filter(driver => (counts.get(driver) ?? 0) >= limits[driver === 'codex' ? 'codex' : 'claude']));
+  return new Set(SUPPORTED_DRIVERS.filter(driver => (counts.get(driver) ?? 0) >= limits[providerKey(driver)]));
 }
 
 // One occupancy snapshot serves every candidate in a synchronous selection. A new
@@ -1222,12 +1222,14 @@ type ProviderStream = {
 
 // Each provider's weekly reset under its config name: from the provider reading admission uses while that reading is
 // current, else from the last published one. A launch's own quota read therefore decides whether a reset came early.
-export function weeklyResets(c: Config, store: Store, runtime?: Pick<Runtime, 'peekProvider'>): Partial<Record<'claude' | 'codex', string>> {
-  const resets: Partial<Record<'claude' | 'codex', string>> = Object.fromEntries((JSON.parse(store.get('streams') ?? '[]') as ProviderStream[]).map(stream => [stream.driver === 'codex' ? 'codex' : 'claude', stream.quota?.windows.find(w => w.name === 'weekly')?.resetsAt]));
+export function weeklyResets(c: Config, store: Store, runtime?: Pick<Runtime, 'peekProvider'>): Partial<Record<ProviderConfigKey, string>> {
+  const resets: Partial<Record<ProviderConfigKey, string>> = Object.fromEntries((JSON.parse(store.get('streams') ?? '[]') as ProviderStream[]).filter(stream => providerMeta(stream.driver)).map(stream => [providerKey(stream.driver), stream.quota?.windows.find(w => w.name === 'weekly')?.resetsAt]));
   const read = new Set<string>();
   for (const preset of c.models) {
-    const provider = runtime?.peekProvider?.(preset.model.instanceId), name = provider?.driver === 'codex' ? 'codex' : 'claude';
-    if (!provider || read.has(name)) continue;
+    const provider = runtime?.peekProvider?.(preset.model.instanceId);
+    if (!provider || !providerMeta(provider.driver)) continue;
+    const name = providerKey(provider.driver);
+    if (read.has(name)) continue;
     // A stale or unusable reading leaves the published one; admission cannot start on it either.
     try { const reset = modelQuota(c, {}, preset.id, provider, false).windows.find(w => w.name === 'weekly')?.resetsAt; if (reset) { resets[name] = reset; read.add(name); } } catch { /* keep the published reading */ }
   }
@@ -1235,7 +1237,7 @@ export function weeklyResets(c: Config, store: Store, runtime?: Pick<Runtime, 'p
 }
 
 // Admission and quota refreshes share publication ownership, independently per provider.
-function streamUpdate(store: Store, key: string, drivers = ['claudeAgent', 'codex']) {
+function streamUpdate(store: Store, key: string, drivers: readonly string[] = SUPPORTED_DRIVERS) {
   const revisions = new Map(drivers.map(id => {
     const name = `${key}Revision:${id}`, revision = Number(store.get(name) ?? 0) + 1;
     store.set(name, String(revision)); return [id, revision] as const;
@@ -1350,9 +1352,9 @@ async function cycleNow(c: Config, store: Store, options: CycleOptions, clients:
     }
     const jobs = store.jobs();
     const busy = busyProviders(jobs, shell.runs, instances, c.monitoringTimeoutMinutes, c.concurrency, undefined, options);
-    const streams: ProviderStream[] = ['claudeAgent', 'codex'].map(driver => ({
-      driver, provider: driver === 'codex' ? 'Codex' : 'Claude',
-      reason: busy.has(driver) ? c.concurrency[driver === 'codex' ? 'codex' : 'claude'] === 0 ? 'provider-disabled' : 'provider-running' : 'no-eligible-model',
+    const streams: ProviderStream[] = SUPPORTED_PROVIDERS.map(({ driver, key, name }) => ({
+      driver, provider: name,
+      reason: busy.has(driver) ? c.concurrency[key] === 0 ? 'provider-disabled' : 'provider-running' : 'no-eligible-model',
       active: jobs.filter(j => ['running', 'dispatching'].includes(j.state) && (j.providerDriver ?? instances.get(j.modelSelection?.instanceId ?? 'claudeAgent')) === driver).map(jobLabel),
       planned: [], models: [],
     }));
@@ -1590,7 +1592,7 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
     const queued = ticketKey && queuedPlan(store, ticketKey);
     if (queued && queued.id !== activePlanId) return decision('ticket-queued', { ticket: ticketKey, planId: queued.id, message: 'Ticket has a queued run. Cancel it before starting with different choices.' });
     const providerBusy = driver && busyProviders(jobs, shell.runs, instances, c.monitoringTimeoutMinutes, c.concurrency, undefined, options).has(driver);
-    const providerHold = () => decision(c.concurrency[driver === 'codex' ? 'codex' : 'claude'] === 0 ? 'provider-disabled' : 'provider-running', { driver });
+    const providerHold = () => decision(c.concurrency[providerKey(driver ?? 'claudeAgent')] === 0 ? 'provider-disabled' : 'provider-running', { driver });
     if (providerBusy && !ticketKey) return providerHold();
     const cleanupRun = !plan?.review && options.reconcile ? await pendingReconcile(c, store, tracker, shell.runs, jobs, options.reconcile, !preview) : undefined;
     if (cleanupRun && 'reason' in cleanupRun) return decision(cleanupRun.reason, { message: cleanupRun.message });
@@ -1626,7 +1628,7 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
     const isManualCodex = manualPolicy && quota.provider === 'Codex';
     // Reviews do not wait for idle time, so they never read (or fail on) personal activity.
     const readActivity = async (threads: readonly RuntimeRun[]) => review || isManualCodex || skip.has('idle') ? { active: false, last: '', idleMinutes: Infinity }
-      : personalActivity(runtime, threads, store.jobs(), store, c.monitoringTimeoutMinutes, quota.provider === 'Codex' ? 'codex' : 'claudeAgent', instances, !preview);
+      : personalActivity(runtime, threads, store.jobs(), store, c.monitoringTimeoutMinutes, quota.driver, instances, !preview);
     const activity = await readActivity(shell.runs);
     const gate = !quota.hasAllowance ? isManualCodex ? 'codex-quota-exhausted' : 'quota-exhausted'
       : !skip.has('reserve') && !quota.allowed ? discovery ? 'discovery-quota-reserve' : 'quota-reserve'
@@ -2151,7 +2153,7 @@ async function dispatchPlan(c: Config, store: Store, runtime: Runtime, tracker: 
     }
     const busy = busyProviders(jobs, threads, instances, c.monitoringTimeoutMinutes, c.concurrency, planned, { manual: true, overrideLimits: plan.overrideLimits });
     const available = presets.filter(preset => (!providerDriver || instances.get(preset.model.instanceId) === providerDriver) && !busy.has(instances.get(preset.model.instanceId) ?? 'claudeAgent'));
-    if (!available.length) { const driver = instances.get(presets[0].model.instanceId); if (providerDriver && driver !== providerDriver) continue; t.note = `Waiting for a free ${driver === 'codex' ? 'Codex' : 'Claude'} slot`; continue; }
+    if (!available.length) { const driver = instances.get(presets[0].model.instanceId); if (providerDriver && driver !== providerDriver) continue; t.note = `Waiting for a free ${providerDisplayName(driver ?? 'claudeAgent')} slot`; continue; }
     if (store.isLocked(`ticket:${t.id}`)) continue;
     for (const driver of new Set(available.map(preset => instances.get(preset.model.instanceId) ?? 'claudeAgent'))) planned.set(driver, (planned.get(driver) ?? 0) + 1);
     const attempt = () => store.exclusive([`ticket:${t.id}`], async () => {
@@ -2259,7 +2261,7 @@ export async function refreshQuota(c: Config, store: Store, runtime: Runtime, cu
     }
     const providerConstraint = () => {
       const busy = busyProviders(store.activeJobs(), threads, instances, c.monitoringTimeoutMinutes, c.concurrency);
-      return c.concurrency[stream.driver === 'codex' ? 'codex' : 'claude'] === 0 ? 'provider-disabled' : busy.has(stream.driver) ? 'provider-running' : !c.enabled ? 'disabled' : undefined;
+      return c.concurrency[providerKey(stream.driver)] === 0 ? 'provider-disabled' : busy.has(stream.driver) ? 'provider-running' : !c.enabled ? 'disabled' : undefined;
     };
     let constraint = providerConstraint();
     let activity = shellError;

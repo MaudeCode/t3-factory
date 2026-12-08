@@ -7,8 +7,8 @@ import { App } from '../../web/views/App.js';
 import { checkTimesFollowClock } from './search.js';
 const budget = { reservePercent: 10, minRemainingPercent: 5 };
 const initial = {
-  enabled: false, concurrency: { claude: 2, codex: 6 }, models: [], projects: [], pollSeconds: 60, idleMinutes: 30, monitoringTimeoutMinutes: 30, maxWaitingPRs: null,
-  quota: { maxAgeSeconds: 300, claude: { fiveHour: budget, weekly: budget, fable: budget }, codex: { weekly: budget } },
+  enabled: false, concurrency: { claude: 2, codex: 6, antigravity: 1 }, models: [], projects: [], pollSeconds: 60, idleMinutes: 30, monitoringTimeoutMinutes: 30, maxWaitingPRs: null,
+  quota: { maxAgeSeconds: 300, claude: { fiveHour: budget, weekly: budget, fable: budget }, codex: { weekly: budget }, antigravity: { fiveHour: budget, weekly: budget } },
 };
 let saved = structuredClone(initial), writes = [], fixtureJobs = [], quotaStatus = {};
 const state = () => ({ config: saved, status: { jobs: fixtureJobs, journal: [], ...quotaStatus } });
@@ -33,24 +33,26 @@ async function showAllowance(fiveHour = false, historicalFiveHour = true) {
   await mount();
 }
 async function allowances() {
+  const claudeSection = () => [...root.querySelectorAll('section.section')].find(s => s.querySelector('h2')?.textContent.includes('Claude allowance'));
+  const claudeMachine = () => [...root.querySelectorAll('.machine')].find(m => m.querySelector('h2')?.textContent.includes('Claude'));
   await show();
-  assert(root.textContent.includes('Five-hour'), 'unknown quota retains the existing no-reading controls');
+  assert(claudeSection().textContent.includes('Five-hour'), 'unknown quota retains the existing no-reading controls');
   await showAllowance(false, false);
-  assert(!root.textContent.includes('Five-hour'), 'weekly-only Capacity omits the five-hour meter and controls');
+  assert(!claudeSection().textContent.includes('Five-hour'), 'weekly-only Capacity omits the five-hour meter and controls');
   const configBefore = JSON.stringify(store.config.value);
   await showAllowance(false, true);
-  assert(!root.textContent.includes('Five-hour'), 'an older decision cannot restore an absent five-hour window');
-  assert(root.textContent.includes('Weekly') && root.textContent.includes('Fable'), 'weekly and dedicated allowance controls remain');
+  assert(!claudeSection().textContent.includes('Five-hour'), 'an older decision cannot restore an absent five-hour window');
+  assert(claudeSection().textContent.includes('Weekly') && claudeSection().textContent.includes('Fable'), 'weekly and dedicated allowance controls remain');
   await mount('/');
-  assert(!root.textContent.includes('Five-hour'), 'the dashboard also uses the newer weekly-only snapshot');
+  assert(!claudeMachine().textContent.includes('Five-hour'), 'the dashboard also uses the newer weekly-only snapshot');
   quotaStatus.streams[0].quota = allowance(true, '2026-10-31T13:00:00Z');
   store.applyState(state()); await pause();
-  assert(root.textContent.includes('Five-hour'), 'a newly reported window appears on the dashboard');
+  assert(claudeMachine().textContent.includes('Five-hour'), 'a newly reported window appears on the dashboard');
   await mount();
-  assert(root.textContent.includes('Five-hour'), 'a reported five-hour window retains its controls');
+  assert(claudeSection().textContent.includes('Five-hour'), 'a reported five-hour window retains its controls');
   quotaStatus.decision.quota = allowance(false, '2026-10-31T14:00:00Z');
   store.applyState(state()); await pause();
-  assert(!root.textContent.includes('Five-hour'), 'a newer decision can remove an older stream window');
+  assert(!claudeSection().textContent.includes('Five-hour'), 'a newer decision can remove an older stream window');
   assert(JSON.stringify(store.config.value) === configBefore && !store.dirty.value, 'live window switching never changes stored reserve settings');
   assert(document.documentElement.scrollWidth <= innerWidth, 'allowance controls fit the viewport');
   return { passed: true, viewport: [innerWidth, innerHeight] };
@@ -67,7 +69,7 @@ async function enter(provider, text) {
 }
 async function liveEdit() {
   await show();
-  for (const provider of ['Claude', 'Codex']) {
+  for (const provider of ['Claude', 'Codex', 'Antigravity']) {
     more(provider).click(); await pause();
     const el = field(provider);
     for (const text of ['', '1', '12']) {
@@ -125,7 +127,7 @@ async function run() {
   assert(store.config.value.concurrency.claude === 1000000, 'large integers are accepted');
   store.status.value = { ...store.status.value, jobs: Array.from({ length: 8 }, (_, i) => ({ id: String(i), state: 'running', providerDriver: 'codex' })) }; await pause();
   assert(root.textContent.includes('8 running'), 'the actual running count remains visible');
-  assert(root.querySelectorAll('.slots button').length === 16, 'custom limits and running counts never generate a button for each run');
+  assert(root.querySelectorAll('.slots button').length === 24, 'custom limits and running counts never generate a button for each run');
   await enter('Codex', '0');
   assert(store.config.value.concurrency.codex === 0 && group('Codex').querySelector('[aria-checked="true"]').textContent === 'Off', 'zero means Off');
   group('Claude').querySelector('[aria-label="3 at once"]').click(); await pause();

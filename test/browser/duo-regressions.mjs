@@ -170,9 +170,9 @@ for (const [name, engine] of [["Chromium", chromium], ["WebKit", webkit]]) {
         await page.evaluate(() => startTests.show("/"));
         assert(await page.evaluate(() => { const controls = [...document.querySelectorAll(".top .right button, .tabbar a, .tabbar button")]; return controls.length >= 6 && controls.every(el => el.offsetWidth >= 44 && el.offsetHeight >= 44); }), "top bar and tab bar controls have 44px touch targets");
       }],
-      ["medium provider columns", "start", "startTests", 669, async page => {
+      ["medium provider columns", "start", "startTests", 951, async page => {
         await page.evaluate(() => startTests.show("/"));
-        assert(await page.evaluate(() => { const rows = [...document.querySelectorAll(".machine")]; return rows.length === 2 && rows[0].getBoundingClientRect().top === rows[1].getBoundingClientRect().top; }), "provider meters share a row when the medium viewport fits them");
+        assert(await page.evaluate(() => { const rows = [...document.querySelectorAll(".machine")]; return rows.length === 3 && rows.every(row => row.getBoundingClientRect().top === rows[0].getBoundingClientRect().top); }), "provider meters share a row when the medium viewport fits them");
       }],
       ["compact ticket actions", "session-tickets", "sessionTests", 850, page => page.evaluate(() => sessionTests.rowHeight())],
       ["collapsed search and IME", "session-tickets", "sessionTests", 850, page => page.evaluate(() => sessionTests.density())],

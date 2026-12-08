@@ -4,7 +4,7 @@ import { html, useEffect, useState } from "../lib/h.js";
 import { clockTime, dayLabel, stateLabel, toneOf, formatBytes, ago, duration, until } from "../lib/format.js";
 import { serverNow } from "../lib/store.js";
 import { Help } from "./controls.js";
-import { ICONS } from "../vendor/icons.js?v=b4371fd7b09d";
+import { ICONS } from "../vendor/icons.js?v=cdb3fdbf76b9";
 
 const pct = (value) => Math.max(0, Math.min(100, Number(value) || 0));
 

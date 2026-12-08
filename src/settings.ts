@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { applyEdits, modify, parse } from 'jsonc-parser';
-import { configSchema, loadConfig, defaultConfigPath, type Config } from './config.ts';
+import { configSchema, loadConfig, defaultConfigPath, SUPPORTED_PROVIDERS, type Config, type ProviderConfigKey } from './config.ts';
 import { legacyConfigKeys } from './migration.ts';
 
 const formattingOptions = { insertSpaces: true, tabSize: 2 };
@@ -17,7 +17,7 @@ const RESET_MOVED_MS = 3_600_000;
 // Apply the schedule's due timers to the config file: each sets automation and the queue, they fire in time order, off wins
 // a tie, and each clears itself. `resets` reads each provider's weekly reset as last seen. Returns the switches' new value
 // and why, or nothing when no timer is due.
-export function applySchedule(file: string, c: Pick<Config, 'schedule'>, resets: () => Partial<Record<'claude' | 'codex', string>>, now = Date.now()) {
+export function applySchedule(file: string, c: Pick<Config, 'schedule'>, resets: () => Partial<Record<ProviderConfigKey, string>>, now = Date.now()) {
   const { onAt, offAt, offAtReset } = c.schedule;
   const early = !!offAt && !!offAtReset && Date.parse(resets()[offAtReset] ?? '') > Date.parse(offAt) + RESET_MOVED_MS;
   const fired = [
@@ -27,7 +27,7 @@ export function applySchedule(file: string, c: Pick<Config, 'schedule'>, resets:
   const last = fired.at(-1);
   if (!last) return;
   editConfig(file, [[['enabled'], last.enabled], [['queue', 'enabled'], last.enabled], ...fired.map(f => [['schedule', f.key], null] as [string[], null]), ...fired.some(f => !f.enabled) ? [[['schedule', 'offAtReset'], null] as [string[], null]] : []]);
-  const reset = offAtReset && { claude: 'Claude', codex: 'Codex' }[offAtReset];
+  const reset = offAtReset && SUPPORTED_PROVIDERS.find(p => p.key === offAtReset)?.name;
   return { enabled: last.enabled, text: `Automation and queued runs turned ${last.enabled ? 'on by the schedule' : reset ? `off at the ${reset} weekly reset` : 'off by the schedule'}` };
 }
 

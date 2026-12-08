@@ -241,7 +241,7 @@ test('an empty quota refresh cannot suppress the first admission publication', a
   await entered.promise;
   try { await f.refresh(); }
   finally { release.resolve(); await admission; }
-  assert.equal(f.status().streams.length, 2);
+  assert.equal(f.status().streams.length, 3);
 });
 
 test('scoped admission initializes an Off provider for background quota recovery', async t => {
@@ -249,7 +249,7 @@ test('scoped admission initializes an Off provider for background quota recovery
   f.c.enabled = false; f.c.concurrency.claude = 0; f.store.set('streams', '[]');
   const scoped = () => cycle(f.c, f.store, {}, { runtime: f.t3, tracker: f.kanvil, workKind: 'tickets', providerDriver: 'codex' });
   await scoped();
-  assert.equal(f.status().streams.length, 2, 'scoped publication must initialize both provider rows on fresh state');
+  assert.equal(f.status().streams.length, 3, 'scoped publication must initialize every provider row on fresh state');
   assert.equal(f.stream().reason, 'provider-disabled');
   await f.refresh();
   assert.equal(f.stream().quota.hasAllowance, true, 'the Off provider remains visible to background refresh');
@@ -289,7 +289,7 @@ test('background quota recovery retires stale live reasons while paused and capa
 const budget = { reservePercent: 0, minRemainingPercent: 0 };
 const claudeConfig: Pick<Config, 'models' | 'quota'> = {
   models: [{ id: 'opus', name: 'Opus', automatic: true, maxDifficulty: 'high', model: { instanceId: 'claudeAgent', model: 'claude-test', options: [] } }],
-  quota: { maxAgeSeconds: 300, claude: { fiveHour: budget, weekly: budget, fable: budget }, codex: { weekly: budget } },
+  quota: { maxAgeSeconds: 300, claude: { fiveHour: budget, weekly: budget, fable: budget }, codex: { weekly: budget }, antigravity: { fiveHour: budget, weekly: budget } },
 };
 // The newest dispatch on the instance, as Store.instanceReservations reports it.
 const reservation = (lastCreatedAt: number) => ({ count: 1, lastCreatedAt });

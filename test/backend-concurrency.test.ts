@@ -433,7 +433,7 @@ test('coalescing is per lane and a failed lane cannot block another lane', async
 
 test('unavailable automatic lanes leave unnamed manual starts and explicit chains independent', async t => {
   const f = serviceFixture(t);
-  f.c.concurrency = { claude: 0, codex: 10 };
+  f.c.concurrency = { claude: 0, codex: 10, antigravity: 0 };
   f.c.models[0].automatic = false;
   f.c.upstream = { enabled: true, promptFile: f.c.factorySkill, checkMinutes: 60 };
   writeFileSync(process.env.T3_FACTORY_CONFIG!, JSON.stringify(f.c));
@@ -481,7 +481,7 @@ test('streamed thread counters do not restart all backend domains', async t => {
 
 test('zero provider capacity still observes completed explicit chains without launching', async t => {
   const f = serviceFixture(t);
-  f.c.concurrency = { claude: 0, codex: 0 };
+  f.c.concurrency = { claude: 0, codex: 0, antigravity: 0 };
   f.c.enabled = false; f.c.models[0].automatic = false;
   writeFileSync(process.env.T3_FACTORY_CONFIG!, JSON.stringify(f.c));
   f.tasks[0].status = 'done';
@@ -494,7 +494,7 @@ test('zero provider capacity still observes completed explicit chains without la
 
 test('a chain overriding provider limits advances on a provider set to Off', async t => {
   const f = serviceFixture(t);
-  f.c.concurrency = { claude: 10, codex: 0 };
+  f.c.concurrency = { claude: 10, codex: 0, antigravity: 0 };
   f.c.enabled = false; f.c.models[0].automatic = false;
   writeFileSync(process.env.T3_FACTORY_CONFIG!, JSON.stringify(f.c));
   const target = { id: 'root', key: 'FIX-1', title: 'Fixture', projectId: 'FIX', status: 'todo', priority: 'high', createdAt: '2026-01-01', difficulty: 'med' as const, automationReady: true, runnable: true, blockedBy: [], done: false };
@@ -505,7 +505,7 @@ test('a chain overriding provider limits advances on a provider set to Off', asy
 
 test('fallback maintenance continues without admission and is not postponed by thread wakes', async t => {
   const f = serviceFixture(t), reasons: string[] = [];
-  f.c.enabled = false; f.c.concurrency = { claude: 0, codex: 0 }; f.c.models[0].automatic = false; f.c.pollSeconds = 15;
+  f.c.enabled = false; f.c.concurrency = { claude: 0, codex: 0, antigravity: 0 }; f.c.models[0].automatic = false; f.c.pollSeconds = 15;
   writeFileSync(process.env.T3_FACTORY_CONFIG!, JSON.stringify(f.c)); f.internal.pollSeconds = 15;
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const wake = f.internal.wake.bind(f.internal), runLane = f.internal.runLane.bind(f.internal);

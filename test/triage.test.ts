@@ -422,7 +422,7 @@ test('each admission counts as Claude consumption, so the next report needs a ne
   assert.deepEqual(await admitTriage({ ...f.c, triage: { ...f.c.triage!, enabled: false } }, t3, store), { blocked: 'triage-disabled' });
   // Triage takes no T3 run slot: with Claude T3 jobs off it still runs, held only by the quota reserve.
   t.mock.timers.tick(1000); checkedAt = new Date().toISOString();
-  await allowed({ ...f.c, concurrency: { claude: 0, codex: 1 } });
+  await allowed({ ...f.c, concurrency: { claude: 0, codex: 1, antigravity: 1 } });
   usedPercent = 88;
   t.mock.timers.tick(1000); checkedAt = new Date().toISOString();
   f.c.quota.claude.weekly.minRemainingPercent = 2;

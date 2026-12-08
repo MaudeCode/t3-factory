@@ -313,7 +313,7 @@ async function runsControls() {
   assert(limits().length === 4, "Runs exposes all shared override choices");
   button(1).click(); await pause();
   assert(JSON.stringify(calls[0]) === JSON.stringify({ ticket: "APP-1", model: "auto", overrideLimits: ["labels"] }), "Auto captures selected overrides");
-  providers().querySelectorAll('button')[1].click(); await pause();
+  [...providers().querySelectorAll('button')].find(b => b.textContent.trim() === "Codex").click(); await pause();
   root.querySelector('[aria-label="Run WEB-2 now"]').click(); await pause();
   assert(calls[1]?.provider === "codex" && calls[1]?.overrideLimits.join() === "labels", "provider and selected overrides reach queue dispatch");
   operations.value = [{ id: "pending", input: { ticket: "APP-1" }, state: "uncertain" }]; await pause();
