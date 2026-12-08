@@ -41,8 +41,15 @@ function active(t: Thread): boolean {
   return t.pendingRuntimeRequest != null || t.activeRunId != null || t.status === 'waiting' || (activeStatuses as readonly string[]).includes(t.status);
 }
 export function waiting(t: Thread): boolean { return awaitingInput(t) && background(t) !== 'working'; }
+/** T3 still awaits CI on the head of a pull request it watches for this thread. */
+export function checksRunning(pr: Thread['pullRequests'][number]): boolean {
+  return pr.watch != null && typeof pr.watch === 'object' && Reflect.get(pr.watch, 'checksPending') === true;
+}
 function expiredMonitor(t: Thread, timeoutMinutes: number): boolean {
   if (background(t) !== 'monitoring' || active(t) || !['idle', 'completed'].includes(t.status)) return false;
+  // A watch whose pull request is still running CI is progressing: it keeps the slot and is never stopped as stalled.
+  // T3 wakes the thread when the checks finish, and that turn restarts the idle clock.
+  if (t.pullRequests.some(checksRunning)) return false;
   const lastActivity = Math.max(Date.parse(t.updatedAt), Date.parse(t.latestRunCompletedAt ?? t.updatedAt));
   return Number.isFinite(lastActivity) && Date.now() - lastActivity >= timeoutMinutes * 60_000;
 }

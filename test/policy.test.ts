@@ -201,6 +201,17 @@ test('an old passive monitor is not execution, but a live run or background work
   assert.equal(executing(t), false); assert.equal(stalledMonitor(t), false, 'a stopped thread has nothing left to stop');
   t.status = 'idle'; assert.equal(stalledMonitor(t), true, 'a watch on a thread without runs can stall too');
 });
+test('a pull request still running CI keeps its watch and slot past the idle timeout', () => {
+  const old = new Date(Date.now() - 2 * 3_600_000).toISOString();
+  const watch = (checksPending: boolean) => ({ url: 'https://github.com/o/r/pull/1', source: 'created', watch: { headSha: 'abc', checksPending, until: 'merged' } });
+  const t = v2Thread({ status: 'completed', updatedAt: old, latestRunCompletedAt: old, pullRequests: [watch(true)],
+    pendingBackgroundTasks: [{ taskId: 'pull-request-watch:1', description: 'Watching pull request #1', kind: 'monitor' }] });
+  assert.equal(stalledMonitor(t), false, 'running CI is progress, so the watch is not stopped');
+  assert.equal(executing(t), true, 'running CI holds the slot');
+  t.pullRequests = [watch(false)];
+  assert.equal(stalledMonitor(t), true, 'a watch with finished checks and no turn since still times out');
+  assert.equal(executing(t), false);
+});
 test('ticket ownership matches exact numbers in branches and titles', () => {
   assert.equal(mentionsTicket('fix/APP-13-bug', 'APP-13'), true);
   assert.equal(mentionsTicket('APP-130', 'APP-13'), false);
