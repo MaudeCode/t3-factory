@@ -986,4 +986,32 @@ test('dismissing a ticket from an active plan skips it, unblocks dependents, sur
   assert.equal(aborted, true);
   assert.equal(abortResults[0].reason, 'plan-ticket-dismissed-before-dispatch');
   assert.equal(titles(f).includes('FIX-7'), false);
+  f.hooks.quota = async () => {};
+
+  // Dismissing a direct unfinished blocker unblocks its dependent inside that plan through inventory and final checks,
+  // while leaving unrelated plans and standalone starts blocked by that prerequisite.
+  f.tasks.push(f.task('direct-blocker', 8, 'in_progress'), f.task('dependent', 9, 'todo'), f.task('other-dependent', 10, 'todo'));
+  blocks(f, 'direct-blocker', 'dependent');
+  blocks(f, 'direct-blocker', 'other-dependent');
+  f.store.savePlan({
+    id: 'bypass-chain', createdAt: new Date().toISOString(), model: 'sol', overrideLimits: ['idle', 'reserve', 'labels', 'providers'], state: 'active',
+    target: { id: 'dependent', key: 'FIX-9', title: 'Work 9', projectId: 'FIX', status: 'todo', priority: 'medium', createdAt: '2026-01-01T00:00:00Z', difficulty: 'med', automationReady: true, runnable: true, blockedBy: ['direct-blocker'], done: false },
+    tickets: [
+      { id: 'direct-blocker', key: 'FIX-8', title: 'Work 8', projectId: 'FIX', status: 'in_progress', priority: 'medium', createdAt: '2026-01-01T00:00:00Z', difficulty: 'med', automationReady: true, runnable: true, blockedBy: [], done: false, launchBlock: { reason: 'Ticket is in_progress; it must be in todo' } },
+    ],
+  });
+  f.store.savePlan({
+    id: 'unrelated-chain', createdAt: new Date().toISOString(), model: 'sol', overrideLimits: ['idle', 'reserve', 'labels', 'providers'], state: 'active',
+    target: { id: 'other-dependent', key: 'FIX-10', title: 'Work 10', projectId: 'FIX', status: 'todo', priority: 'medium', createdAt: '2026-01-01T00:00:00Z', difficulty: 'med', automationReady: true, runnable: true, blockedBy: ['direct-blocker'], done: false },
+    tickets: [
+      { id: 'direct-blocker', key: 'FIX-8', title: 'Work 8', projectId: 'FIX', status: 'in_progress', priority: 'medium', createdAt: '2026-01-01T00:00:00Z', difficulty: 'med', automationReady: true, runnable: true, blockedBy: [], done: false, launchBlock: { reason: 'Ticket is in_progress; it must be in todo' } },
+    ],
+  });
+  dismissPlanTicket(f.store, 'bypass-chain', 'direct-blocker');
+  setConfig(f, () => { f.c.concurrency.codex = 2; });
+  await advance(f);
+  assert.equal(titles(f).includes('FIX-9'), true, 'the dependent launches once its blocker is dismissed in its own plan');
+  assert.equal(titles(f).includes('FIX-10'), false, 'dismissing in one plan never unblocks an unrelated plan');
+  const standalone = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-10', model: 'sol', overrideLimits: true }, { runtime: f.t3, tracker: f.kanvil });
+  assert.equal(standalone.reason, 'blocked-ticket-plan-required', 'a standalone dispatch still sees the unfinished blocker');
 });

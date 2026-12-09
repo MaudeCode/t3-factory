@@ -990,7 +990,7 @@ function ticketStateBlock(project: Project, task: Ticket, owned?: Pick<Job, 'sta
     : owned ? `Ticket already has a ${owned.state} factory run` : taskHold(task);
 }
 
-export async function inventory(c: Config, tracker: Tracker, threads: readonly RuntimeRun[], jobs: Job[], store: Store, ticketKey?: string, { persist = true } = {}) {
+export async function inventory(c: Config, tracker: Tracker, threads: readonly RuntimeRun[], jobs: Job[], store: Store, ticketKey?: string, { persist = true, ignoredDone }: { persist?: boolean; ignoredDone?: ReadonlySet<string> } = {}) {
   // A project's switch stops only work the factory picks itself; a named ticket comes from any configured project.
   const projects = ticketKey ? c.projects : c.projects.filter(p => p.enabled);
   const heldForEpic = ticketKey ? () => '' : epicHold(c, store, c.holdEpicTicketsUntilStarted ? await epicCatalog(tracker).catch(() => undefined) : undefined);
@@ -1023,6 +1023,7 @@ export async function inventory(c: Config, tracker: Tracker, threads: readonly R
     return cachedRead(fetched, id, () => tracker.task(id, undefined, true).then(task => { all.set(id, task); return task; }));
   };
   const isDone = async (id: string) => {
+    if (ignoredDone?.has(id)) return true;
     const task = await getTask(id);
     const statuses = await cachedRead(finalStatuses, task.projectId, () => tracker.columns(task.projectId).then(r => z.array(z.object({ slug: z.string(), isFinal: z.boolean() }).passthrough()).parse(r).filter(c => c.isFinal).map(c => c.slug)));
     return statuses.includes(task.status);
@@ -1588,6 +1589,7 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
     const jobs = store.jobs();
     const running = jobs.filter(j => ['running', 'dispatching'].includes(j.state));
     const parked = jobs.filter(j => j.state === 'waiting');
+    const planDismissed = new Set(activePlanId ? store.plan(activePlanId)?.dismissed : undefined);
     const driver = plan?.driver ?? instances.get(preset.model.instanceId);
     const queued = ticketKey && queuedPlan(store, ticketKey);
     if (queued && queued.id !== activePlanId) return decision('ticket-queued', { ticket: ticketKey, planId: queued.id, message: 'Ticket has a queued run. Cancel it before starting with different choices.' });
@@ -1599,7 +1601,7 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
     const review = plan?.review ?? cleanupRun ?? (options.upstream ? (await pendingReviews(c, store, jobs, Date.now(), false)).find(r => r.upstream?.repo === options.upstream!.toLowerCase()) : undefined);
     if (options.upstream && !review) return decision('upstream-not-due', { message: 'This repository has no review due. Refresh its status before trying again.' });
     // A review needs no ticket queue, so ticket-only reads cannot block it.
-    const queue = plan?.queue ?? (clients.backgroundInventory && options.manual && !ticketKey && !review && !options.doctor ? preparedInventory(c, store) : undefined) ?? (review && !plan?.inspect ? { ready: [], skipped: [], selected: undefined } as Queue : await inventory(c, tracker, shell.runs, jobs, store, ticketKey, { persist: !preview }));
+    const queue = plan?.queue ?? (clients.backgroundInventory && options.manual && !ticketKey && !review && !options.doctor ? preparedInventory(c, store) : undefined) ?? (review && !plan?.inspect ? { ready: [], skipped: [], selected: undefined } as Queue : await inventory(c, tracker, shell.runs, jobs, store, ticketKey, { persist: !preview, ignoredDone: planDismissed }));
     const discovery = !ticketKey && !options.manual && !review;
     if (discovery && (queue.ready.length || queue.skipped.some(s => /difficulty/.test(s.reason)))) return decision('ticket-work-takes-priority');
     queue.ready = queue.ready.filter(t => acceptsDifficulty(preset, t));
@@ -1675,7 +1677,7 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
           readSelectedQuota(true),
           (async () => {
             if (!queue.selected) return undefined;
-            const reader = taskReader(c, tracker);
+            const reader = taskReader(c, tracker, { ignoredDone: planDismissed });
             const rootId = queue.selected.id, watched = new Set<string>([rootId]);
             const rules = dependencyRules(async id => { watched.add(id); return relationsSchema.parse(await tracker.relations(id, true, id === rootId, await reader.task(id))); }, async id => reader.done(await reader.task(id)));
             const [task, blockers, children, prs, refs] = await readAll([
@@ -1713,7 +1715,9 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
       else if (reservations() !== quotaGeneration) continue;
       const selected = queue.selected, selectionProject = project;
       const refusal = selected && (() => {
-        if (!checked || checked.task.projectId !== selectionProject.trackerProjectId || `${selectionProject.key}-${checked.task.number}` !== selected.key || !selectionProject.readyStatuses.includes(checked.task.status) || taskHold(checked.task) || checked.task.readiness?.ready !== true) return { reason: 'ticket-changed-before-dispatch' };
+        const readinessOk = checked?.task.readiness?.ready === true
+          || (planDismissed.size > 0 && !!checked?.task.readiness?.reasons.length && checked.task.readiness.reasons.every(r => r.code === 'dependency' && !!r.ticketId && planDismissed.has(r.ticketId)));
+        if (!checked || checked.task.projectId !== selectionProject.trackerProjectId || `${selectionProject.key}-${checked.task.number}` !== selected.key || !selectionProject.readyStatuses.includes(checked.task.status) || taskHold(checked.task) || !readinessOk) return { reason: 'ticket-changed-before-dispatch' };
         // An Epic can also start after this pass read the queue. Its choices win over unnamed selection.
         const heldForEpic = (!options.ticket || plan?.unnamed) && epicHold(c, store, checked.epics)(checked.task);
         if (heldForEpic) return { reason: 'ticket-changed-before-dispatch', message: heldForEpic };
@@ -1876,14 +1880,14 @@ async function returnTicketToReady(c: Config, tracker: Tracker, job: Job, reason
 // Chains ------------------------------------------------------------------------------------------
 // Reads tickets and tells whether they are finished, for configured projects and, through their columns, any other.
 // `cached` serves display reads from the live projection; admission always reads fresh.
-function taskReader(c: Config, tracker: Tracker, { cached = false } = {}) {
+function taskReader(c: Config, tracker: Tracker, { cached = false, ignoredDone }: { cached?: boolean; ignoredDone?: ReadonlySet<string> } = {}) {
   const tasks = new Map<string, Promise<Ticket>>(), columns = new Map<string, Promise<string[]>>(), projects = new Set<string>();
   const relationReads = new Map<string, Promise<z.infer<typeof relationsSchema>>>();
   const task = (id: string) => cachedRead(tasks, id, () => (cached ? tracker.task(id, undefined, true).then(task => tracker.eligibleTask(task)) : tracker.task(id)).then(task => { projects.add(task.projectId); return task; }));
   // The fresh path hands over the ticket it already read, so the relations read does not request it again.
   const relations = (id: string) => cachedRead(relationReads, id, () => (cached ? tracker.relations(id, false) : task(id).then(known => tracker.relations(id, true, true, known))).then(r => relationsSchema.parse(r)));
   const done = async (t: Ticket) => {
-    if (t.status === 'cancelled') return true;
+    if (ignoredDone?.has(t.id) || t.status === 'cancelled') return true;
     const p = c.projects.find(p => p.trackerProjectId === t.projectId);
     if (p) return p.doneStatuses.includes(t.status);
     if (!columns.has(t.projectId)) columns.set(t.projectId, tracker.columns(t.projectId).then(r => z.array(z.object({ slug: z.string(), isFinal: z.boolean() }).passthrough()).parse(r).filter(c => c.isFinal).map(c => c.slug)));
