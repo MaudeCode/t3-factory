@@ -183,7 +183,27 @@ async function blockedTicket() {
   const s = sections(), [row] = rows(s["Needs you"]);
   assert(keys(s["Needs you"]).join() === refusal.key && row.querySelector("a").getAttribute("href") === `?ticket=${refusal.key}`, "the blocked member has one linked row in Needs you");
   assert(row.querySelector(".now-note").title === refusal.reason && row.querySelector('button[aria-label="Investigate and fix in T3"]'), "the row gives the refusal and its action");
+  const dismiss = row.querySelector(`button[aria-label="Dismiss ${refusal.key} from plan"]`);
+  assert(dismiss && dismiss.textContent.trim() === "" && dismiss.querySelector(".icon-x"), "the blocked row offers an icon-only Dismiss action");
   assert(keys(s["Your queue"]).join() === "Billing v2", "the Epic stays queued");
+  const oldFetch = window.fetch, dismissed = [];
+  window.fetch = async (url, init) => {
+    if (url === "/api/plans/e1/dismiss" && init?.method === "POST") {
+      const body = JSON.parse(init.body);
+      dismissed.push({ url, body });
+      state.status.plans[0].dismissed = [body.taskId];
+      return Response.json({ ok: true, planId: "e1", taskId: body.taskId, dismissed: [body.taskId], state: "active" });
+    }
+    if (url === "/api/state") return Response.json(state);
+    return oldFetch(url, init);
+  };
+  try {
+    dismiss.click(); await pause();
+    assert(confirmation.value?.title === `Dismiss ${refusal.key} from this plan?` && dismissed.length === 0, "Dismiss asks before posting");
+    finishConfirmation(true);
+    for (let n = 0; n < 50 && (!dismissed.length || rows(sections()["Needs you"]).length); n++) await pause();
+    assert(dismissed.length === 1 && dismissed[0].body.taskId === refusal.id && rows(sections()["Needs you"]).length === 0, "confirming posts the plan dismissal and clears the row from Needs you");
+  } finally { window.fetch = oldFetch; }
   noOverflow();
   return { passed: true };
 }

@@ -138,9 +138,9 @@ async function httpEndpoint(t: import('node:test').TestContext, origin = 'https:
   };
   return { post, send, seen, webSecret: settings.secret, tokens, db, clock, full, as, owner };
 }
-const toolNames = ['factory_status', 'get_ticket', 'dispatch', 'stop_run', 'dismiss_run', 'cancel_plan', 'order_plans'];
+const toolNames = ['factory_status', 'get_ticket', 'dispatch', 'stop_run', 'dismiss_run', 'cancel_plan', 'dismiss_plan_ticket', 'order_plans'];
 const callAs = async (f: Fixture, secret: string, name: string) => {
-  const args = { get_ticket: { key: 'FIX-7' }, stop_run: { jobId: 'job-1' }, dismiss_run: { jobId: 'job-1' }, cancel_plan: { planId: 'plan-1' }, order_plans: { planIds: ['plan-1'] } }[name] ?? {};
+  const args = { get_ticket: { key: 'FIX-7' }, stop_run: { jobId: 'job-1' }, dismiss_run: { jobId: 'job-1' }, cancel_plan: { planId: 'plan-1' }, dismiss_plan_ticket: { planId: 'plan-1', taskId: 'task-1' }, order_plans: { planIds: ['plan-1'] } }[name] ?? {};
   const response = await f.post(rpc(1, 'tools/call', { name, arguments: args }), f.as(secret));
   assert.equal(response.status, 200);
   return (await response.json()).result as { isError?: true; content: { text: string }[] };
@@ -197,7 +197,7 @@ test('a token lists every tool and calls only the tools its permissions grant', 
   const none = f.tokens.create({ name: 'none', permissions: [] });
   const listed = await (await f.post(rpc(1, 'tools/list'), f.as(none.secret))).json();
   assert.deepEqual(listed.result.tools.map((tool: { name: string }) => tool.name), toolNames);
-  const grants: Record<string, string[]> = { read: ['factory_status', 'get_ticket'], dispatch: ['dispatch'], stop: ['stop_run'], dismiss: ['dismiss_run'], plans: ['cancel_plan', 'order_plans'] };
+  const grants: Record<string, string[]> = { read: ['factory_status', 'get_ticket'], dispatch: ['dispatch'], stop: ['stop_run'], dismiss: ['dismiss_run'], plans: ['cancel_plan', 'dismiss_plan_ticket', 'order_plans'] };
   assert.deepEqual(Object.keys(grants), [...PERMISSIONS]);
   for (const name of toolNames) {
     const refused = await callAs(f, none.secret, name);
@@ -212,7 +212,7 @@ test('a token lists every tool and calls only the tools its permissions grant', 
       assert.equal(/lacks the \w+ permission/.test(result.content[0].text), !unlocked.includes(name), `${permission} on ${name}: ${result.content[0].text}`);
     }
   }
-  assert.deepEqual(f.seen.map(command => command.type), ['ticket', 'dispatch', 'job-stop', 'job-dismiss', 'plan-cancel', 'plan-order']);
+  assert.deepEqual(f.seen.map(command => command.type), ['ticket', 'dispatch', 'job-stop', 'job-dismiss', 'plan-cancel', 'plan-dismiss', 'plan-order']);
 });
 
 test('owner changes to a token apply on its next request', async t => {

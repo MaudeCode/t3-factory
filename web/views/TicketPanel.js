@@ -7,7 +7,7 @@ import { api } from "../lib/api.js";
 import { ticketPanel, closeTicket, epicPanel, closeEpic, follow, ticketClick, navigate } from "../lib/router.js";
 import { ticketKey, safeLink, stateLabel, toneOf, overrideText, byNewest, ticketStatusLabel, isOpen, threadLink, PENDING_KINDS, ticketRefusal, evidenceLines, planLaunchBlock, holdNote, modelName } from "../lib/format.js";
 import { Button, Dialog, Icon, Tag, Mark, Meta, Facts, Empty, Text, Segmented, RelativeTime } from "../ui/index.js";
-import { startHold, runNow, forceStart, startOptions, Investigate, PanelBar } from "./Deck.js";
+import { startHold, runNow, forceStart, startOptions, Investigate, DismissPlanTicket, PanelBar } from "./Deck.js";
 import { RunDetail } from "./Runs.js";
 import { decisions, outcomeText, DuplicateLink } from "./Triage.js";
 import { epicById, EpicDetail } from "./Queue.js";
@@ -31,9 +31,11 @@ function Detail({ ticket: t, tab }) {
   const current = runs.find(isOpen);
   const refused = launchOperations.value.findLast((op) => ticketRefusal(op)?.key === t.key);
   // A ticket of a running Epic or chain is held "with its Epic" in the queue; the plan's own row knows what stops it.
-  const inPlans = (statusSection("plans").value ?? []).filter((p) => p.state === "active").flatMap((p) => p.target ? [...p.tickets, p.target] : p.tickets)
-    .filter((x) => x.id === t.id && !x.done);
-  const planned = inPlans[0], blockedInPlan = inPlans.map(planLaunchBlock).find(Boolean);
+  const inPlans = (statusSection("plans").value ?? []).filter((p) => p.state === "active").flatMap((p) => {
+    const entry = (p.target ? [...p.tickets, p.target] : p.tickets).find((x) => x.id === t.id && !x.done && !p.dismissed?.includes(x.id));
+    return entry ? [{ plan: p, ticket: entry, block: planLaunchBlock(entry, p) }] : [];
+  });
+  const planned = inPlans[0]?.ticket, blockedPlans = inPlans.filter((x) => x.block), blockedInPlan = blockedPlans[0]?.block;
   const block = (held?.conflict === "artifacts" ? held : blockedInPlan) ?? (refused && ticketRefusal(refused));
   const memberOf = t.epicId ? epicById(t.epicId) : undefined;
   // A ticket its running chain or Epic keeps waiting, with nothing unfinished ahead of it, can be started by name with
@@ -59,6 +61,7 @@ function Detail({ ticket: t, tab }) {
     ${tracker && html`<a class="btn btn-icon btn-ghost" href=${tracker} target="_blank" rel="noopener noreferrer" aria-label="Open in tracker" title="Open in tracker"><${Icon} name="issueOpened" /></a>`}
     ${report?.data.stage === "owner" && decisions(report.data).toReversed().map((a, i, all) => html`<${Button} key=${a.id} variant=${i === all.length - 1 ? "primary" : ""} icon=${a.icon} label=${a.label} disabled=${busy.value} onClick=${a.run} />`)}
     ${project && !t.inbox && !current && block && !pendingRun(t.key) && html`<${Investigate} held=${{ ...block, key: t.key, id: t.id }} onStart=${() => refused && actions.dismissOperation(refused.id)} />`}
+    ${!t.inbox && !current && blockedPlans.length > 0 && !pendingRun(t.key) && html`<${DismissPlanTicket} planIds=${blockedPlans.map((x) => x.plan.id)} ticket=${row} />`}
     ${!t.inbox && (current
       ? current.threadId && html`<a class="btn btn-icon btn-primary" href=${threadLink(current)} aria-label=${`Open in ${runtimeName()}`} title=${`Open in ${runtimeName()}`}><${Icon} name="commentDiscussion" /></a>`
       : html`<${Button} variant=${block ? undefined : "primary"} icon="play" disabled=${!!hold} aria-label="Run now" title=${hold ?? (force ? "Run now: any model, every limit overridden" : `Run now: ${overrideText(start.overrideLimits).toLowerCase()} and start this ticket`)}

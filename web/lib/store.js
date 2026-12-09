@@ -312,6 +312,15 @@ export const actions = {
       await load();
       message("Cancelled. Tickets already running finish on their own.");
     }),
+  dismissPlanTicket: (planIds, taskId, key) =>
+    run(async () => {
+      try {
+        for (const id of new Set(Array.isArray(planIds) ? planIds : [planIds])) await post(`/api/plans/${encodeURIComponent(id)}/dismiss`, { taskId });
+      } finally {
+        await load();
+      }
+      message(`Dismissed ${key || "ticket"} from the plan. Kanvil is unchanged.`);
+    }),
   // The order queued runs, chains and running Epics get free slots in. The list moves at once; the reload settles it.
   orderPlans: async (ids) => {
     const at = (p) => { const i = ids.indexOf(p.id); return i < 0 ? ids.length : i; };

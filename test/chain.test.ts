@@ -10,7 +10,7 @@ import { configSchema } from '../src/config.ts';
 import { T3 } from '../src/t3/clients.ts';
 import { Kanvil } from '../src/kanvil.ts';
 import { Store } from '../src/store.ts';
-import { cycle, runPlans, cancelPlan, setPlanOverrides, orderPlans, refreshInventory, readStatus, readCachedStatus } from '../src/scheduler.ts';
+import { cycle, runPlans, cancelPlan, dismissPlanTicket, setPlanOverrides, orderPlans, refreshInventory, readStatus, readCachedStatus } from '../src/scheduler.ts';
 import type { OverrideLimits } from '../src/config.ts';
 import type { Thread } from '../src/t3/run.ts';
 import { mockLaunchConnection, dispatchFixture, serviceFixture, deferred } from './dispatch-fixture.ts';
@@ -874,4 +874,144 @@ test('a queued automatic run selects from the ticket current difficulty after re
   await advance(f);
   assert.equal(f.launches.length, 1, 'a preset that no longer fits cannot starve a compatible preset');
   assert.equal((f.launches[0] as any).modelSelection.model, 'fixture-high');
+});
+
+test('a cancelled blocker never joins or stalls a chain, and an existing active chain clears its cancelled prerequisite', async t => {
+  const f = dispatchFixture(t);
+  f.tasks[1].status = 'todo'; // FIX-2 blocks FIX-1
+  f.tasks.push(f.task('gone', 3, 'cancelled')); // FIX-3 is cancelled and blocks FIX-2
+  blocks(f, 'gone', 'blocker');
+  const started = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', chain: 'all', model: 'auto', overrideLimits: true }, { runtime: f.t3, tracker: f.kanvil });
+  assert.equal(started.reason, 'plan-started', JSON.stringify(started));
+  const created = f.store.plan(started.planId as string)!;
+  assert.equal(created.tickets.some(ticket => ticket.id === 'gone'), false, 'a cancelled transitive blocker never joins the chain');
+  assert.deepEqual(titles(f), ['FIX-2'], 'the direct blocker starts without waiting on the cancelled ticket');
+  finishTicket(f, 'blocker');
+  await advance(f);
+  assert.deepEqual(titles(f), ['FIX-1', 'FIX-2'], 'the target runs once its real blocker finishes');
+  finishTicket(f, 'root');
+  await advance(f);
+  assert.equal(f.store.plan(created.id)!.state, 'done');
+
+  // Directly dispatching a cancelled ticket itself is still refused.
+  const direct = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-3', model: 'auto', overrideLimits: true }, { runtime: f.t3, tracker: f.kanvil });
+  assert.equal(direct.reason, 'no-eligible-ticket');
+  assert.match(String((direct.skipped as { reason: string }[])?.[0]?.reason ?? ''), /cancelled/);
+
+  // An already-saved active chain holding a cancelled ticket recovers on refresh and unblocks its target.
+  f.tasks.push(f.task('next', 4, 'todo'));
+  f.store.savePlan({
+    id: 'saved-cancelled-chain', createdAt: new Date().toISOString(), model: 'auto', overrideLimits: [], state: 'active',
+    target: { id: 'next', key: 'FIX-4', title: 'Work 4', projectId: 'FIX', status: 'todo', priority: 'medium', createdAt: '2026-01-01T00:00:00Z', difficulty: 'med', automationReady: true, runnable: true, blockedBy: ['blocker'], done: false },
+    tickets: [
+      { id: 'blocker', key: 'FIX-2', title: 'Work 2', projectId: 'FIX', status: 'done', priority: 'medium', createdAt: '2026-01-01T00:00:00Z', difficulty: 'med', automationReady: true, runnable: true, blockedBy: ['gone'], done: true },
+      { id: 'gone', key: 'FIX-3', title: 'Work 3', projectId: 'FIX', status: 'cancelled', priority: 'medium', createdAt: '2026-01-01T00:00:00Z', difficulty: 'low', automationReady: true, runnable: true, blockedBy: [], done: false, launchBlock: { reason: 'Ticket is cancelled; it must be in todo' }, note: 'Ticket is cancelled; it must be in todo' },
+    ],
+  });
+  await advance(f);
+  const recovered = f.store.plan('saved-cancelled-chain')!;
+  const gone = recovered.tickets.find(ticket => ticket.id === 'gone')!;
+  assert.equal(gone.done, true, 'refresh marks the cancelled ticket done');
+  assert.equal(gone.note, undefined, 'refresh clears the stale cancelled launch note');
+  assert.deepEqual(titles(f), ['FIX-1', 'FIX-2', 'FIX-4'], 'the chain target launches once its cancelled prerequisite clears');
+});
+
+test('dismissing a ticket from an active plan skips it, unblocks dependents, survives Epic refreshes and concurrent passes, and guards open runs', async t => {
+  const f = epicFixture(t, 'a', 'b', 'c');
+  blocks(f, 'a', 'b');
+  f.tasks.find(task => task.id === 'c')!.status = 'todo';
+  assert.equal((await startEpic(f)).reason, 'plan-started');
+  // FIX-1 (a) and FIX-3 (c) launched; FIX-2 (b) waits on a.
+  assert.throws(() => dismissPlanTicket(f.store, plan(f).id, 'a'), /open factory run/, 'cannot dismiss a ticket with an active run');
+  // Park FIX-2 in_progress after FIX-1 finishes, so FIX-2 becomes blocked in the Epic.
+  finishTicket(f, 'a'); finishTicket(f, 'c');
+  f.tasks.find(task => task.id === 'b')!.status = 'in_progress';
+  await advance(f);
+  assert.equal(plan(f).state, 'active');
+  assert.match(plan(f).tickets.find(ticket => ticket.id === 'b')!.launchBlock?.reason ?? '', /in_progress/);
+  // Dismissing the blocked member finishes the Epic when all other members are done, and records a journal event.
+  const doneResult = dismissPlanTicket(f.store, plan(f).id, 'b');
+  assert.equal(doneResult.state, 'done');
+  assert.deepEqual(doneResult.dismissed, ['b']);
+  assert.equal(f.store.plan(plan(f).id)!.state, 'done');
+  assert.ok(f.store.events().some(e => e.kind === 'plan.ticket.dismissed' && e.text.includes('FIX-2')), 'dismissal is journaled');
+
+  // Survival across Epic refresh and concurrent runPlans: add a new Epic with one held and one runnable ticket.
+  f.tasks.push(f.task('d', 4, 'todo'), f.task('e', 5, 'todo'));
+  f.epics.push({ id: 'epic-2', title: 'Second', archived: false, members: ['d', 'e'], restrictedCount: 0 });
+  setConfig(f, () => { f.c.concurrency.codex = 1; });
+  const started2 = await cycle(f.c, f.store, { manual: true, epic: 'epic-2', model: 'auto', overrideLimits: [] }, { runtime: f.t3, tracker: f.kanvil });
+  assert.equal(started2.reason, 'plan-started');
+  const p2Id = started2.planId as string;
+  // Dismiss 'e' mid-pass while runPlans is waiting on a read; it must not be overwritten or launched.
+  const gate = deferred();
+  let dismissedDuringRead = false;
+  f.hooks.epics = async () => {
+    if (!dismissedDuringRead) {
+      dismissedDuringRead = true;
+      dismissPlanTicket(f.store, p2Id, 'e');
+      await gate.promise;
+    }
+  };
+  finishTicket(f, 'd');
+  const pass = advance(f);
+  gate.resolve();
+  await pass;
+  f.hooks.epics = async () => {};
+  const p2 = f.store.plan(p2Id)!;
+  assert.deepEqual(p2.dismissed, ['e'], 'concurrent runPlans preserves the dismissal');
+  assert.equal(p2.state, 'done', 'the Epic finishes once its remaining non-dismissed ticket is done');
+  assert.equal(titles(f).includes('FIX-5'), false, 'the dismissed ticket never launches');
+
+  // Dismissing a single-ticket queued run's target cancels the queued plan without logging it as dispatched.
+  f.tasks.push(f.task('q', 6, 'todo'));
+  setConfig(f, () => { f.c.concurrency.codex = 0; });
+  const queued = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-6', model: 'sol', overrideLimits: [] }, { runtime: f.t3, tracker: f.kanvil });
+  assert.equal(queued.reason, 'plan-started');
+  const qResult = dismissPlanTicket(f.store, queued.planId as string, 'q');
+  assert.equal(qResult.state, 'cancelled');
+  assert.equal(f.store.plan(queued.planId as string)!.state, 'cancelled');
+
+  // Dismissing a ticket during dispatchOne's final validation aborts before launch.
+  f.tasks.push(f.task('late', 7, 'todo'));
+  setConfig(f, () => { f.c.concurrency.codex = 1; });
+  f.store.savePlan({
+    id: 'abort-chain', createdAt: new Date().toISOString(), model: 'sol', overrideLimits: ['idle', 'reserve', 'labels', 'providers'], state: 'active',
+    target: { id: 'late', key: 'FIX-7', title: 'Work 7', projectId: 'FIX', status: 'todo', priority: 'medium', createdAt: '2026-01-01T00:00:00Z', difficulty: 'med', automationReady: true, runnable: true, blockedBy: [], done: false },
+    tickets: [],
+  });
+  let aborted = false;
+  f.hooks.quota = async refresh => { if (refresh && !aborted) { dismissPlanTicket(f.store, 'abort-chain', 'late'); aborted = true; } };
+  const abortResults = await advance(f);
+  assert.equal(aborted, true);
+  assert.equal(abortResults[0].reason, 'plan-ticket-dismissed-before-dispatch');
+  assert.equal(titles(f).includes('FIX-7'), false);
+  f.hooks.quota = async () => {};
+
+  // Dismissing a direct unfinished blocker unblocks its dependent inside that plan through inventory and final checks,
+  // while leaving unrelated plans and standalone starts blocked by that prerequisite.
+  f.tasks.push(f.task('direct-blocker', 8, 'in_progress'), f.task('dependent', 9, 'todo'), f.task('other-dependent', 10, 'todo'));
+  blocks(f, 'direct-blocker', 'dependent');
+  blocks(f, 'direct-blocker', 'other-dependent');
+  f.store.savePlan({
+    id: 'bypass-chain', createdAt: new Date().toISOString(), model: 'sol', overrideLimits: ['idle', 'reserve', 'labels', 'providers'], state: 'active',
+    target: { id: 'dependent', key: 'FIX-9', title: 'Work 9', projectId: 'FIX', status: 'todo', priority: 'medium', createdAt: '2026-01-01T00:00:00Z', difficulty: 'med', automationReady: true, runnable: true, blockedBy: ['direct-blocker'], done: false },
+    tickets: [
+      { id: 'direct-blocker', key: 'FIX-8', title: 'Work 8', projectId: 'FIX', status: 'in_progress', priority: 'medium', createdAt: '2026-01-01T00:00:00Z', difficulty: 'med', automationReady: true, runnable: true, blockedBy: [], done: false, launchBlock: { reason: 'Ticket is in_progress; it must be in todo' } },
+    ],
+  });
+  f.store.savePlan({
+    id: 'unrelated-chain', createdAt: new Date().toISOString(), model: 'sol', overrideLimits: ['idle', 'reserve', 'labels', 'providers'], state: 'active',
+    target: { id: 'other-dependent', key: 'FIX-10', title: 'Work 10', projectId: 'FIX', status: 'todo', priority: 'medium', createdAt: '2026-01-01T00:00:00Z', difficulty: 'med', automationReady: true, runnable: true, blockedBy: ['direct-blocker'], done: false },
+    tickets: [
+      { id: 'direct-blocker', key: 'FIX-8', title: 'Work 8', projectId: 'FIX', status: 'in_progress', priority: 'medium', createdAt: '2026-01-01T00:00:00Z', difficulty: 'med', automationReady: true, runnable: true, blockedBy: [], done: false, launchBlock: { reason: 'Ticket is in_progress; it must be in todo' } },
+    ],
+  });
+  dismissPlanTicket(f.store, 'bypass-chain', 'direct-blocker');
+  setConfig(f, () => { f.c.concurrency.codex = 2; });
+  await advance(f);
+  assert.equal(titles(f).includes('FIX-9'), true, 'the dependent launches once its blocker is dismissed in its own plan');
+  assert.equal(titles(f).includes('FIX-10'), false, 'dismissing in one plan never unblocks an unrelated plan');
+  const standalone = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-10', model: 'sol', overrideLimits: true }, { runtime: f.t3, tracker: f.kanvil });
+  assert.equal(standalone.reason, 'blocked-ticket-plan-required', 'a standalone dispatch still sees the unfinished blocker');
 });

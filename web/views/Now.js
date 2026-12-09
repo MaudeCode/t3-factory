@@ -4,7 +4,7 @@ import { config, statusSection, jobs, issues, launchOperations, busy, runtimeNam
 import { follow, ticketClick } from "../lib/router.js";
 import { ago, duration, PROVIDERS, PENDING_KINDS, decisionSentence, providerOf, providerName, providerIcon, threadLink, byNewest, operationText, nowSections, factoryTicket, runTitle, holdNote, safeLink, prLabel, ticketKey } from "../lib/format.js";
 import { Icon, Empty, RelativeTime } from "../ui/index.js";
-import { Machine, Composer, OperationActions, CancelPlan, planProgress, requestName, Investigate } from "./Deck.js";
+import { Machine, Composer, OperationActions, CancelPlan, DismissPlanTicket, planProgress, requestName, Investigate } from "./Deck.js";
 import { decide, reportRow } from "./Triage.js";
 
 // How many rows a section shows before "N more"; a phone-width column shows two (see .now-section in style.css).
@@ -43,11 +43,11 @@ function Problem({ item }) {
   return html`<${Row} icon="alert" iconLabel="Problem" tone="attention" title=${p.title} note=${p.cause} href=${item.href}
     end=${p.op && html`<span class="now-actions"><${OperationActions} op=${p.op} /></span>`} />`;
 }
-function BlockedTicket({ ticket, hold }) {
+function BlockedTicket({ ticket, hold, planIds }) {
   const key = ticketKey(ticket.key);
   return html`<${Row} icon="alert" iconLabel="Not started" tone="attention" id=${ticket.key} title=${ticket.title} note=${hold.reason}
     href=${key && `?ticket=${encodeURIComponent(key)}`} onClick=${ticketClick(key)}
-    end=${key && ticket.runnable !== false && html`<${Investigate} held=${{ ...hold, key, id: ticket.id }} />`} />`;
+    end=${html`<span class="now-actions">${key && ticket.runnable !== false && html`<${Investigate} held=${{ ...hold, key, id: ticket.id }} />`}<${DismissPlanTicket} planIds=${planIds} ticket=${ticket} /></span>`} />`;
 }
 // A request that ended without starting needs the owner; one still on its way is in the owner's queue.
 function Request({ op, needs }) {
@@ -82,7 +82,7 @@ export function Now({ initialTicket } = {}) {
   const newest = (list) => list.toSorted((a, b) => byNewest(a.job, b.job));
   const needsRow = (item) => item.kind === "run" ? html`<${Run} key=${item.id} job=${item.job} needs />`
     : item.kind === "report" ? html`<${Report} key=${item.id} event=${item.event} />`
-    : item.kind === "blocked-ticket" ? html`<${BlockedTicket} key=${item.id} ticket=${item.ticket} hold=${item.hold} />`
+    : item.kind === "blocked-ticket" ? html`<${BlockedTicket} key=${item.id} ticket=${item.ticket} hold=${item.hold} planIds=${item.planIds} />`
     : item.kind === "request" ? html`<${Request} key=${item.id} op=${item.op} needs />`
     : html`<${Problem} key=${item.id} item=${item} />`;
   const run = (item) => html`<${Run} key=${item.id} job=${item.job} />`;

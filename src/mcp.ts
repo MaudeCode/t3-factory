@@ -77,6 +77,12 @@ export const tools: Record<string, Tool> = {
     input: z.object({ planId: id }).strict(),
     command: ({ planId }) => ({ type: 'plan-cancel', planId }),
   },
+  dismiss_plan_ticket: {
+    permission: 'plans',
+    description: 'Dismiss a ticket from an active chain or Epic plan so the plan skips it and stops waiting on it. The tracker ticket is unchanged.',
+    input: z.object({ planId: id, taskId: id }).strict(),
+    command: ({ planId, taskId }) => ({ type: 'plan-dismiss', planId, taskId }),
+  },
   order_plans: {
     permission: 'plans',
     description: 'Set the order active Epic plans are worked in.',

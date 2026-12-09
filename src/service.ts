@@ -9,7 +9,7 @@ import { Store } from './store.ts';
 import { openRuntime, type Runtime } from './runtime.ts';
 import type { Tracker } from './tracker.ts';
 import { openTracker } from './trackers.ts';
-import { cycle, skips, reconcile, refreshInventory, pendingReviews, pendingRepairs, pruneActivityMarkers, cleanupNextWorkspace, log, verboseLog, quietDecision, nextDeadline, safeError, stopJob, dismissDeletedJob, cancelPlan, setPlanOverrides, orderPlans, refreshQuota, weeklyResets, TRIAGE_RESULTS, type CycleOptions, type Clients, type Decision } from './scheduler.ts';
+import { cycle, skips, reconcile, refreshInventory, pendingReviews, pendingRepairs, pruneActivityMarkers, cleanupNextWorkspace, log, verboseLog, quietDecision, nextDeadline, safeError, stopJob, dismissDeletedJob, cancelPlan, dismissPlanTicket, setPlanOverrides, orderPlans, refreshQuota, weeklyResets, TRIAGE_RESULTS, type CycleOptions, type Clients, type Decision } from './scheduler.ts';
 import { collectSessionTickets, dismissSessionTicket, recordSessionTicketsFailure } from './session-tickets.ts';
 import { refuseRunCaller, serveControl, type ControlCommand, type ControlResult } from './control.ts';
 import { ticketDetail } from './ticket-detail.ts';
@@ -399,6 +399,11 @@ export class FactoryService {
     }
     if (command.type === 'plan-cancel') {
       const result = await this.enqueue(async () => cancelPlan(this.store, command.planId));
+      return { code: 0, data: result };
+    }
+    if (command.type === 'plan-dismiss') {
+      const result = await this.enqueue(async () => dismissPlanTicket(this.store, command.planId, command.taskId));
+      this.wake('plan-dismiss');
       return { code: 0, data: result };
     }
     if (command.type === 'plan-override') {

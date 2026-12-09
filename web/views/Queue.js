@@ -6,7 +6,7 @@ import { providerName, isOpen, matchesRunFilters, hasRunFilters, overrideText, t
 import { Button, Segmented, Tag, Mark, Icon, Empty, Facts, Page, Section, RowBody, Meta, Text, SortableList, RelativeTime } from "../ui/index.js";
 import { UpNext, Operations, StartOptions, OverrideChips, startOptions, forceStart, PlanRows, planProgress, CancelPlan, TicketRow, RowActions, SectionSwitch, PanelBar } from "./Deck.js";
 // How far through its tickets an Epic is, for its progress ring.
-const percentDone = (epic) => (epic?.tickets.length ? Math.round((100 * epic.tickets.filter((t) => t.done).length) / epic.tickets.length) : 0);
+const percentDone = (epic) => (epic?.tickets.length ? Math.round((100 * epic.tickets.filter((t) => t.done || epic.dismissed?.includes(t.id)).length) / epic.tickets.length) : 0);
 import { RunFilters } from "./Runs.js";
 import { SessionTickets } from "./SessionTickets.js";
 import { ReadyReports, readyReportCount } from "./Triage.js";

@@ -174,7 +174,7 @@ export function ticketRefusal(op) {
 }
 // Older saved plans kept only the note for an artifact refusal.
 const EARLIER_WORK = /^Existing (T3 thread or branch|Git branch|open PR) references this ticket$/;
-export const planLaunchBlock = (t) => !t.done && !t.umbrella
+export const planLaunchBlock = (t, plan) => !t.done && !t.umbrella && !plan?.dismissed?.includes(t.id)
   ? t.launchBlock ?? (EARLIER_WORK.test(t.note ?? "") ? { reason: t.note, conflict: "artifacts" } : undefined) : undefined;
 // What earlier work was found, one line each.
 export const evidenceLines = (e) => [
@@ -211,8 +211,12 @@ export function nowSections({ jobs = [], plans = [], operations = [], reports = 
   const owned = new Set(jobs.filter(isOpen).map((j) => j.taskId));
   const blocked = new Map();
   for (const plan of activePlans) for (const ticket of [...plan.tickets, ...(plan.target ? [plan.target] : [])]) {
-    const hold = planLaunchBlock(ticket);
-    if (hold && !owned.has(ticket.id) && !blocked.has(ticket.id)) blocked.set(ticket.id, { kind: "blocked-ticket", id: `blocked-${ticket.id}`, ticket, hold });
+    const hold = planLaunchBlock(ticket, plan);
+    if (hold && !owned.has(ticket.id)) {
+      const existing = blocked.get(ticket.id);
+      if (existing) existing.planIds.push(plan.id);
+      else blocked.set(ticket.id, { kind: "blocked-ticket", id: `blocked-${ticket.id}`, ticket, hold, planIds: [plan.id] });
+    }
   }
   const needs = [
     ...jobs.filter((j) => !j.historyOnly && j.state === "waiting").map((job) => ({ kind: "run", id: job.id, job })),

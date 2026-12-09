@@ -18,6 +18,7 @@ export type ControlCommand =
   | { type: 'job-stop'; jobId: string }
   | { type: 'job-dismiss'; jobId: string; resetTicket: boolean }
   | { type: 'plan-cancel'; planId: string }
+  | { type: 'plan-dismiss'; planId: string; taskId: string }
   | { type: 'plan-override'; planId: string; overrideLimits: OverrideLimits }
   | { type: 'plan-order'; planIds: string[] }
   | { type: 'session-dismiss'; taskId: string }
@@ -83,6 +84,7 @@ export function commandFor(args: string[]): ControlCommand | undefined {
     return { type: 'job-dismiss', jobId: args[1], resetTicket: args.includes('--reset-ticket') };
   }
   if (args[0] === 'plan-cancel' && args[1]) return { type: 'plan-cancel', planId: args[1] };
+  if (args[0] === 'plan-dismiss' && args[1] && args[2]) return { type: 'plan-dismiss', planId: args[1], taskId: args[2] };
   if (args[0] === 'plan-override' && args[1]) return { type: 'plan-override', planId: args[1], overrideLimits: dispatchOptions(args.slice(2)).overrideLimits ?? [] };
   if (args[0] === 'plan-order' && args[1]) return { type: 'plan-order', planIds: args.slice(1) };
   if (args[0] === 'cleanup-cancel' && args[1]) return { type: 'cleanup-cancel', inspectionId: args[1] };
