@@ -138,14 +138,17 @@ export function Operations({ list = launchOperations.value } = {}) {
 // missing on an Epic that has not started; `show` narrows the rows without changing what they wait for.
 export function PlanRows({ plan, show = () => true }) {
   const all = plan.target ? [...plan.tickets, plan.target] : plan.tickets, byId = new Map(all.map((t) => [t.id, t]));
+  const dismissedIds = new Set(plan.dismissed ?? []);
+  const settled = (x) => !x || x.done || dismissedIds.has(x.id);
   const jobByTask = new Map(jobs.value.filter(isOpen).map((j) => [j.taskId, j]));
-  const state = (t, job, blocked) => {
+  const state = (t, job, blocked, dismissed) => {
     if (t.done) return ["Done", "ok", ""];
+    if (dismissed) return ["Dismissed", "", ""];
     if (job) return [stateLabel(job.state), toneOf(job.state), ""];
     if (plan.state && plan.state !== "active") return ["Not run", "", ""];
     if (blocked) return ["Needs you", "attention", holdNote(blocked.reason)];
-    const ahead = t.blockedBy.filter((id) => !byId.get(id)?.done).map((id) => byId.get(id)?.key ?? "?");
-    if (t === plan.target && plan.tickets.some((x) => !x.done)) return ["Last", "", "after every ticket above"];
+    const ahead = t.blockedBy.filter((id) => !settled(byId.get(id))).map((id) => byId.get(id)?.key ?? "?");
+    if (t === plan.target && plan.tickets.some((x) => !settled(x))) return ["Last", "", "after every ticket above"];
     if (ahead.length) return ["Waits", "", `after ${ahead.join(", ")}`];
     return [plan.queued ? "" : "Next", "attention", holdNote(t.note) ?? (plan.state ? "waiting for a slot" : "")];
   };
@@ -157,26 +160,41 @@ export function PlanRows({ plan, show = () => true }) {
     t.automationReady === false ? t.readiness?.reasons?.map((r) => r.message).join("; ") || "Automation readiness is off" : t.hold,
   ];
   return all.filter(show).map((t) => {
-    const job = jobByTask.get(t.id), blocked = !job && plan.state === "active" && planLaunchBlock(t);
-    const [label, tone, note] = state(t, job, blocked);
+    const dismissed = dismissedIds.has(t.id);
+    const job = jobByTask.get(t.id), blocked = !job && !dismissed && plan.state === "active" && planLaunchBlock(t, plan);
+    const [label, tone, note] = state(t, job, blocked, dismissed);
     // The scheduler writes the same not-included note, so a repeated reason shows once.
-    const detail = [...new Set([note || (job ? modelName(config.value, job) : ""), t.outside && "outside this Epic", ...(t.done || job ? [] : reasons(t).map(holdNote))])].filter(Boolean).join(" · ");
+    const detail = [...new Set([note || (job ? modelName(config.value, job) : ""), t.outside && "outside this Epic", ...(t.done || dismissed || job ? [] : reasons(t).map(holdNote))])].filter(Boolean).join(" · ");
     // The row opens the ticket in Factory's panel, which lists its runs; a modified or middle click keeps the tracker tab.
-    const waiting = label === "Next" && !t.done && !job && plan.state === "active" && !blocked;
+    const waiting = label === "Next" && !t.done && !dismissed && !job && plan.state === "active" && !blocked;
     // The short reason is the row's; hovering or opening the ticket gives the scheduler's own words.
-    const full = [blocked?.reason ?? t.note, ...(t.done || job ? [] : reasons(t))].filter(Boolean).join(" · ");
+    const full = [blocked?.reason ?? t.note, ...(t.done || dismissed || job ? [] : reasons(t))].filter(Boolean).join(" · ");
     return html`<a class="chain-row" key=${t.id} href=${ticketLink(config.value, { taskId: t.id, projectId: t.projectId })} target="_blank" rel="noopener noreferrer" onClick=${ticketClick(ticketKey(t.key))}>
       <${Mark} tone=${label ? tone : ""} label=${label || "Queued"} /><${RowBody} title=${html`<b class="key">${t.key}</b> ${t.title}`}>${html`<${Meta} automationReady=${t.automationReady}><span class="row-key" aria-hidden="true">${t.key}</span>${label && html`<${Tag} tone=${tone}>${label}<//>`}${detail && html`<span class="meta-detail" title=${full || undefined}>${detail}</span>`}<//>`}<//>
-    <//>${(blocked && t.runnable !== false || waiting) && html`<span class="chain-fix" key=${`${t.id}-fix`}>${blocked
-      ? html`<${Investigate} held=${{ ...blocked, key: t.key, id: t.id }} />`
+    <//>${(blocked || waiting) && html`<span class=${`chain-fix${blocked && t.runnable !== false ? " multi" : ""}`} key=${`${t.id}-fix`}>${blocked
+      ? html`${t.runnable !== false && html`<${Investigate} held=${{ ...blocked, key: t.key, id: t.id }} />`}<${DismissPlanTicket} planIds=${[plan.id]} ticket=${t} class="next-run" />`
       : html`<${Button} size="sm" icon="play" class="next-run" label=${`Start ${t.key} now: any model, every limit overridden`} disabled=${busy.value || pendingRun(t.key)} onClick=${() => startNow(t)} />`}</span>`}`;
   });
 }
 export const planProgress = (plan) => {
   const all = plan.target ? [...plan.tickets, plan.target] : plan.tickets;
-  return `${all.filter((t) => t.done).length} of ${all.length} done`;
+  const done = all.filter((t) => t.done).length;
+  const dismissed = all.filter((t) => !t.done && plan.dismissed?.includes(t.id)).length;
+  return `${done} of ${all.length} done${dismissed ? ` · ${dismissed} dismissed` : ""}`;
 };
 export const CancelPlan = ({ plan, title, label, icon = "x", class: extra, danger }) => html`<${Button} variant=${danger ? "danger" : "ghost"} size="sm" icon=${icon} label=${label} class=${`btn-icon ${extra ?? ""}`} disabled=${busy.value} onClick=${() => confirmAction({ title, message: "Tickets already running finish on their own.", label }, () => actions.cancelPlan(plan.id))}><span class="next-action-label">${label}</span><//>`;
+export const DismissPlanTicket = ({ planIds, ticket, class: extra }) => {
+  const ids = [...new Set(Array.isArray(planIds) ? planIds : [planIds])].filter(Boolean);
+  if (!ids.length || !ticket?.id) return null;
+  const key = ticket.key || "ticket", multi = ids.length > 1;
+  const label = multi ? `Dismiss ${key} from active plans` : `Dismiss ${key} from plan`;
+  return html`<${Button} variant="ghost" size="sm" icon="x" label=${label} class=${`dismiss-plan-ticket ${extra ?? ""}`} disabled=${busy.value}
+    onClick=${() => confirmAction({
+      title: multi ? `Dismiss ${key} from ${ids.length} active plans?` : `Dismiss ${key} from this plan?`,
+      message: "The plan skips this ticket and stops waiting on it. Kanvil is unchanged.",
+      label: "Dismiss",
+    }, () => actions.dismissPlanTicket(ids, ticket.id, key))} />`;
+};
 
 // The bar that opens a ticket's or an Epic's panel, under its head: where it stands in Factory, in a mark and a few
 // words, and what can be done about it. It stays at the panel's top while the text under it scrolls.

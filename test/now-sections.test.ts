@@ -46,7 +46,11 @@ test('Now lists each blocked plan ticket once until it has an open run or leaves
     { id: 'old', state: 'cancelled', tickets: [{ id: 'old-ticket', launchBlock }] },
   ];
   const open = nowSections({ plans });
-  assert.deepEqual(open.needs, [{ kind: 'blocked-ticket', id: 'blocked-ticket', ticket, hold: launchBlock }]);
+  assert.deepEqual(open.needs, [{ kind: 'blocked-ticket', id: 'blocked-ticket', ticket, hold: launchBlock, planIds: ['epic', 'chain'] }]);
   assert.deepEqual(ids(open.queue), ['epic', 'chain']);
   assert.deepEqual(nowSections({ plans, jobs: [job('working', 'running', { taskId: ticket.id })] }).needs, []);
+  const oneDismissed = nowSections({ plans: [{ ...plans[0], dismissed: [ticket.id] }, plans[1], plans[2]] });
+  assert.deepEqual(oneDismissed.needs, [{ kind: 'blocked-ticket', id: 'blocked-ticket', ticket, hold: launchBlock, planIds: ['chain'] }]);
+  const bothDismissed = nowSections({ plans: [{ ...plans[0], dismissed: [ticket.id] }, { ...plans[1], dismissed: [ticket.id] }, plans[2]] });
+  assert.deepEqual(bothDismissed.needs, []);
 });

@@ -2247,11 +2247,18 @@ dialog .chain {
   position: relative;
 }
 .chain-row:has(+ .chain-fix) {
+  min-height: calc(var(--control) + var(--space-2));
   padding-right: calc(var(--control) + var(--space-3));
+}
+.chain-row:has(+ .chain-fix.multi) {
+  padding-right: calc(var(--control) * 2 + var(--space-1) + var(--space-3));
 }
 .chain-fix {
   float: right;
-  margin-top: calc((var(--control) + 14px) * -1);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-top: calc((var(--control) + var(--space-1)) * -1);
 }
 .help-attention {
   color: var(--attention);

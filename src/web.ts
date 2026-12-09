@@ -595,6 +595,12 @@ export function createFactoryWeb(options: {
           const result = await run(["plan-cancel", plan[1]]);
           return json(res, result.code ? 409 : 200, result.data);
         }
+        const planDismiss = path.match(/^\/api\/plans\/(\w[\w-]{0,63})\/dismiss$/);
+        if (planDismiss && req.method === "POST") {
+          const { taskId } = z.object({ taskId: z.string().regex(/^\w[\w-]{0,63}$/) }).strict().parse(await body(req));
+          const result = await run(["plan-dismiss", planDismiss[1], taskId]);
+          return json(res, result.code ? 409 : 200, result.data);
+        }
         if (path === "/api/plans/order" && req.method === "POST") {
           const { ids } = z.object({ ids: z.array(z.string().regex(/^\w[\w-]{0,63}$/)).min(1).max(200) }).strict().parse(await body(req));
           const result = await run(["plan-order", ...ids]);
