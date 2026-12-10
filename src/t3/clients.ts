@@ -611,19 +611,50 @@ export class T3 implements Runtime {
       signal?.addEventListener('abort', onAbort, { once: true });
       const timer = setTimeout(done, Math.max(0, ms));
     });
+    const pollProviders = async (remaining: number): Promise<Provider[] | undefined> => {
+      if (remaining <= 0) return undefined;
+      const pollContext = new ReadContext();
+      const onParentAbort = () => pollContext.controller.abort(signal!.reason);
+      signal?.addEventListener('abort', onParentAbort, { once: true });
+      if (signal?.aborted) onParentAbort();
+      const timer = setTimeout(() => pollContext.controller.abort(new Error('Async quota poll deadline exceeded')), remaining);
+      try {
+        return providerPayloadSchema.parse(await pollContext.run(() => this.rpcCall({ type: 'provider' }))).providers;
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason;
+        if (pollContext.controller.signal.aborted) return undefined;
+        throw error;
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onParentAbort);
+      }
+    };
     return (async () => {
       let seed: Provider[] | undefined = initial;
+      let latest: Provider[] = initial;
       for (;;) {
         const live = this.liveProviders;
-        const providers = live ? this.providerView!.value
-          : seed && seed.length > 0 ? seed
-          : providerPayloadSchema.parse(await this.rpcCall({ type: 'provider' })).providers;
-        seed = undefined;
+        let providers: Provider[];
+        if (live) {
+          providers = this.providerView!.value;
+          seed = undefined;
+        } else if (seed && seed.length > 0) {
+          providers = seed;
+          seed = undefined;
+        } else {
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) return latest;
+          const polled = await pollProviders(remaining);
+          if (!polled) return latest;
+          providers = polled;
+        }
+        latest = providers;
         if (isAsyncUsageSettled(providers, refreshInstance, requestedAt, previousCheckedAt)) return providers;
         if (signal?.aborted) throw signal.reason;
         const remaining = deadline - Date.now();
-        if (remaining <= 0) return providers;
+        if (remaining <= 0) return latest;
         await wait(live ? remaining : Math.min(ASYNC_USAGE_POLL_MS, remaining), live);
+        if (!live && deadline - Date.now() <= 0) return latest;
       }
     })();
   }

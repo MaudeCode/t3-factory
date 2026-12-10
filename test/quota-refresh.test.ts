@@ -496,6 +496,7 @@ function throttledAntigravityT3(t: TestContext, options: { persistent?: boolean;
     lastAttemptAt: options.initialMissing ? undefined as number | undefined : Date.now() - 70_000,
     failures: 0,
     async: !options.legacy,
+    holdGetConfigAfter: Infinity,
   };
   const requests: { tag: string; payload: Record<string, unknown> }[] = [];
   let configRequestId = '';
@@ -583,6 +584,7 @@ function throttledAntigravityT3(t: TestContext, options: { persistent?: boolean;
         for (let i = getConfigWaiters.length - 1; i >= 0; i--) {
           if (getConfigCount >= getConfigWaiters[i].target) { getConfigWaiters[i].resolve(); getConfigWaiters.splice(i, 1); }
         }
+        if (getConfigCount > server.holdGetConfigAfter) return;
         queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', {
           data: JSON.stringify({ _tag: 'Exit', requestId: message.id, exit: { _tag: 'Success', value: { providers: [provider()] } } }),
         })));
@@ -697,4 +699,26 @@ test('closing T3 aborts an in-flight async Antigravity quota wait immediately', 
   for (let i = 0; i < 20; i++) await Promise.resolve();
   await f.t3.close();
   await assert.rejects(pending, /closed/i);
+});
+
+test('non-persistent Antigravity quota polling enforces the 10s deadline on hung getConfig RPCs', async t => {
+  const f = throttledAntigravityT3(t, { persistent: false });
+  // Let the initial getConfig (1) and the first post-limitsOnly poll (2) return, then hang poll (3).
+  f.server.holdGetConfigAfter = 2;
+  const pending = readModelQuota(f.t3, antigravityConfig, reservation(Date.now() - 10_000), 'neon');
+  await Promise.race([f.waitGetConfig(2), pending]);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  // Advance 200ms to launch the hung 3rd getConfig poll.
+  t.mock.timers.tick(200);
+  await Promise.race([f.waitGetConfig(3), pending]);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  // Advancing the remaining 9.8s cancels the hung poll (without waiting 60s) and starts no extra poll after deadline.
+  t.mock.timers.tick(9_800);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  // Second retry attempt runs getConfig (4) which also hangs and cancels at its own 10s deadline.
+  await Promise.race([f.waitGetConfig(4), pending]);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  t.mock.timers.tick(10_000);
+  await assert.rejects(pending, /automatic refresh failed.*stale|not found/);
+  assert.equal(f.requests.filter(r => r.tag === 'server.getConfig').length, 4, 'no extra poll starts after the deadline expires');
 });
