@@ -479,3 +479,246 @@ test('a failed refresh serves the newest retained reading only while the shared 
   t.mock.method(restarted as any, 'rpcCall', async () => ({ providers: [probeFailed()] }));
   await assert.rejects(readModelQuota(restarted, claudeConfig, {}, 'opus', false, true), /automatic refresh failed/, 'a restarted client retains nothing and reads persisted status as display only');
 });
+
+const antigravityConfig: Pick<Config, 'models' | 'quota'> = {
+  models: [{ id: 'neon', name: 'Neon', automatic: true, maxDifficulty: 'high', model: { instanceId: 'antigravity', model: 'gemini-4-neon', options: [] } }],
+  quota: { maxAgeSeconds: 300, claude: { fiveHour: budget, weekly: budget, fable: budget }, codex: { weekly: budget }, antigravity: { fiveHour: budget, weekly: budget } },
+};
+
+// Models T3 Code's AntigravityProvider: ordinary server.refreshProviders enforces a 5-minute
+// cooldown (even with refreshModels:true); only limitsOnly:true + fresh:true clears it and
+// returns { providers: [] } while the usage probe finishes asynchronously. When usageLimits is
+// absent, limitsOnly is skipped by canRefreshUsage, so ordinary refresh starts the first probe.
+function throttledAntigravityT3(t: TestContext, options: { persistent?: boolean; legacy?: boolean; initialMissing?: boolean } = {}) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse('2026-12-10T20:00:00.000Z') });
+  const server = {
+    probedAt: options.initialMissing ? undefined as number | undefined : Date.now() - 70_000,
+    lastAttemptAt: options.initialMissing ? undefined as number | undefined : Date.now() - 70_000,
+    failures: 0,
+    async: !options.legacy,
+    holdGetConfigAfter: Infinity,
+  };
+  const requests: { tag: string; payload: Record<string, unknown> }[] = [];
+  let configRequestId = '';
+  let activeSocket: FixtureSocket | undefined;
+  let probeStarted = deferred();
+  let getConfigCount = 0;
+  const getConfigWaiters: { target: number; resolve: () => void }[] = [];
+  let pendingComplete: (() => void) | undefined;
+  const provider = () => ({
+    instanceId: 'antigravity', driver: 'antigravity', status: 'ready', enabled: true, installed: true,
+    models: [{ slug: 'gemini-4-neon' }],
+    ...(server.probedAt === undefined ? {} : {
+      usageLimits: {
+        checkedAt: new Date(server.probedAt).toISOString(),
+        windows: [
+          { id: 'gemini-5h', usedPercent: 10, windowDurationMins: 300, resetsAt: new Date(Date.now() + 3_600_000).toISOString() },
+          { id: 'gemini-weekly', usedPercent: 10, windowDurationMins: 10080, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
+        ],
+      },
+    }),
+  });
+  const pushStream = () => {
+    if (!configRequestId || !activeSocket || activeSocket.readyState !== 1) return;
+    activeSocket.dispatchEvent(new MessageEvent('message', {
+      data: JSON.stringify({ _tag: 'Chunk', requestId: configRequestId, values: [{ type: 'providerStatuses', payload: { providers: [provider()] } }] }),
+    }));
+  };
+  const startProbe = () => {
+    const startedAt = Date.now();
+    server.lastAttemptAt = startedAt;
+    const finish = () => {
+      if (server.failures > 0) server.failures--;
+      else server.probedAt = startedAt;
+      pushStream();
+    };
+    if (!server.async) { finish(); return; }
+    pendingComplete = finish;
+    probeStarted.resolve();
+  };
+  class FixtureSocket extends EventTarget {
+    readyState = 1;
+    constructor() { super(); activeSocket = this; }
+    send(data: string) {
+      const message = JSON.parse(data);
+      if (message._tag !== 'Request') return;
+      requests.push(message);
+      if (message.tag === 'server.probe') {
+        queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ _tag: 'Exit', requestId: message.id, exit: { _tag: 'Success', value: {} } }) })));
+        return;
+      }
+      if (message.tag === 'orchestration.subscribeShell') {
+        queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', {
+          data: JSON.stringify({ _tag: 'Chunk', requestId: message.id, values: [{ kind: 'snapshot', snapshot: { snapshotSequence: 1, threads: [], archivedThreads: [], projects: [] } }] }),
+        })));
+        return;
+      }
+      if (message.tag === 'subscribeServerConfig') {
+        configRequestId = message.id;
+        queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', {
+          data: JSON.stringify({ _tag: 'Chunk', requestId: message.id, values: [{ type: 'snapshot', config: { providers: [provider()] } }] }),
+        })));
+        return;
+      }
+      if (message.tag === 'server.refreshProviders') {
+        if (!options.legacy && message.payload.limitsOnly === true) {
+          // Matches T3's canRefreshUsage: Antigravity with no usageLimits yet skips limitsOnly.
+          if (server.probedAt !== undefined && (message.payload.fresh === true || server.lastAttemptAt === undefined || Date.now() - server.lastAttemptAt >= 300_000)) {
+            startProbe();
+          }
+          queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', {
+            data: JSON.stringify({ _tag: 'Exit', requestId: message.id, exit: { _tag: 'Success', value: { providers: [] } } }),
+          })));
+          return;
+        }
+        if (options.legacy || server.lastAttemptAt === undefined || Date.now() - server.lastAttemptAt >= 300_000) {
+          startProbe();
+        }
+        queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', {
+          data: JSON.stringify({ _tag: 'Exit', requestId: message.id, exit: { _tag: 'Success', value: { providers: [provider()] } } }),
+        })));
+        return;
+      }
+      if (message.tag === 'server.getConfig') {
+        getConfigCount++;
+        for (let i = getConfigWaiters.length - 1; i >= 0; i--) {
+          if (getConfigCount >= getConfigWaiters[i].target) { getConfigWaiters[i].resolve(); getConfigWaiters.splice(i, 1); }
+        }
+        if (getConfigCount > server.holdGetConfigAfter) return;
+        queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', {
+          data: JSON.stringify({ _tag: 'Exit', requestId: message.id, exit: { _tag: 'Success', value: { providers: [provider()] } } }),
+        })));
+        return;
+      }
+    }
+    close() { this.readyState = 3; }
+  }
+  const originalSocket = globalThis.WebSocket;
+  globalThis.WebSocket = FixtureSocket as unknown as typeof WebSocket;
+  const t3 = new T3({ url: 'http://localhost', credentialFile: '/unused' }, { persistent: options.persistent });
+  t.mock.method(t3, 'socketUrl', async () => 'ws://fixture');
+  t.mock.method(t3 as any, 'readCredential', () => ({ stamp: 'fixture', token: 'fixture' }));
+  t.after(async () => { await t3.close(); globalThis.WebSocket = originalSocket; });
+  const completeProbe = () => { const fn = pendingComplete; pendingComplete = undefined; probeStarted = deferred(); fn?.(); };
+  const waitGetConfig = (target: number) => getConfigCount >= target ? Promise.resolve() : new Promise<void>(resolve => { getConfigWaiters.push({ target, resolve }); });
+  const refreshes = () => requests.filter(r => r.tag === 'server.refreshProviders');
+  return { t3, server, requests, refreshes, get probeStarted() { return probeStarted.promise; }, completeProbe, waitGetConfig };
+}
+
+test('a forced Antigravity quota refresh sends limitsOnly + fresh and awaits the async reading', async t => {
+  // Persistent client: waits for the streamed providerStatuses event without polling getConfig.
+  const f = throttledAntigravityT3(t, { persistent: true });
+  const ready = deferred();
+  const controller = new AbortController();
+  const stream = f.t3.subscribe((item: any) => { if (item.kind === 'providers.updated') ready.resolve(); }, controller.signal);
+  t.after(async () => { controller.abort(); await stream; });
+  await ready.promise;
+  f.requests.length = 0;
+
+  let settled = false;
+  const pending = readModelQuota(f.t3, antigravityConfig, reservation(Date.now() - 10_000), 'neon').finally(() => { settled = true; });
+  await Promise.race([f.probeStarted, pending]);
+  await Promise.resolve();
+  assert.equal(settled, false, 'readModelQuota must wait for the asynchronous Antigravity probe to publish');
+  const expectedAt = new Date().toISOString();
+  f.completeProbe();
+  const quota = await pending;
+  assert.equal(quota.capturedAt, expectedAt);
+  assert.deepEqual(f.refreshes().map(r => r.payload), [{ instanceId: 'antigravity', workspaceSnapshotsOnDemand: true, limitsOnly: true, fresh: true }]);
+  assert.equal(f.requests.filter(r => r.tag === 'server.getConfig').length, 0, 'persistent stream should not poll server.getConfig');
+});
+
+test('a non-persistent Antigravity quota refresh polls server.getConfig until the async probe finishes', async t => {
+  const f = throttledAntigravityT3(t, { persistent: false });
+  const pending = readModelQuota(f.t3, antigravityConfig, reservation(Date.now() - 10_000), 'neon');
+  // 1st getConfig = initial unforced read; 2nd getConfig = immediate read after limitsOnly returns [].
+  await Promise.race([f.waitGetConfig(2), pending]);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  const expectedAt = new Date().toISOString();
+  f.completeProbe();
+  t.mock.timers.tick(250);
+  const quota = await pending;
+  assert.equal(quota.capturedAt, expectedAt);
+  assert.deepEqual(f.refreshes().map(r => r.payload), [{ instanceId: 'antigravity', workspaceSnapshotsOnDemand: true, limitsOnly: true, fresh: true }]);
+});
+
+test('Antigravity quota refresh accepts a legacy non-empty provider reply without polling', async t => {
+  const f = throttledAntigravityT3(t, { persistent: false, legacy: true });
+  const quota = await readModelQuota(f.t3, antigravityConfig, reservation(Date.now() - 10_000), 'neon');
+  assert.equal(quota.capturedAt, new Date().toISOString());
+  assert.equal(f.requests.filter(r => r.tag === 'server.getConfig').length, 1, 'only the initial unforced getConfig runs');
+});
+
+test('Antigravity quota refresh populates missing initial usageLimits without limitsOnly', async t => {
+  const f = throttledAntigravityT3(t, { persistent: true, initialMissing: true });
+  const ready = deferred();
+  const controller = new AbortController();
+  const stream = f.t3.subscribe((item: any) => { if (item.kind === 'providers.updated') ready.resolve(); }, controller.signal);
+  t.after(async () => { controller.abort(); await stream; });
+  await ready.promise;
+  f.requests.length = 0;
+  const pending = readModelQuota(f.t3, antigravityConfig, {}, 'neon');
+  await Promise.race([f.probeStarted, pending]);
+  const expectedAt = new Date().toISOString();
+  f.completeProbe();
+  const quota = await pending;
+  assert.equal(quota.capturedAt, expectedAt);
+  assert.deepEqual(f.refreshes().map(r => r.payload), [{ instanceId: 'antigravity', workspaceSnapshotsOnDemand: true }]);
+});
+
+test('Antigravity async quota refresh bounds failed probes and fails closed', async t => {
+  const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+  const f = throttledAntigravityT3(t, { persistent: true });
+  const ready = deferred();
+  const controller = new AbortController();
+  const stream = f.t3.subscribe((item: any) => { if (item.kind === 'providers.updated') ready.resolve(); }, controller.signal);
+  t.after(async () => { controller.abort(); await stream; });
+  await ready.promise;
+  f.server.failures = 5;
+  const pending = readModelQuota(f.t3, antigravityConfig, reservation(Date.now() - 10_000), 'neon', false, true);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await f.probeStarted;
+    f.completeProbe();
+    await flush();
+    t.mock.timers.tick(10_000);
+    await flush();
+  }
+  await assert.rejects(pending, /automatic refresh failed.*stale/);
+  assert.equal(f.refreshes().length, 2, 'bounded retries are preserved when probes keep failing');
+});
+
+test('closing T3 aborts an in-flight async Antigravity quota wait immediately', async t => {
+  const f = throttledAntigravityT3(t, { persistent: true });
+  const ready = deferred();
+  const controller = new AbortController();
+  const stream = f.t3.subscribe((item: any) => { if (item.kind === 'providers.updated') ready.resolve(); }, controller.signal);
+  t.after(async () => { controller.abort(); await stream; });
+  await ready.promise;
+  const pending = f.t3.provider('antigravity', true);
+  await f.probeStarted;
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  await f.t3.close();
+  await assert.rejects(pending, /closed/i);
+});
+
+test('non-persistent Antigravity quota polling enforces the 10s deadline on hung getConfig RPCs', async t => {
+  const f = throttledAntigravityT3(t, { persistent: false });
+  // Let the initial getConfig (1) and the first post-limitsOnly poll (2) return, then hang poll (3).
+  f.server.holdGetConfigAfter = 2;
+  const pending = readModelQuota(f.t3, antigravityConfig, reservation(Date.now() - 10_000), 'neon');
+  await Promise.race([f.waitGetConfig(2), pending]);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  // Advance 200ms to launch the hung 3rd getConfig poll.
+  t.mock.timers.tick(200);
+  await Promise.race([f.waitGetConfig(3), pending]);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  // Advancing the remaining 9.8s cancels the hung poll (without waiting 60s) and starts no extra poll after deadline.
+  t.mock.timers.tick(9_800);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  // Second retry attempt runs getConfig (4) which also hangs and cancels at its own 10s deadline.
+  await Promise.race([f.waitGetConfig(4), pending]);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  t.mock.timers.tick(10_000);
+  await assert.rejects(pending, /automatic refresh failed.*stale|not found/);
+  assert.equal(f.requests.filter(r => r.tag === 'server.getConfig').length, 4, 'no extra poll starts after the deadline expires');
+});
