@@ -59,6 +59,22 @@ const admissionThread = (t: Thread) => [t.id, t.projectId, t.title, t.branch, t.
   t.archivedAt, t.deletedAt ?? null, t.status, t.activeRunId, t.latestRunCompletedAt ?? null, t.pendingRuntimeRequest && [t.pendingRuntimeRequest.kind, t.pendingRuntimeRequest.createdAt],
   t.pendingBackgroundTasks.map(task => [task.taskId, task.kind, task.childThreadId ?? null]), t.pullRequests.map(pr => [pr.url, pr.source, pr.watch != null, checksRunning(pr)]),
   t.lineage?.parentThreadId ?? null, t.lineage?.relationshipToParent ?? null, t.settledOverride, t.pinnedAt ?? null, t.autoSettleDisabledAt ?? null, !!t.orphanedRun, t.activeProviderThreadId ?? null];
+const ASYNC_USAGE_WAIT_MS = 10_000;
+const ASYNC_USAGE_POLL_MS = 200;
+
+function isAsyncUsageSettled(providers: Provider[], instanceId: string, requestedAt: number, previousCheckedAt?: string) {
+  const provider = providers.find(row => row.instanceId === instanceId);
+  if (!provider || !provider.enabled || !provider.installed || provider.status !== 'ready') return true;
+  const limits = provider.usageLimits;
+  if (!limits) return false;
+  const unavailable = limits.unavailable as { reason?: unknown } | undefined;
+  if (unavailable && unavailable.reason !== 'probeFailed') return true;
+  if ((limits as { needsUsageAccess?: unknown }).needsUsageAccess === true) return true;
+  const checked = Date.parse(limits.checkedAt);
+  if (!Number.isFinite(checked) || checked < requestedAt - 1000) return false;
+  return previousCheckedAt === undefined || limits.checkedAt !== previousCheckedAt;
+}
+
 const account = (p: Provider) => { const auth = (p as { auth?: { email?: unknown; workspaceId?: unknown } }).auth; return JSON.stringify([typeof auth?.email === 'string' ? auth.email.toLowerCase() : null, auth?.workspaceId ?? null]); };
 // A refused T3 request keeps its status and JSON body, so a caller can tell an authoritative answer from a failure.
 export class T3HttpError extends Error {
@@ -104,7 +120,9 @@ export class T3 implements Runtime {
   private projectionChanged?: (item: unknown) => void;
   private shellRead?: { at: number; epoch: number; fresh: boolean; settled: boolean; pending: ReturnType<T3['readShell']> };
   private readonly drivers = new Map<string, string>();
+  private readonly observedUsage = new Map<string, string | null>();
   private readonly quotaReadings = new Map<string, { generation: number; provider: Provider }>();
+  private readonly providerWaiters = new Set<() => void>();
   /** The service's quota recovery owner: false when a refresh failed or a retained reading served, true after a fresh forced read. */
   onQuota?: (instanceId: string, healthy: boolean) => void;
   constructor(config: Omit<Config['runtime'], 'kind'>, options: { persistent?: boolean } = {}) {
@@ -118,11 +136,11 @@ export class T3 implements Runtime {
   }
   private authenticateRpc() {
     const stamp = this.readCredential().stamp;
-    if (this.connectionCredentialStamp && this.connectionCredentialStamp !== stamp) { this.credentialGeneration++; this.shellView = undefined; this.providerView = undefined; this.shellRead = undefined; this.shellEpoch++; this.providerSnapshots.clear(); this.orphanVerdicts.clear(); this.rpc.reset(); }
+    if (this.connectionCredentialStamp && this.connectionCredentialStamp !== stamp) { this.credentialGeneration++; this.shellView = undefined; this.providerView = undefined; this.shellRead = undefined; this.shellEpoch++; this.providerSnapshots.clear(); this.observedUsage.clear(); this.orphanVerdicts.clear(); this.notifyProviderWaiters(); this.rpc.reset(); }
     this.connectionCredentialStamp = stamp;
   }
   private rpcCall(action: RpcAction) { if (this.persistent) this.authenticateRpc(); return this.persistent ? this.rpc.call(action) : this.socketUrl().then(url => callT3Rpc(url, action)); }
-  async close() { this.readLifetime.controller.abort(new Error('T3 client closed')); await this.rpc.close(); await Promise.allSettled([this.streams, this.orphanProbe]); }
+  async close() { this.readLifetime.controller.abort(new Error('T3 client closed')); this.notifyProviderWaiters(); await this.rpc.close(); await Promise.allSettled([this.streams, this.orphanProbe]); }
   get liveProviders() { if (!this.persistent) return false; this.authenticateRpc(); return !!this.providerView && this.rpc.isLive(this.providerView.epoch); }
   peekProvider(instanceId: string) { return this.liveProviders ? structuredClone(this.providerView!.value.find(provider => provider.instanceId === instanceId)) : undefined; }
   invalidateShell() { this.shellEpoch++; }
@@ -572,26 +590,71 @@ export class T3 implements Runtime {
           this.observeProviders(providers);
           const changed = JSON.stringify(this.providerView?.value) !== JSON.stringify(providers);
           this.providerView = { epoch, value: providers };
+          this.notifyProviderWaiters();
           if (changed) { this.admissionCount++; onItem({ kind: 'providers.updated' }); }
         }
-      }, epoch => { if (this.providerView?.epoch === epoch) this.providerView = undefined; }, signal, onError),
+      }, epoch => { if (this.providerView?.epoch === epoch) { this.providerView = undefined; this.notifyProviderWaiters(); } }, signal, onError),
     ]).then(() => {});
     return this.streams;
   }
+  private notifyProviderWaiters() {
+    for (const wake of [...this.providerWaiters]) wake();
+  }
+  private waitForAsyncUsage(refreshInstance: string, requestedAt: number, previousCheckedAt: string | undefined, initial: Provider[]) {
+    const signal = readContext()?.signal;
+    const deadline = Date.now() + ASYNC_USAGE_WAIT_MS;
+    const wait = (ms: number, listenStream: boolean) => new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) { reject(signal.reason); return; }
+      const done = () => { clearTimeout(timer); this.providerWaiters.delete(done); signal?.removeEventListener('abort', onAbort); resolve(); };
+      const onAbort = () => { clearTimeout(timer); this.providerWaiters.delete(done); reject(signal!.reason); };
+      if (listenStream) this.providerWaiters.add(done);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      const timer = setTimeout(done, Math.max(0, ms));
+    });
+    return (async () => {
+      let seed: Provider[] | undefined = initial;
+      for (;;) {
+        const live = this.liveProviders;
+        const providers = live ? this.providerView!.value
+          : seed && seed.length > 0 ? seed
+          : providerPayloadSchema.parse(await this.rpcCall({ type: 'provider' })).providers;
+        seed = undefined;
+        if (isAsyncUsageSettled(providers, refreshInstance, requestedAt, previousCheckedAt)) return providers;
+        if (signal?.aborted) throw signal.reason;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return providers;
+        await wait(live ? remaining : Math.min(ASYNC_USAGE_POLL_MS, remaining), live);
+      }
+    })();
+  }
   private async readProviders(refreshInstance?: string) {
     const view = this.providerView;
-    // Only Claude caches its usage probe; Codex and an instance not seen yet skip the model rediscovery this costs.
-    const invalidate = !!refreshInstance && this.drivers.get(refreshInstance) === 'claudeAgent';
-    const data = providerPayloadSchema.parse(await this.rpcCall({ type: 'provider', ...(refreshInstance ? { refreshInstance, invalidate } : {}) }));
-    this.observeProviders(data.providers);
-    if (refreshInstance && view && this.providerView === view && this.rpc.isLive(view.epoch)) {
-      if (JSON.stringify(view.value) !== JSON.stringify(data.providers)) this.admissionCount++;
-      this.providerView = { epoch: view.epoch, value: data.providers };
+    const driver = refreshInstance ? this.drivers.get(refreshInstance) : undefined;
+    const seenUsage = refreshInstance ? this.observedUsage.get(refreshInstance) : undefined;
+    const previousCheckedAt = typeof seenUsage === 'string' ? seenUsage : undefined;
+    // Only Claude caches its capability/usage probe behind refreshModels. Antigravity throttles
+    // ordinary refreshes for 5 minutes and only clears its cooldown on limitsOnly + fresh (except
+    // when usageLimits has never been populated yet, which T3's canRefreshUsage skips).
+    const invalidate = !!refreshInstance && driver === 'claudeAgent';
+    const limitsOnly = !!refreshInstance && driver === 'antigravity' && seenUsage !== null;
+    const requestedAt = Date.now();
+    const data = providerPayloadSchema.parse(await this.rpcCall({
+      type: 'provider',
+      ...(refreshInstance ? { refreshInstance, ...(invalidate ? { invalidate: true } : {}), ...(limitsOnly ? { limitsOnly: true, fresh: true } : {}) } : {}),
+    }));
+    let providers = data.providers;
+    if (refreshInstance && ((limitsOnly && providers.length === 0) || (driver === 'antigravity' && !isAsyncUsageSettled(providers, refreshInstance, requestedAt, previousCheckedAt)))) {
+      providers = await this.waitForAsyncUsage(refreshInstance, requestedAt, previousCheckedAt, providers);
     }
-    return data.providers;
+    this.observeProviders(providers);
+    if (refreshInstance && view && this.providerView === view && this.rpc.isLive(view.epoch)) {
+      if (JSON.stringify(view.value) !== JSON.stringify(providers)) this.admissionCount++;
+      this.providerView = { epoch: view.epoch, value: providers };
+    }
+    return providers;
   }
   private observeProviders(providers: Provider[]) {
-    for (const provider of providers) { this.drivers.set(provider.instanceId, provider.driver); this.retainQuota(provider); }
+    for (const provider of providers) { this.drivers.set(provider.instanceId, provider.driver); this.observedUsage.set(provider.instanceId, provider.usageLimits?.checkedAt ?? null); this.retainQuota(provider); }
   }
   // Keep the newest well-formed reading per instance and account. Absent, unavailable, malformed,
   // future-dated or older readings never replace it; a newer restrictive one does.
