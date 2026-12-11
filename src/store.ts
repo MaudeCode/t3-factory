@@ -156,6 +156,7 @@ const STATUS_TABLES = {
 };
 const planState = "json_extract(data, '$.state')";
 const planFinished = "julianday(coalesce(json_extract(data, '$.finishedAt'), json_extract(data, '$.createdAt')))";
+const excludedSession = "json_extract(data,'$.upstreamReview') = 1 OR instr(lower(json_extract(data,'$.title')), 'factory discovery:') = 1";
 const listedSessionTicket = ["archived", "missing", "dismissedAt", "consumed"].map(key =>
   `coalesce(json_extract(data, '$.${key}'), 0) IN (0, '')`).join(' AND ');
 const statusJobs = {
@@ -315,6 +316,7 @@ export class Store {
     }
     this.db.exec(`CREATE INDEX IF NOT EXISTS events_kind ON events(kind);
       CREATE INDEX IF NOT EXISTS plans_state_finish ON plans(${planState}, ${planFinished});
+      CREATE INDEX IF NOT EXISTS session_exclusions ON session_threads((${excludedSession}));
       CREATE INDEX IF NOT EXISTS session_tickets_visible ON session_tickets((${listedSessionTicket}));
       ${Object.entries(statusJobs).map(([kind, where]) => `CREATE INDEX IF NOT EXISTS jobs_status_${kind} ON jobs((${where}));`).join(' ')}
       CREATE INDEX IF NOT EXISTS plans_request ON plans(json_extract(data,'$.requestId')) WHERE json_extract(data,'$.requestId') IS NOT NULL;
@@ -322,6 +324,20 @@ export class Store {
       CREATE INDEX IF NOT EXISTS jobs_instance ON jobs(${jobInstance}, ${jobCreated});
       CREATE INDEX IF NOT EXISTS jobs_changed ON jobs(${jobChanged});
       CREATE INDEX IF NOT EXISTS history_changed ON job_history(${jobChanged});`);
+    // One position per changed identity, including deletions. No event history or payload copies.
+    // The sequence advances in the source write, including writes by another Store.
+    this.db.exec(`CREATE INDEX IF NOT EXISTS job_source_exclusions ON job_sources(kind,thread_id,id)
+        WHERE kind IN ('upstream','discovery');
+      CREATE TABLE IF NOT EXISTS session_changes(seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        source TEXT NOT NULL, identity TEXT NOT NULL, UNIQUE(source,identity));`);
+    for (const [table, key] of [['session_threads', 'id'], ['session_tickets', 'task_id']]) {
+      for (const action of ['INSERT', 'UPDATE', 'DELETE']) {
+        const row = action === 'DELETE' ? 'old' : 'new';
+        this.db.exec(`CREATE TRIGGER IF NOT EXISTS track_${table}_${action} AFTER ${action} ON ${table}
+          BEGIN INSERT INTO session_changes(source,identity) VALUES('${table}',${row}.${key})
+          ON CONFLICT(source,identity) DO UPDATE SET seq=excluded.seq; END`);
+      }
+    }
     // Live-job reads search this index instead of parsing every row. SQLite cannot add a STORED column to an existing
     // table without rebuilding it; the index holds the extracted value either way.
     // The web, MCP and scheduler processes can open an old database together; the first to take the write lock adds the column.
@@ -387,8 +403,10 @@ export class Store {
     return () => clearInterval(timer);
   }
   // Historical source classification needs identity and kind, never dispatch prompts.
-  jobSources(): Pick<Job, 'kind' | 'threadId'>[] {
-    return this.statement("SELECT kind, thread_id AS threadId FROM job_sources WHERE EXISTS (SELECT 1 FROM jobs WHERE jobs.id = job_sources.id) OR EXISTS (SELECT 1 FROM job_history WHERE job_history.id = job_sources.id)").all() as Pick<Job, 'kind' | 'threadId'>[];
+  jobSources(exclusionsOnly = false): Pick<Job, 'kind' | 'threadId'>[] {
+    const filter = exclusionsOnly ? "kind IN ('upstream','discovery') AND " : '';
+    return this.statement(`SELECT kind, thread_id AS threadId FROM job_sources WHERE ${filter}
+      (EXISTS (SELECT 1 FROM jobs WHERE jobs.id = job_sources.id) OR EXISTS (SELECT 1 FROM job_history WHERE job_history.id = job_sources.id))`).all() as Pick<Job, 'kind' | 'threadId'>[];
   }
   recentJobs(limit = 15): Omit<Job, 'command'>[] {
     const at = "coalesce(json_extract(data, '$.completedAt'), json_extract(data, '$.dismissedAt'), json_extract(data, '$.createdAt'))";
@@ -541,7 +559,49 @@ export class Store {
       if (before.state !== plan.state) this.record('plan.state', `${name} ${plan.state === 'done' ? plan.queued && !plan.target?.done && !plan.dismissed?.includes(plan.target!.id) ? 'dispatched' : 'finished' : 'cancelled'}`, { ...detail, state: plan.state });
     }
   }
-  sessionThreads(): SessionThread[] { return this.statement('SELECT data FROM session_threads ORDER BY rowid').all().map(r => JSON.parse(r.data as string)); }
+  private collection?: { seq: number; threads: Map<string, SessionThread>; tickets: Map<string, SessionTicket> };
+  // The caller edits private copies of changed records. Each batch takes a stable view of the two maps.
+  sessionBatch() {
+    const latest = Number(this.statement('SELECT coalesce(max(seq),0) AS seq FROM session_changes').get()!.seq);
+    if (!this.collection) {
+      this.collection = {
+        seq: latest,
+        threads: new Map(this.sessionThreads().map(row => [row.id, row])),
+        tickets: new Map(this.sessionTickets().filter(row => !row.consumed).map(row => [row.taskId, row])),
+      };
+    } else if (latest !== this.collection.seq) {
+      const { threads, tickets, seq } = this.collection;
+      const changes = this.statement(`SELECT c.source, c.identity, coalesce(t.data, s.data) AS data
+        FROM session_changes c
+        LEFT JOIN session_threads t ON c.source='session_threads' AND t.id=c.identity
+        LEFT JOIN session_tickets s ON c.source='session_tickets' AND s.task_id=c.identity
+        WHERE c.seq>? AND c.seq<=? ORDER BY coalesce(t.rowid,s.rowid)`).all(seq, latest);
+      for (const change of changes) {
+        const id = String(change.identity), row = change.data && JSON.parse(change.data as string);
+        if (change.source === 'session_threads') {
+          if (row) threads.set(id, row); else threads.delete(id);
+        } else if (row && !row.consumed) tickets.set(id, row);
+        else tickets.delete(id);
+      }
+      this.collection.seq = latest;
+    }
+    return { threads: new Map(this.collection.threads), tickets: new Map(this.collection.tickets) };
+  }
+  // The triage results revision already tracks every change to a ticket's launched identity.
+  private launches?: { revision: number; jobs: Pick<Job, 'id' | 'taskId' | 'state' | 'reason'>[] };
+  ticketLaunches() {
+    const revision = this.statusRevisions().triageResults ?? 0;
+    if (this.launches?.revision !== revision) {
+      const jobs = this.statement(`SELECT id, json_extract(data,'$.taskId') AS taskId, state, json_extract(data,'$.reason') AS reason
+        FROM jobs WHERE (${statusJobs.tickets}) = 1 ORDER BY rowid`).all() as Pick<Job, 'id' | 'taskId' | 'state' | 'reason'>[];
+      this.launches = { revision, jobs };
+    }
+    return this.launches.jobs;
+  }
+  sessionThreads(exclusionsOnly = false): SessionThread[] {
+    const filter = exclusionsOnly ? `WHERE (${excludedSession}) = 1` : '';
+    return this.statement(`SELECT data FROM session_threads ${filter} ORDER BY rowid`).all().map(r => JSON.parse(r.data as string));
+  }
   sessionThread(id: string): SessionThread | undefined { const row = this.statement('SELECT data FROM session_threads WHERE id=?').get(id); return row ? JSON.parse(row.data as string) : undefined; }
   saveSessionThread(thread: SessionThread) { this.statement('INSERT INTO session_threads VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data WHERE data != excluded.data').run(thread.id, JSON.stringify(thread)); }
   sessionTickets(visible = false): SessionTicket[] { return this.statement(visible

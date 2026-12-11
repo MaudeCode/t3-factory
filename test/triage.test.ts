@@ -1225,7 +1225,7 @@ test('the Triage page gets each promoted ticket from the target projection, star
   const events = [{ id: 7, time: '2026-01-01T00:00:00Z', kind: 'triage', jobId: null, text: 'TALIN-5 promoted to TAL-100', data }, { id: 5, time: '2026-01-01T00:00:00Z', kind: 'triage', jobId: null, text: 'TALIN-9 needs the owner', data: other }];
   let jobs: { taskId: string; state: string; reason?: string }[] = [];
   let plans: { state: string; target?: { id: string } }[] = [];
-  const store = { get: (key: string) => key === 'triagePromoted' ? JSON.stringify(found) : null, events: () => events, jobSummaries: () => jobs, plans: () => plans };
+  const store = { get: (key: string) => key === 'triagePromoted' ? JSON.stringify(found) : null, events: () => events, ticketLaunches: () => jobs, plans: () => plans };
   const results = (c: typeof f.c) => triageResults(c, store as never) as (typeof events[number] & { promotedTicket?: { key: string; unavailable: string | null; listed: boolean } })[];
   assert.deepEqual(results(f.c).map(r => [r.id, r.promotedTicket?.key, r.promotedTicket?.unavailable, r.promotedTicket?.listed]), [[7, 'TAL-100', null, true], [5, undefined, undefined, undefined]]);
   jobs = [{ taskId: created.id, state: 'dispatching' }];

@@ -167,6 +167,30 @@ test('metadata presence checks use the key index and distinguish the empty senti
   assert.equal(store.hasValue('catalog'), true);
 });
 
+test('session collection reads changes by position and excludes only live or archived review sources', t => {
+  const dir = fixture(t), store = new Store(dir), writer = new Store(dir);
+  t.after(() => { writer.close(); store.close(); });
+  writer.save(job('ticket'));
+  writer.save({ ...job('live'), kind: 'discovery' });
+  writer.archiveJob({ ...job('history'), kind: 'upstream' });
+  writer.db.exec("INSERT INTO job_sources VALUES('stale','upstream','removed')");
+  const prepared = t.mock.method(store.db, 'prepare');
+  assert.deepEqual(store.jobSources(true).map(j => j.threadId).sort(), ['thread-history', 'thread-live']);
+  writer.save({ ...job('live'), threadId: 'changed' });
+  assert.deepEqual(store.jobSources(true).map(j => j.threadId), ['thread-history']);
+  for (let i = 0; i < 100; i++) writer.saveSessionThread({ id: String(i), title: 'old', projectId: 'p', createdAt: 'at', pending: [] });
+  const before = store.sessionBatch();
+  writer.saveSessionThread({ ...before.threads.get('1')!, title: 'new' });
+  writer.db.exec("DELETE FROM session_threads WHERE id='2'");
+  const after = store.sessionBatch();
+  assert.equal(before.threads.get('1')!.title, 'old');
+  assert.equal(after.threads.get('1')!.title, 'new');
+  assert.equal(after.threads.size, 99);
+  const sql = prepared.mock.calls.map(call => call.arguments[0]).find(sql => sql.includes('FROM session_changes c'))!;
+  assert.equal(store.db.prepare(sql).all(100, 102).length, 2);
+  assert.match(store.db.prepare('EXPLAIN QUERY PLAN ' + sql).all(100, 102).map(r => r.detail).join(' '), /SEARCH c USING INTEGER PRIMARY KEY/);
+});
+
 test('request recovery uses indexed matches in stored order', t => {
   const store = new Store(fixture(t));
   t.after(() => store.close());

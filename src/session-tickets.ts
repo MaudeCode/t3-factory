@@ -131,9 +131,10 @@ async function toolTicketId(runtime: Runtime, threadId: string, itemId: string) 
 
 // A Factory start counts once T3 has the thread; a dispatch that was only prepared, or whose outcome is unknown, does not.
 export const launched = (job: Pick<Job, 'state' | 'reason'>) => job.state !== 'dispatching' || job.reason === 'T3 accepted dispatch';
-// Status sections share a single job array within a reading. New readings get a new array.
-const launchIndexes = new WeakMap<readonly Job[], Map<string, string>>();
-function firstLaunches(jobs: readonly Job[]) {
+// The Store replaces the launch projection when ticket ownership changes.
+type Launch = Pick<Job, 'id' | 'taskId' | 'state' | 'reason'>;
+const launchIndexes = new WeakMap<readonly Launch[], Map<string, string>>();
+function firstLaunches(jobs: readonly Launch[]) {
   const previous = launchIndexes.get(jobs);
   if (previous) return previous;
   const starts = new Map<string, string>();
@@ -146,8 +147,8 @@ function firstLaunches(jobs: readonly Job[]) {
 }
 // A ticket the start lists no longer offer: a run launched for it, or it waits as the target of a queued run or a chain.
 // A queued run or chain that is cancelled lists the ticket again.
-export function startedTickets(store: Pick<Store, 'jobSummaries' | 'plans'>) {
-  const starts = firstLaunches(store.jobSummaries('tickets')), targets = new Set(store.plans('active').flatMap(plan => plan.state === 'active' && plan.target ? [plan.target.id] : []));
+export function startedTickets(store: Pick<Store, 'ticketLaunches' | 'plans'>) {
+  const starts = firstLaunches(store.ticketLaunches()), targets = new Set(store.plans('active').flatMap(plan => plan.state === 'active' && plan.target ? [plan.target.id] : []));
   return (taskId: string) => targets.has(taskId) || starts.has(taskId);
 }
 
@@ -256,14 +257,12 @@ export function refreshTicket(row: SessionTicket, task: Ticket, project: Pick<Ca
 export async function collectSessionTickets(c: Config, store: Store, t3: Runtime, tracker: Tracker, budget: Budget = {}): Promise<boolean> {
   const limits = { reads: 8, lookups: 10, refreshes: 10, ...budget };
   const now = Date.now(), at = new Date(now).toISOString(), errors: SessionTicketsFailure[] = [];
-  // Each table is read once per batch. Every save goes through these helpers, so later steps see earlier writes.
-  const threads = new Map(store.sessionThreads().map(rec => [rec.id, rec]));
-  const tickets = new Map(store.sessionTickets().map(row => [row.taskId, row]));
+  const { threads, tickets } = store.sessionBatch();
   const saveThread = (rec: SessionThread) => { store.saveSessionThread(rec); threads.set(rec.id, rec); };
   const saveTicket = (row: SessionTicket) => { tickets.set(row.taskId, store.saveSessionTicket(row)); };
   // A point read after a wait, for rows another writer may have dismissed or invalidated meanwhile.
   const reread = (taskId: string) => { const row = store.sessionTicket(taskId)!; tickets.set(taskId, row); return row; };
-  let includeSource = sessionSourceFilter(store.jobSources(), [...threads.values()]);
+  let includeSource = sessionSourceFilter(store.jobSources(true), [...threads.values()]);
   let more = false;
   let listed: Set<string> | undefined;
   // Once a tracker step meets an outage, the batch's remaining tracker reads would fail the same way; they wait for the next batch.
@@ -273,13 +272,15 @@ export async function collectSessionTickets(c: Config, store: Store, t3: Runtime
     let reads = 0;
     const sessions = (await backgroundRead(() => t3.sessions())).filter(session => includeSource(session.id, session.title)).toSorted(recentFirst);
     listed = new Set(sessions.map(s => s.id));
+    let examined = 0;
     for (const session of sessions) {
-      await backgroundCheckpoint();
+      if (++examined % 64 === 0) await backgroundCheckpoint();
       const stored = threads.get(session.id);
       const replay = stored?.reportVersion !== REPORT_VERSION;
       if (!replay && stored.upstreamReview !== undefined && !stored.backfill && stored.updatedAt === session.updatedAt) continue;
       if (stored?.retryAfter && Date.parse(stored.retryAfter) > now) continue;
       if (reads++ >= limits.reads) { more = true; break; }
+      await backgroundCheckpoint();
       // The scan edits its own copy; the map changes only when the copy is saved.
       const rec: SessionThread = { ...(stored ? structuredClone(stored) : { id: session.id, pending: [] }), projectId: session.projectId, title: session.title, createdAt: session.createdAt };
       if (replay) {
@@ -296,7 +297,7 @@ export async function collectSessionTickets(c: Config, store: Store, t3: Runtime
       if (rec.backfill) more = true;
     }
   } catch (error) { errors.push({ step: 'list', cause: safeError(error) }); }
-  includeSource = sessionSourceFilter(store.jobSources(), [...threads.values()]);
+  includeSource = sessionSourceFilter(store.jobSources(true), [...threads.values()]);
   let cat: Catalog | undefined;
   let imported: { catalog: Catalog; revision: number | undefined; records: Promise<Map<string, Ticket>> } | undefined;
   const imports = (catalog: Catalog) => {
@@ -323,7 +324,8 @@ export async function collectSessionTickets(c: Config, store: Store, t3: Runtime
     try { cat = await catalog(c, store, tracker); } catch (error) { fail({ step: 'catalog', cause: safeError(error) }); }
   }
   let lookups = 0, refreshedCatalog = false;
-  confirm: for (const rec of cat ? due : []) {
+  confirm: for (const pending of cat ? due : []) {
+    const rec = structuredClone(pending);
     for (const ref of [...rec.pending]) {
       await backgroundCheckpoint();
       if (ref.retryAfter && Date.parse(ref.retryAfter) > now) continue;
@@ -337,7 +339,7 @@ export async function collectSessionTickets(c: Config, store: Store, t3: Runtime
         // Creation evidence: the ticket came into being during this session, no later than the report.
         if (task && created >= Date.parse(rec.createdAt) - CLOCK_SKEW_MS && created <= Date.parse(ref.at) + CLOCK_SKEW_MS) {
           const project = cat!.projects[task.projectId];
-          const existing = tickets.get(task.id);
+          const existing = store.sessionTicket(task.id);
           const row: SessionTicket = existing ?? { taskId: task.id, projectId: task.projectId, key: `${project.slug}-${task.number}`, number: task.number, title: task.title, priority: task.priority, status: task.status, labels: [], createdAt: task.createdAt, firstSeenAt: at, refreshedAt: at, sources: [] };
           const changed = revision !== tracker.revision;
           refreshTicket(row, task, project, { at, now, changed });
@@ -411,10 +413,13 @@ export async function collectSessionTickets(c: Config, store: Store, t3: Runtime
   }
   if (!down && stale.length > limits.refreshes) more = true;
   // The first launched job per ticket, in creation order.
-  const starts = firstLaunches(store.jobSummaries('tickets'));
+  const starts = firstLaunches(store.ticketLaunches());
   for (const row of [...tickets.values()].filter(r => !r.consumed)) {
     const jobId = starts.get(row.taskId);
-    if (jobId) { row.consumed = { jobId, at }; saveTicket(row); }
+    if (jobId) {
+      const current = store.sessionTicket(row.taskId);
+      if (current && !current.consumed) saveTicket({ ...current, consumed: { jobId, at } });
+    }
   }
   if (errors.length) recordSessionTicketsFailure(store, errors);
   else {
@@ -492,7 +497,7 @@ export const projectUnavailable = (project: Project | undefined) => !project ? '
 // The list as the page shows it: actionable, not dismissed, not consumed by a confirmed Factory start, in priority order.
 export function sessionTicketStatus(c: Config, store: Store) {
   const started = startedTickets(store), cat = JSON.parse(store.get('sessionCatalog') ?? 'null') as Catalog | null;
-  const includeSource = sessionSourceFilter(store.jobSources(), store.sessionThreads());
+  const includeSource = sessionSourceFilter(store.jobSources(true), store.sessionThreads(true));
   const rows = store.sessionTickets(true).filter(r => !started(r.taskId)).flatMap(r => {
     const bySession = new Map<string, SessionSource>();
     for (const source of r.sources) {

@@ -1132,8 +1132,7 @@ test('the collection notice names each problem once, in plain words, with its af
   ]);
 });
 
-// Each table is read once per batch; the idle batch reads no session row by ID and no whole jobs table.
-test('an idle batch reads each session table once and no row by ID or whole jobs table', async t => {
+test('an idle batch reads no session history or job payloads and picks up cross-connection changes', async t => {
   const f = collectorFixture(t);
   f.tasks.push(task('task-7', 7));
   for (const id of ['s1', 's2', 's3']) {
@@ -1142,12 +1141,21 @@ test('an idle batch reads each session table once and no row by ID or whole jobs
   }
   await f.drain();
   assert.deepEqual(f.keys(), ['FIX-7']);
+  const writer = new Store(f.c.stateDir);
+  t.after(() => writer.close());
   const reads = Object.fromEntries((['sessionThreads', 'sessionThread', 'sessionTickets', 'sessionTicket', 'jobs', 'jobSummaries'] as const).map(name => [name, t.mock.method(f.store, name)]));
   assert.equal(await f.collect(), false);
   assert.deepEqual(Object.fromEntries(Object.entries(reads).map(([name, spy]) => [name, spy.mock.callCount()])),
-    { sessionThreads: 1, sessionThread: 0, sessionTickets: 1, sessionTicket: 0, jobs: 0, jobSummaries: 1 });
-  assert.deepEqual(reads.jobSummaries!.mock.calls[0]!.arguments, ['tickets'], 'the consumed check reads only ticket jobs');
+    { sessionThreads: 0, sessionThread: 0, sessionTickets: 0, sessionTicket: 0, jobs: 0, jobSummaries: 0 });
   assert.deepEqual(f.keys(), ['FIX-7'], 'the idle batch keeps the list');
+  const row = writer.sessionTicket('task-7')!;
+  writer.saveSessionTicket({ ...row, refreshAfter: new Date(0).toISOString() });
+  f.tasks[0].title = 'Updated after reconnect';
+  await f.collect();
+  assert.equal(writer.sessionTicket('task-7')?.title, 'Updated after reconnect');
+  writer.saveSessionTicket({ ...row, dismissedAt: AT.reported });
+  await f.collect();
+  assert.deepEqual(f.keys(), []);
 });
 
 test('a ticket confirmed in a batch is consumed by its launched job in the same batch, and a prepared or unknown dispatch does not consume', async t => {
@@ -1170,7 +1178,7 @@ test('a ticket confirmed in a batch is consumed by its launched job in the same 
     ...job('fixture', i, 'T3 accepted dispatch'),
     get taskId() { reads++; return 'ticket-' + i; },
   }));
-  const started = startedTickets({ jobSummaries: () => jobs, plans: () => [] });
+  const started = startedTickets({ ticketLaunches: () => jobs, plans: () => [] });
   for (let i = 0; i < jobs.length; i++) assert.equal(started('ticket-' + i), true);
   assert.equal(reads, jobs.length, 'read each launch identity once for the whole list');
 });
