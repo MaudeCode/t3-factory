@@ -99,6 +99,22 @@ for (const [name, engine] of [["Chromium", chromium], ["WebKit", webkit]]) {
         await working.waitFor();
         assert(await working.getByRole("button", { name: "Show fewer" }).isVisible());
       }],
+      ["Storage restores ordinary navigation but honors a run's cleanup query", "cleanup", "cleanupTests", 382, async page => {
+        const visit = path => page.evaluate(async path => (await import("/web/lib/router.js")).navigate(path), path);
+        const inUse = page.getByRole("radio", { name: /^In use/ });
+        const rows = page.locator(".cleanup-row");
+        await inUse.click();
+        await page.waitForFunction(() => document.querySelectorAll(".cleanup-row").length === 1);
+        for (const path of ["/cleanup", "/cleanup?query=job-6"]) {
+          await visit("/controls");
+          await page.getByRole("heading", { name: "Controls" }).waitFor();
+          await visit(path);
+          await rows.first().waitFor();
+          assert.equal(await rows.count(), 1);
+          if (path === "/cleanup") assert.equal(await inUse.getAttribute("aria-checked"), "true");
+          else assert.equal(await rows.locator(".cleanup-open").getAttribute("aria-label"), "Details /workspace/worktrees/example-6");
+        }
+      }],
       ["switching tabs from a run restores its filtered list and row", "runs", "runsTests", 382, async page => {
         const address = "/runs?state=all&q=APP-&projects=p";
         await page.evaluate(path => runsTests.show(path), address);

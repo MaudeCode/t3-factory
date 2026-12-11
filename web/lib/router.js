@@ -87,8 +87,8 @@ export const search = signal(globalThis.location?.search ?? "");
 // The shell clears these on sign-out. Switching tabs still mounts only one data consumer.
 const views = new Map(), tabs = new Map();
 export function forgetViews() { views.clear(); tabs.clear(); panelOrigin = undefined; }
-export function useViewState(key, initial) {
-  const [value, set] = useState(() => views.has(key) ? views.get(key) : initial);
+export function useViewState(key, initial, { restore = true } = {}) {
+  const [value, set] = useState(() => restore && views.has(key) ? views.get(key) : initial);
   useLayoutEffect(() => { views.set(key, value); }, [key, value]);
   return [value, set];
 }

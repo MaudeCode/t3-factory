@@ -114,7 +114,11 @@ function CleanupRow({ item, selecting, selected, onSelect, onRemove, refreshing 
 
 export function Cleanup() {
   const [snapshot, setData] = useState(null), [error, setError] = useState(""), [loading, setLoading] = useState(false);
-  const [filters, setFilters] = useViewState("storage.filters", { query: new URLSearchParams(location.search).get("query") ?? "", repository: "", ownership: "", view: "present", sort: "action" });
+  // Cleanup review names a job. A previous repository, owner or view could hide its worktree.
+  const query = new URLSearchParams(location.search).get("query");
+  const [filters, setFilters] = useViewState("storage.filters", {
+    query: query ?? "", repository: "", ownership: "", view: "present", sort: "action",
+  }, { restore: query === null });
   const [selecting, setSelecting] = useState(false), [selected, setSelected] = useState([]), [revision, setRevision] = useState(0), [preparing, setPreparing] = useState(false);
   const batchRead = useRef(), generation = useRef(0), wasRunning = useRef(false), rescan = useRef(false), scope = useRef("");
   const ops = operations.value.filter(op => op.kind === "cleanup"), running = ops.some(op => ["queued", "running"].includes(op.state));
