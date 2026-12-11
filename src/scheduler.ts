@@ -4,7 +4,7 @@ import { inboxes, triageDoctor, type TriageRow } from './triage.ts';
 import { inspectWorkspace, removeWorkspace, processWorkspaces, reapOrphans, dirtyEntries, canonicalPath, worktrees, availableBytes } from './workspace.ts';
 // Cleanup builds on this module; the cycle is safe because neither module calls the other while loading.
 import { reclaimUnusedWorkspace } from './cleanup.ts';
-import { formatBytes } from '../web/lib/format.js';
+import { formatBytes, githubRepoPattern } from '../web/lib/format.js';
 import { readFileSync, existsSync, writeFileSync, renameSync, statSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join, sep } from 'node:path';
@@ -253,8 +253,8 @@ export async function pendingRepairs(c: Config, store: Store, jobs: RepairJobs, 
 function pullRequestRef(url: string) {
   const parsed = new URL(url);
   if (parsed.origin !== 'https://github.com' || parsed.username || parsed.password) return;
-  const match = /^\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/i.exec(parsed.pathname);
-  if (match) return { repo: match[1].toLowerCase(), number: match[2] };
+  const match = /^\/([^/]+\/[^/]+)\/pull\/(\d+)$/i.exec(parsed.pathname);
+  if (match && githubRepoPattern.test(match[1])) return { repo: match[1].toLowerCase(), number: match[2] };
 }
 async function readMergedPullRequest(project: Project, ref: ReturnType<typeof pullRequestRef>, allowSupporting = false) {
   const primary = ref?.repo === project.githubRepo.toLowerCase();
@@ -1268,7 +1268,7 @@ export function dispatchPreview(result: Decision, ticket?: string): Decision {
 
 export async function cycle(c: Config, store: Store, options: CycleOptions = {}, clients: Clients = {}): Promise<Decision> {
   if (options.provider && (!options.manual || options.model && options.model !== 'auto')) throw new Error('A provider choice requires manual automatic model selection');
-  if (options.upstream && (!options.manual || !/^[\w.-]+\/[\w.-]+$/.test(options.upstream) || options.ticket || options.chain)) throw new Error('An upstream review requires a specific manual repository and no ticket options');
+  if (options.upstream && (!options.manual || !githubRepoPattern.test(options.upstream) || options.ticket || options.chain)) throw new Error('An upstream review requires a specific manual repository and no ticket options');
   if (options.epic && (!options.manual || options.ticket || options.chain || options.upstream)) throw new Error('An Epic start requires a manual request and no ticket, chain or upstream options');
   const preview = options.manual && options.dryRun;
   clients = { ...clients, decide: preview ? returnDecision : clients.decide ?? store.decisionRecorder({ workKind: clients.workKind ?? 'tickets', providerDriver: clients.providerDriver, manual: options.manual }) };

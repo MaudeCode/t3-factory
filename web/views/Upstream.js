@@ -1,6 +1,6 @@
 import { html, useState } from "../lib/h.js";
 import { config, statusSection, jobs, actions, operations, pendingReview } from "../lib/store.js";
-import { until, byNewest, repoLink, releaseLink, span } from "../lib/format.js";
+import { until, byNewest, githubRepoPattern, repoLink, releaseLink, span } from "../lib/format.js";
 import { Button, Field, Input, Select, Toggle, Range, Tag, Empty, Link, Dialog, Section, Page, RowBody, Icon, RelativeTime } from "../ui/index.js";
 import { requestStart, RunGroup, Operations, SectionSwitch } from "./Deck.js";
 import { follow } from "../lib/router.js";
@@ -19,7 +19,7 @@ function WatchDialog({ edit, onClose }) {
   const [entry, setEntry] = useState(edit?.entry ?? blank);
   const patch = (k) => (v) => setEntry((e) => ({ ...e, [k]: v }));
   const custom = entry.checkMinutes != null;
-  const valid = entry.name.trim() && /^[\w.-]+\/[\w.-]+$/.test(entry.repo.trim()) && entry.firstBase.trim();
+  const valid = entry.name.trim() && githubRepoPattern.test(entry.repo.trim()) && entry.firstBase.trim();
   const save = () => {
     const next = { ...entry, name: entry.name.trim(), repo: entry.repo.trim().toLowerCase(), firstBase: entry.firstBase.trim() };
     if (!custom) delete next.checkMinutes;

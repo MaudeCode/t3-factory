@@ -1,4 +1,4 @@
-import { cleanupOperationState } from '../web/lib/format.js';
+import { cleanupOperationState, githubRepoPattern } from '../web/lib/format.js';
 import { readOperation, saveOperation, type Operation } from './operations.ts';
 import { cleanupRequestSchema } from './cleanup.ts';
 import {
@@ -73,7 +73,7 @@ const dispatchSchema = z
     provider: dispatchProviderSchema.optional(),
     chain: z.enum(["first", "all"]).optional(),
     ticketKeyRevision: z.string().min(1).optional(),
-    upstream: z.string().trim().regex(/^[\w.-]+\/[\w.-]+$/).transform(repo => repo.toLowerCase()).optional(),
+    upstream: z.string().trim().regex(githubRepoPattern).transform(repo => repo.toLowerCase()).optional(),
     epic: z.string().regex(/^\w[\w-]{0,63}$/).optional(),
     // Set by POST /api/tickets/:key/reconcile, which names the ticket in its address.
     reconcile: z.literal(true).optional(),

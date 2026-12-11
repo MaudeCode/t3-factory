@@ -4,6 +4,7 @@
 // and the scheduler refuses them when that is inside an unfinished run's worktree (`refuseRunCaller`), so runs cannot lift limits for work they queue.
 // It sends the directory with an Epic too, and the scheduler refuses an Epic (but not its dry run) from inside an unfinished upstream review's worktree,
 // so Epics an upstream review files wait for the owner to start them.
+import { githubRepoPattern } from '../web/lib/format.js';
 import { createInterface } from 'node:readline';
 import type { IncomingHttpHeaders } from 'node:http';
 import { z } from 'zod';
@@ -21,7 +22,7 @@ const dispatchDescription = 'Queue factory work now: one ticket (optionally with
 const agentDispatchInput = z.object({
   ticket: z.string().regex(/^[A-Za-z0-9]{1,32}-\d{1,9}$/).optional(),
   epic: id.optional(),
-  upstream: z.string().regex(/^[\w.-]+\/[\w.-]+$/).optional().describe('owner/repo'),
+  upstream: z.string().regex(githubRepoPattern).optional().describe('owner/repo'),
   chain: z.enum(['first', 'all']).optional().describe('With ticket: start its first blocker, or run the whole chain'),
   dryRun: z.boolean().optional(),
 }).strict();

@@ -1,3 +1,4 @@
+import { githubRepoPattern } from '../web/lib/format.js';
 import type { CleanupRequest } from './cleanup.ts';
 import { overridableLimits, dispatchProviderSchema, type DispatchProvider, type OverrideLimits } from './config.ts';
 // The running scheduler answers commands over a Unix socket in its state directory, so the CLI and
@@ -105,7 +106,7 @@ export function dispatchOptions(args: string[]): { manual: true; requestId?: str
     else if (args[i] === '--reconcile') { options.reconcile = args[++i]?.toUpperCase(); if (!/^[A-Z0-9]+-\d+$/.test(options.reconcile ?? '')) throw new Error('--reconcile requires a ticket key'); }
     else if (args[i] === '--upstream') {
       const value = args[++i];
-      if (!/^[\w.-]+\/[\w.-]+$/.test(value ?? '')) throw new Error('--upstream requires owner/repo');
+      if (!githubRepoPattern.test(value ?? '')) throw new Error('--upstream requires owner/repo');
       options.upstream = value.toLowerCase();
     } else if (args[i] === '--epic') {
       const value = args[++i];
