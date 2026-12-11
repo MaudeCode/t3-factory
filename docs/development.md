@@ -22,6 +22,8 @@ Ordinary shell and provider fallback reads share an unfinished request even afte
 
 Opening a Store upgrades the job-source index trigger in a transaction. Saving a job after its kind or thread changes updates the indexed source used by Session tickets. The store test opens a database with the legacy trigger, and the workspace-cleanup fixture verifies that an ownership change during command stop records the specific refusal.
 
+Settings catalog reads use the scheduler control socket. The optional catalog field on health requests allows an older scheduler to return ordinary health and the web process to use the standalone reader safely. Concurrent settings reads share only unfinished tracker work in the same client, connection and credential generation.
+
 ## Source layout
 
 | File or directory | Responsibility |

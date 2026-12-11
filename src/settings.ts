@@ -1,6 +1,9 @@
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { applyEdits, modify, parse } from 'jsonc-parser';
-import { configSchema, loadConfig, defaultConfigPath, SUPPORTED_PROVIDERS, type Config, type ProviderConfigKey } from './config.ts';
+import type { Tracker } from './tracker.ts';
+import type { Runtime } from './runtime.ts';
+import { repoFromDescription } from '../web/lib/format.js';
+import { configSchema, SUPPORTED_DRIVERS, loadConfig, defaultConfigPath, SUPPORTED_PROVIDERS, type Config, type ProviderConfigKey } from './config.ts';
 import { legacyConfigKeys } from './migration.ts';
 
 const formattingOptions = { insertSpaces: true, tabSize: 2 };
@@ -58,4 +61,37 @@ export function saveSettings(input: unknown, file = process.env.T3_FACTORY_CONFI
   if (JSON.stringify(loadConfig(file)) !== JSON.stringify(previous)) throw new Error('Settings changed while saving. Reload before saving.');
   replace(file, text);
   return next;
+}
+
+export async function modelCatalog(runtime: Runtime) {
+  const providers = await runtime.providers();
+  return { providers: providers.filter(p => (SUPPORTED_DRIVERS as readonly string[]).includes(p.driver))
+    .map(({ instanceId, driver, status, enabled, installed, models }) => ({ instanceId, driver, status, enabled, installed, models })) };
+}
+
+async function trackerCatalog(tracker: Tracker) {
+  const workspaces = await tracker.workspaces();
+  const projects = await tracker.projects(true);
+  const labels = await tracker.labels(projects);
+  const columns = await Promise.all(projects.map(async p => [p.id, await tracker.columns(p.id)] as const));
+  return {
+    name: tracker.name, workspaces, labels, columns: Object.fromEntries(columns),
+    projects: projects.map(({ id, workspaceId, name, slug, description }) => ({ id, workspaceId, name, slug, githubRepo: repoFromDescription(description) })),
+  };
+}
+
+const catalogs = new WeakMap<Tracker, { key?: string; pending: ReturnType<typeof trackerCatalog> }>();
+export async function sourceCatalog(runtime: Runtime, tracker: Tracker) {
+  const projects = runtime.peekSnapshot()?.projects ?? await runtime.projects();
+  const key = tracker.catalogKey;
+  let entry = catalogs.get(tracker);
+  if (!entry || entry.key !== key) {
+    entry = { key, pending: trackerCatalog(tracker) };
+    catalogs.set(tracker, entry);
+    const clear = () => { if (catalogs.get(tracker) === entry) catalogs.delete(tracker); };
+    void entry.pending.then(clear, clear);
+  }
+  const data = await entry.pending;
+  if (tracker.catalogKey !== key) throw new Error('Catalog changed during the read. Refresh settings.');
+  return { runtime: projects.map(({ id, title, workspaceRoot }) => ({ id, title, workspaceRoot })), tracker: data };
 }
