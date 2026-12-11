@@ -86,6 +86,40 @@ test('a factory run cannot override from its worktree, symlinked paths included'
   assert.equal(await refusal([job('old', 'dismissed', owner)], new Error('not read')), undefined, 'finished runs do not hold their worktree');
 });
 
+test('an upstream review cannot queue an Epic from its worktree; dry runs, other runs and the owner can', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-mcp-epic-')), review = join(root, 'review'), link = join(root, 'link'), fix = join(root, 'fix'), owner = join(root, 'owner');
+  mkdirSync(join(review, 'src'), { recursive: true }); mkdirSync(fix); mkdirSync(owner); symlinkSync(review, link);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const job = (id: string, kind: Job['kind'], worktreePath?: string) => ({ id, kind, threadId: `thread-${id}`, state: 'running', ...worktreePath ? { thread: { worktreePath } } : {} }) as Job;
+  // A ticket run whose worktree is not known yet must not refuse anyone's Epic.
+  const { dir, seen } = await scheduler(t, [job('review', 'upstream', link), job('fix', 'ticket', fix), job('new', 'ticket')]);
+  const dispatchFrom = (cwd: string, args: Record<string, unknown>) => { t.mock.method(process, 'cwd', () => cwd); return call(dir, 'dispatch', args); };
+
+  for (const cwd of [review, join(link, 'src')]) {
+    const refused = await dispatchFrom(cwd, { epic: 'epic-1' });
+    assert.equal(refused.result.isError, true);
+    assert.match(refused.result.content[0].text, /Upstream reviews cannot queue an Epic: the caller is inside run review's worktree/);
+  }
+  // An empty model adds no --model, but the request is still the owner's and keeps the override rule.
+  const emptyModel = await dispatchFrom(fix, { ticket: 'fix-7', model: '' });
+  assert.equal(emptyModel.result.isError, true);
+  assert.match(emptyModel.result.content[0].text, /Factory runs cannot override limits or choose a model or provider: the caller is inside run fix's worktree/);
+  assert.equal(seen.length, 0, 'a refused Epic or owner request queues nothing');
+  for (const [cwd, args] of [[review, { epic: 'epic-1', dryRun: true }], [fix, { epic: 'epic-1' }], [owner, { epic: 'epic-1' }], [review, { ticket: 'fix-7' }]] as const) {
+    const ok = await dispatchFrom(cwd, args);
+    assert.equal(ok.result.isError, undefined, ok.result.content[0].text);
+  }
+  assert.deepEqual(seen, [
+    { type: 'dispatch', callerCwd: review, options: { manual: true, agent: true, epic: 'epic-1', dryRun: true } },
+    { type: 'dispatch', callerCwd: fix, options: { manual: true, agent: true, epic: 'epic-1' } },
+    { type: 'dispatch', callerCwd: owner, options: { manual: true, agent: true, epic: 'epic-1' } },
+    { type: 'dispatch', options: { manual: true, agent: true, ticket: 'FIX-7' } },
+  ]);
+  const epic = { type: 'dispatch' as const, callerCwd: owner, options: { manual: true, agent: true, epic: 'epic-1' } };
+  assert.match(((await refuseRunCaller(epic, [job('pending', 'upstream')], async () => []))?.data as { message: string } | undefined)?.message ?? '',
+    /Upstream reviews cannot queue an Epic: run pending's worktree is not known yet/, 'an upstream run with an unknown worktree fails closed');
+});
+
 test('agent writes fail without a running scheduler instead of running locally', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'factory-mcp-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -343,7 +377,9 @@ test('Streamable HTTP legacy clients initialize and dispatch with agent limits',
   }
   const dispatched = await (await post(rpc(4, 'tools/call', { name: 'dispatch', arguments: { ticket: 'fix-7' } }), headers)).json();
   assert.deepEqual(JSON.parse(dispatched.result.content[0].text), { reason: 'dispatched' });
-  assert.deepEqual(seen, [{ type: 'dispatch', options: { manual: true, agent: true, ticket: 'FIX-7' } }]);
+  await post(rpc(6, 'tools/call', { name: 'dispatch', arguments: { epic: 'epic-1' } }), headers);
+  // The web server's working directory says nothing about the caller, so HTTP dispatches never send one.
+  assert.deepEqual(seen, [{ type: 'dispatch', options: { manual: true, agent: true, ticket: 'FIX-7' } }, { type: 'dispatch', options: { manual: true, agent: true, epic: 'epic-1' } }]);
 });
 
 test('current Streamable HTTP clients discover tools without an initialize handshake', async t => {
