@@ -591,6 +591,8 @@ export class Store {
       } else if (held && /^[a-z]+(-[a-z]+)*$/.test(stream.reason)) this.set(key, '');
     }
   }
+  // SQLite can check a stored text value's byte length without loading its overflow pages.
+  hasValue(key: string) { return !!this.statement('SELECT 1 FROM metadata WHERE key=? AND octet_length(value)>0').get(key); }
   get(key: string): string | null { return this.statement('SELECT value FROM metadata WHERE key=?').get(key)?.value as string ?? null; }
   set(key: string, value: string) { if (this.statement('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE metadata.value != excluded.value').run(key, value).changes && ADMISSION_KEYS.test(key)) this.revision++; }
   // Delete the keys under a prefix whose remainder is not in `keep`, in one statement.

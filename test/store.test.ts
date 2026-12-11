@@ -129,3 +129,16 @@ test('reopening a legacy job source trigger lets save update the indexed source'
   reopened.save({ ...job('live'), threadId: 'replacement', kind: 'discovery' });
   assert.deepEqual(reopened.jobSources().map(source => ({ ...source })), [{ kind: 'discovery', threadId: 'replacement' }]);
 });
+
+test('metadata presence checks use the key index and distinguish the empty sentinel', t => {
+  const store = new Store(fixture(t));
+  t.after(() => store.close());
+  const prepare = t.mock.method(store.db, 'prepare');
+  assert.equal(store.hasValue('catalog'), false);
+  const sql = prepare.mock.calls[0]!.arguments[0];
+  assert.match(String(store.db.prepare('EXPLAIN QUERY PLAN ' + sql).get('catalog')?.detail), /SEARCH metadata USING .*INDEX/);
+  store.set('catalog', '');
+  assert.equal(store.hasValue('catalog'), false);
+  store.set('catalog', 'x'.repeat(100_000));
+  assert.equal(store.hasValue('catalog'), true);
+});
