@@ -43,11 +43,15 @@ for (const [name, engine] of [["Chromium", chromium], ["WebKit", webkit]]) {
         await page.keyboard.press("Escape");
         await tooltip.waitFor({ state: "hidden" });
       }],
-      ["Controls content uses the available width", "start", "startTests", 1280, async page => {
-        await page.evaluate(() => startTests.show("/controls"));
-        const size = await page.locator(".content > main").evaluate(main =>
-          [main.clientWidth, main.querySelector(".page").getBoundingClientRect().width]);
-        assert(size[0] > 760 && Math.abs(size[1] - size[0]) < 1);
+      ["desktop pages fill the space beside the sidebar", "start", "startTests", 1920, async page => {
+        for (const path of ["/controls", "/", "/queue", "/sources", "/activity"]) {
+          await page.evaluate(path => startTests.show(path), path);
+          const sizes = await page.locator(".content > main").evaluate(main => {
+            const view = main.querySelector(".page, .now");
+            return [main.clientWidth, view.getBoundingClientRect().width];
+          });
+          assert(sizes[0] > 1480 && Math.abs(sizes[1] - sizes[0]) < 1, path + " uses " + sizes[1] + " of " + sizes[0] + "px");
+        }
       }],
       ["native dashboard leaves global controls to the Controls destination", "start", "startTests", 951, async page => {
         await page.evaluate(() => startTests.show("/"));
