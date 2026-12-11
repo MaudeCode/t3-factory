@@ -18,7 +18,7 @@ import { recoverOperation, runManualRequest } from './manual-request.ts';
 import { ReadContext, readPhase, waitFor, backgroundRead } from './read-context.ts';
 import { GitHub } from './github-client.ts';
 import { CowtailNotifier, cowtailSettings, type CowtailSettings } from './cowtail.ts';
-import { applySchedule } from './settings.ts';
+import { modelCatalog, sourceCatalog, applySchedule } from './settings.ts';
 import { admitTriage, inboxes, openReports, resolveReport, promotedTickets, triagePass, triageQueue, type Admission } from './triage.ts';
 import { triageVerifier } from './triage-sandbox.ts';
 
@@ -376,7 +376,13 @@ export class FactoryService {
   }
 
   private async handle(command: ControlCommand, receivedAt = new Date().toISOString()): Promise<ControlResult> {
-    if (command.type === 'health') return { code: 0, data: { ok: true, pid: process.pid, ...this.workStatus() } };
+    if (command.type === 'health') {
+      if (!command.catalog) return { code: 0, data: { ok: true, pid: process.pid, ...this.workStatus() } };
+      const c = this.configure(), runtime = this.runtime, settings = this.trackerSettings;
+      const data = command.catalog === 'sources' ? await sourceCatalog(runtime, await this.ensureTracker(c)) : await modelCatalog(runtime);
+      if (runtime !== this.runtime || settings !== this.trackerSettings) throw new Error('Settings changed during the catalog read. Refresh settings.');
+      return { code: 0, data };
+    }
     if (this.stopped) return { code: 1, data: { message: 'The scheduler is stopping' } };
     if (command.type === 'wake') { this.wake(command.reason ?? 'command'); return { code: 0, data: { ok: true } }; }
     if (command.type === 'triage-run') { this.forceTriage = true; this.triage(); return { code: 0, data: { queued: true } }; }

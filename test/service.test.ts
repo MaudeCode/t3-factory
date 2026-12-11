@@ -35,7 +35,7 @@ test('commands reach the running scheduler over its socket and fall back without
     assert.throws(() => commandFor(['dispatch', '--provider', 'other']), /Invalid option/);
     assert.throws(() => commandFor(['dispatch', '--provider', 'codex', '--model', 'sol']), /requires automatic model selection/);
     for (const bad of [[], ['quota']]) assert.throws(() => commandFor(['dispatch', '--override', ...bad]), /--override requires/);
-    assert.equal(commandFor(['model-catalog']), undefined);
+    assert.deepEqual(commandFor(['model-catalog']), { type: 'health', catalog: 'model-catalog' });
     assert.deepEqual(commandFor(['job-stop', 'j1']), { type: 'job-stop', jobId: 'j1' });
     assert.deepEqual(commandFor(['job-dismiss', 'j1', '--reset-ticket']), { type: 'job-dismiss', jobId: 'j1', resetTicket: true });
     assert.throws(() => commandFor(['job-dismiss', 'j1', '--force']), /Unknown job-dismiss argument/);
@@ -458,6 +458,39 @@ test('reconcile, cleanup, quota refresh, the pass tail and the source lanes read
   f.internal.wake('test'); clearTimeout(f.internal.timer);
   assert.deepEqual([...lanes.keys()], ['reconcile', 'upstream-sources', 'repair-sources']);
   await Promise.all(lanes.values());
+});
+
+test('settings requests share pending catalog reads and keep both workspaces', async t => {
+  const f = serviceFixture(t), hold = deferred(), entered = deferred();
+  const projects = ['a', 'b'].map(id => ({ id, name: id, slug: id, workspaceId: 'w-' + id, description: 'private' }));
+  const lists = t.mock.method(f.kanvil, 'projects', async (all?: boolean) => {
+    assert.equal(all, true);
+    entered.resolve(); await hold.promise;
+    return projects;
+  });
+  t.mock.method(f.kanvil, 'workspaces', async () => projects.map(p => ({ id: p.workspaceId, name: p.name })));
+  t.mock.method(f.kanvil, 'labels', async () => ['web']);
+  const workflows = t.mock.method(f.kanvil, 'columns', async () => []);
+  t.mock.method(f.t3, 'peekSnapshot', () => ({ runs: [], projects: [{ id: 'a', workspaceRoot: '/fixture', title: 'A', hidden: true }] }));
+  const read = (name: string) => {
+    const command = commandFor([name]);
+    assert.ok(command, 'web settings should reach the scheduler');
+    return f.internal.handle(command);
+  };
+  const first = read('sources');
+  await entered.promise;
+  const second = read('sources');
+  hold.resolve();
+  const [a, b] = await Promise.all([first, second]);
+  assert.deepEqual(a, b);
+  assert.deepEqual(a.data.runtime, [{ id: 'a', workspaceRoot: '/fixture', title: 'A' }]);
+  assert.deepEqual(Object.keys(a.data.tracker.columns), ['a', 'b']);
+  assert.equal('description' in a.data.tracker.projects[0], false);
+  assert.equal(lists.mock.callCount(), 1);
+  assert.equal(workflows.mock.callCount(), 2);
+  await read('sources');
+  assert.equal(lists.mock.callCount(), 2, 'explicit refresh gets a new reading');
+  assert.equal('usageLimits' in (await read('model-catalog')).data.providers[0], false);
 });
 
 test('manual caller checks read only active jobs and only for restricted commands', async t => {

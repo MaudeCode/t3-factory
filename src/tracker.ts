@@ -80,6 +80,7 @@ export interface Epics {
 export interface Tracker extends Partial<ChangeFeed>, Partial<Claims>, Partial<Epics> {
   /** The tracker's display name, for pickers and messages. */
   readonly name: string;
+  readonly catalogKey?: string;
   connect(signal?: AbortSignal): Promise<void>;
   close(): Promise<void>;
   workspaces(): Promise<{ id: string; name: string }[]>;

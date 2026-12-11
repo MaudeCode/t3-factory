@@ -1,18 +1,17 @@
 import { runManualRequest } from './manual-request.ts';
-import { repoFromDescription } from '../web/lib/format.js';
 import { manageCleanup, cleanupRequestSchema, readCleanupCatalog } from './cleanup.ts';
 import { readFileSync, existsSync, watch } from 'node:fs';
 import { join, dirname, basename } from 'node:path';
 import { parse } from 'jsonc-parser';
 import { setTimeout as delay } from 'node:timers/promises';
-import { loadConfig, defaultConfigPath, SUPPORTED_DRIVERS } from './config.ts';
+import { loadConfig, defaultConfigPath } from './config.ts';
 import { Store, jobLabel, planTickets } from './store.ts';
 import { cycle, log, safeError, stopJob, dismissDeletedJob, cancelPlan, dismissPlanTicket, setPlanOverrides, orderPlans, readStatus, readCachedStatus } from './scheduler.ts';
 import { FactoryService } from './service.ts';
 import { callControl, commandFor, dispatchOptions } from './control.ts';
 import { codexApprovalCommand } from './codex-approval.ts';
 import { dismissSessionTicket } from './session-tickets.ts';
-import { saveSettings, editConfig } from './settings.ts';
+import { saveSettings, editConfig, modelCatalog, sourceCatalog } from './settings.ts';
 import type { CycleOptions } from './scheduler.ts';
 import { z, ZodError } from 'zod';
 import { openRuntime, runtimePresentation, runtimeMilestones } from './runtime.ts';
@@ -66,7 +65,9 @@ if (command === 'web') {
   // Dispatches and stops go straight to the running scheduler; without one, the CLI does the work.
   const viaService = async (args: string[], input?: unknown) => {
     const command = args[0] === 'cleanup' ? { type: 'cleanup' as const, input: cleanupRequestSchema.parse(input), operator: args[1] } : commandFor(args);
-    return (command && await callControl(c.stateDir, command)) ?? runFactory(args, input);
+    const reply = command && await callControl(c.stateDir, command);
+    if (command?.type === 'health' && command.catalog && (reply?.data as { ok?: boolean })?.ok) return runFactory(args, input);
+    return reply ?? runFactory(args, input);
   };
   let inventoryRefresh: Promise<unknown> | undefined, inventoryError: string | undefined;
   let cachedStatus: ReturnType<typeof readCachedStatus> | undefined;
@@ -257,32 +258,14 @@ if (command === 'web') {
     if (!result.ok) throw new Error('Could not create a pairing link. Check that the web service is running.');
     console.log(JSON.stringify(await result.json()));
   } catch (e) { console.error(safeError(e)); process.exitCode = 1; }
-} else if (command === 'model-catalog') {
+} else if (command === 'model-catalog' || command === 'sources') {
+  const c = loadConfig(configPath), runtime = openRuntime(c);
+  const tracker = command === 'sources' ? openTracker(c) : undefined;
   try {
-    const providers = await openRuntime(loadConfig(configPath)).providers();
-    console.log(JSON.stringify({ providers: providers.filter(p => (SUPPORTED_DRIVERS as readonly string[]).includes(p.driver)).map(({ instanceId, driver, status, enabled, installed, models }) => ({ instanceId, driver, status, enabled, installed, models })) }));
+    if (tracker) await tracker.connect();
+    console.log(JSON.stringify(tracker ? await sourceCatalog(runtime, tracker) : await modelCatalog(runtime)));
   } catch (e) { console.error(safeError(e)); process.exitCode = 1; }
-} else if (command === 'sources') {
-  // Catalogs the settings pages pick from: T3 projects, Tracker projects with their columns and workspace labels, under the tracker's display name.
-  const c = loadConfig(configPath), tracker = openTracker(c);
-  try {
-    const runtime = await openRuntime(c).projects();
-    await tracker.connect();
-    const workspaces = await tracker.workspaces();
-    const projects = await tracker.projects(true);
-    const labels = await tracker.labels(projects);
-    const columns = await Promise.all(projects.map(async p => [p.id, await tracker.columns(p.id)] as const));
-    console.log(JSON.stringify({
-      runtime: runtime.map(({ id, title, workspaceRoot }) => ({ id, title, workspaceRoot })),
-      tracker: {
-        name: tracker.name,
-        workspaces,
-        projects: projects.map(p => ({ id: p.id, workspaceId: p.workspaceId, name: p.name, slug: p.slug, githubRepo: repoFromDescription(p.description) })),
-        columns: Object.fromEntries(columns),
-        labels: labels,
-      },
-    }));
-  } catch (e) { console.error(safeError(e)); process.exitCode = 1; } finally { await tracker.close().catch(() => {}); }
+  finally { await tracker?.close().catch(() => {}); }
 } else if (command === 'cowtail-test') {
   // The Settings test button: one push through the configured Cowtail source, whatever the per-event settings say.
   try {

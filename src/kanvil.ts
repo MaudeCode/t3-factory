@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createParser, type EventSourceMessage } from 'eventsource-parser';
 import { z } from 'zod';
 import { ticketStatuses } from './policy.ts';
@@ -48,7 +49,9 @@ export class Kanvil implements Tracker {
   get synchronized() { return this.watching && this.connected; }
   // A version the projection already holds skips revision, but can still have moved a ticket between Epics.
   private heldChanges = 0;
-  /** Moves with every ticket event and every reconnect: a reading built from the projection holds until it moves. */
+  get catalogKey() {
+    return this.connectionEpoch + ':' + createHash('sha256').update(process.env.KANVIL_API_KEY ?? '').digest('hex');
+  }
   get readingKey() { return `${this.connectionEpoch}:${this.revision}:${this.heldChanges}`; }
   private connected = false;
   private subscription?: Promise<void>;
@@ -141,7 +144,7 @@ export class Kanvil implements Tracker {
       if (workspaceId && projects.some(p => p.workspaceId !== workspaceId)) throw new Error('Kanvil project workspace mismatch');
       return projects;
     }));
-    return groups.flat().filter(p => !p.archivedAt).map(p => { this.projectWorkspaces.set(p.id, p.workspaceId); return { ...p, slug: p.key }; });
+    return groups.flat().filter(p => !p.archivedAt).map(p => { if (!all) this.projectWorkspaces.set(p.id, p.workspaceId); return { ...p, slug: p.key }; });
   }
   async columns(projectId: string) {
     const states = z.array(z.object({ category: z.enum(ticketStatuses), name: z.string(), position: z.number() })).parse(await this.request(`/projects/${encodeURIComponent(projectId)}/workflow`));

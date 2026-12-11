@@ -28,7 +28,7 @@ export type ControlCommand =
   | { type: 'ticket'; key: string; agent?: true }
   | { type: 'cleanup'; input: CleanupRequest; operator?: string }
   | { type: 'cleanup-cancel'; inspectionId: string }
-  | { type: 'health' };
+  | { type: 'health'; catalog?: 'sources' | 'model-catalog' };
 export type ControlResult = { code: number; data: unknown };
 export const controlPath = (stateDir: string) => join(stateDir, 'control.sock');
 
@@ -77,6 +77,8 @@ export function callControl(stateDir: string, command: ControlCommand, timeoutMs
 
 // Translate a CLI argument list into a control command, or undefined for commands the scheduler does not take.
 export function commandFor(args: string[]): ControlCommand | undefined {
+  // Older schedulers fall through to dispatch for unknown commands. They safely ignore extra health fields.
+  if (args[0] === 'sources' || args[0] === 'model-catalog') return { type: 'health', catalog: args[0] };
   if (args[0] === 'once' || args[0] === 'doctor') return { type: 'once', options: { dryRun: args.includes('--dry-run'), doctor: args[0] === 'doctor' } };
   if (args[0] === 'job-stop' && args[1]) return { type: 'job-stop', jobId: args[1] };
   if (args[0] === 'job-dismiss' && args[1]) {
