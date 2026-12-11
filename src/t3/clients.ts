@@ -370,12 +370,33 @@ export class T3 implements Runtime {
         projection.providerSessions.length > 0 && projection.providerSessions.every(s => ['stopped', 'error'].includes(s.status));
     } catch { return undefined; }
   }
+  // Only activity and recent history may share a capture. Control and ownership checks always read directly.
+  private readonly recentReads = new Map<string, Promise<unknown>>();
+  private async recentProjection(id: string): Promise<unknown> {
+    const path = `/api/orchestration/threads/${encodeURIComponent(id)}/bounded`;
+    if (!this.persistent) return this.request(path);
+    readContext()?.check();
+    this.authenticateRpc();
+    const generation = this.credentialGeneration;
+    const key = JSON.stringify([id, generation, this.shellEpoch, this.shellView?.epoch, this.shellView?.sequence]);
+    let pending = this.recentReads.get(key);
+    if (!pending) {
+      pending = this.readLifetime.run(() => this.request(path));
+      this.recentReads.set(key, pending);
+      const remove = () => this.recentReads.delete(key);
+      void pending.then(remove, remove);
+    }
+    const shared = pending;
+    const result = await readPhase('t3.thread', signal => waitFor(shared, signal));
+    this.authenticateRpc();
+    return generation === this.credentialGeneration ? result : this.recentProjection(id);
+  }
   async detail(id: string) {
     // The bounded snapshot keeps every runtime request and the recent conversation window.
     const { projection } = z.object({ projection: z.object({
       messages: z.array(z.object({ id: z.string(), role: z.string(), text: z.string(), createdAt: z.string() }).passthrough()),
       runtimeRequests: z.array(z.object({ kind: z.string(), status: z.string(), resolvedAt: z.string().nullable() }).passthrough()),
-    }).passthrough() }).parse(await this.request(`/api/orchestration/threads/${encodeURIComponent(id)}/bounded`));
+    }).passthrough() }).parse(await this.recentProjection(id));
     // Tool calls and auth refreshes resolve without a person; approvals and questions need one.
     const responses = projection.runtimeRequests.filter(r => r.status === 'resolved' && r.resolvedAt && humanRequest(r.kind)).map(r => ({ createdAt: r.resolvedAt! }));
     return { messages: projection.messages, responses };
@@ -392,7 +413,7 @@ export class T3 implements Runtime {
     // Only message and tool-call items are parsed; other turn item kinds may carry any shape.
     const messages = (items: unknown[]) => z.array(z.object({ type: z.string() }).passthrough()).parse(items).filter(i => i.type === 'assistant_message' || i.type === 'user_message' || i.type === 'dynamic_tool').map(i => turnItemSchema.parse(i)).filter(i => i.threadId === id);
     if (cursor === undefined) {
-      const page = z.object({ historyCursor: z.string().nullable(), hasMoreHistory: z.boolean(), projection: z.object({ turnItems: z.array(z.unknown()) }).passthrough() }).passthrough().parse(await this.request(`${base}/bounded`));
+      const page = z.object({ historyCursor: z.string().nullable(), hasMoreHistory: z.boolean(), projection: z.object({ turnItems: z.array(z.unknown()) }).passthrough() }).passthrough().parse(await this.recentProjection(id));
       return { items: messages(page.projection.turnItems), cursor: page.historyCursor, more: page.hasMoreHistory };
     }
     const page = z.object({ items: z.array(z.object({ sourceThreadId: z.string(), item: z.unknown() }).passthrough()), nextCursor: z.string().nullable(), hasMoreHistory: z.boolean() }).passthrough()
