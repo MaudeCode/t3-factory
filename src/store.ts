@@ -314,6 +314,7 @@ export class Store {
       CREATE INDEX IF NOT EXISTS plans_state_finish ON plans(${planState}, ${planFinished});
       CREATE INDEX IF NOT EXISTS session_tickets_visible ON session_tickets((${listedSessionTicket}));
       ${Object.entries(statusJobs).map(([kind, where]) => `CREATE INDEX IF NOT EXISTS jobs_status_${kind} ON jobs((${where}));`).join(' ')}
+      CREATE INDEX IF NOT EXISTS jobs_request ON jobs(json_extract(data,'$.requestId')) WHERE json_extract(data,'$.requestId') IS NOT NULL;
       CREATE INDEX IF NOT EXISTS jobs_instance ON jobs(${jobInstance}, ${jobCreated});
       CREATE INDEX IF NOT EXISTS jobs_changed ON jobs(${jobChanged});
       CREATE INDEX IF NOT EXISTS history_changed ON job_history(${jobChanged});`);

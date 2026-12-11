@@ -142,3 +142,14 @@ test('metadata presence checks use the key index and distinguish the empty senti
   store.set('catalog', 'x'.repeat(100_000));
   assert.equal(store.hasValue('catalog'), true);
 });
+
+test('request recovery uses indexed matches in stored order', t => {
+  const store = new Store(fixture(t));
+  t.after(() => store.close());
+  for (const id of ['first', 'second']) store.save({ ...job(id), requestId: 'same' });
+  const prepared = t.mock.method(store.db, 'prepare');
+  assert.equal(store.jobByRequest('same')?.id, 'first');
+  assert.equal(store.jobByRequest('missing'), undefined);
+  const sql = prepared.mock.calls[0]!.arguments[0];
+  assert.match(String(store.db.prepare('EXPLAIN QUERY PLAN ' + sql).get('same')?.detail), /SEARCH jobs USING .*INDEX/);
+});

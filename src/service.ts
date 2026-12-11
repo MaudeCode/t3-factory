@@ -597,7 +597,7 @@ export class FactoryService {
       if (preview) return result;
       for (const id of this.uncertainRequests) {
         const job = this.store.jobByRequest(id), operation = readOperation(c.stateDir, id);
-        if (operation && (job?.thread || job?.reason === 'T3 accepted dispatch' || operation.progress?.planId)) { recoverOperation(c.stateDir, this.store, operation); this.uncertainRequests.delete(id); }
+        if (operation && (job?.thread || job?.reason === 'T3 accepted dispatch' || operation.progress?.planId)) { recoverOperation(c.stateDir, this.store, operation, { job }); this.uncertainRequests.delete(id); }
       }
       if (lane && live && quietDecision(result)) this.quiet.set(lane, { inputs, decision: result, dueAt: Math.min(Date.now() + Math.max(this.pollSeconds, QUIET_RECHECK_SECONDS) * 1000, nextDeadline(c, this.store, result)) });
       this.logPass(lane, { reason, outcome: result.reason, ms: performance.now() - started, queueWaitMs, ...miss ? { miss } : {} });
