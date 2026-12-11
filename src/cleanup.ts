@@ -249,7 +249,7 @@ async function scanCleanupInventory(c: Config, store: Store, runtime: Runtime, p
   };
   const at = new Date().toISOString(), jobs = store.jobs(), actions = store.cleanupActions(), errors: { repository: string; message: string }[] = [];
   let threads: readonly RuntimeRun[] = [], shellKnown = false;
-  try { threads = (await backgroundRead(() => runtime.snapshot(true))).runs; shellKnown = true; } catch (e) { errors.push({ repository: 'T3', message: safeError(e) }); }
+  try { threads = (await backgroundRead(() => runtime.inventorySnapshot())).runs; shellKnown = true; } catch (e) { errors.push({ repository: 'T3', message: safeError(e) }); }
   const bindingsByPath = new Map<string, RuntimeRun[]>(), threadPaths = new Map<string, string>();
   for (const thread of threads) {
     if (thread.worktreePath) {
