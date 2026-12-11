@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
 import * as stores from '../src/store.ts';
 import type { Job } from '../src/store.ts';
@@ -128,4 +129,26 @@ test('reopening a legacy job source trigger lets save update the indexed source'
   assert.deepEqual(reopened.jobSources().map(source => ({ ...source })), [{ kind: 'ticket', threadId: 'replacement' }]);
   reopened.save({ ...job('live'), threadId: 'replacement', kind: 'discovery' });
   assert.deepEqual(reopened.jobSources().map(source => ({ ...source })), [{ kind: 'discovery', threadId: 'replacement' }]);
+});
+
+test('opening current state skips finished-claim repair and a legacy writer re-arms it', t => {
+  const dir = fixture(t), initial = new Store(dir);
+  initial.save({ ...job('closed'), taskId: 'old' });
+  initial.save({ ...job('active'), state: 'running', taskId: 'live' });
+  initial.close();
+  const exec = t.mock.method(DatabaseSync.prototype, 'exec');
+  const repairs = () => exec.mock.calls.filter(c => /UPDATE jobs SET task_id\s*=\s*NULL/i.test(c.arguments[0])).length;
+  const legacyWriter = new Store(dir);
+  try {
+    assert.equal(repairs(), 0, 'current database should skip the bulk repair');
+    legacyWriter.db.exec("UPDATE jobs SET task_id='old' WHERE id='closed'");
+  } finally { legacyWriter.close(); }
+  const upgraded = new Store(dir);
+  try {
+    assert.equal(repairs(), 1);
+    assert.equal(upgraded.job('closed')?.taskId, 'old');
+    assert.deepEqual(upgraded.db.prepare('SELECT task_id FROM jobs ORDER BY id').all().map(r => r.task_id), ['live', null]);
+  } finally { upgraded.close(); }
+  new Store(dir).close();
+  assert.equal(repairs(), 1);
 });
