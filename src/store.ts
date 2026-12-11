@@ -309,6 +309,9 @@ export class Store {
       const body = Object.entries(STATUS_METADATA).map(([section, keys]) => bumpStatus(section, keys.map(key =>
         key.endsWith(':') ? `substr(${row}.key, 1, ${key.length}) = '${key}'` : `${row}.key = '${key}'`).join(' OR '))).join(' ');
       this.db.exec(`CREATE TRIGGER IF NOT EXISTS status_metadata_${action} AFTER ${action} ON metadata BEGIN ${body} END`);
+      // Count the metadata-only subset separately. Keep the original combined counter for older readers.
+      this.db.exec(`CREATE TRIGGER IF NOT EXISTS session_meta_${action} AFTER ${action} ON metadata
+        WHEN ${row}.key GLOB 'sessionTickets:*' BEGIN ${bumpStatus('sessionMeta', '1')} END`);
     }
     this.db.exec(`CREATE INDEX IF NOT EXISTS events_kind ON events(kind);
       CREATE INDEX IF NOT EXISTS plans_state_finish ON plans(${planState}, ${planFinished});
@@ -368,7 +371,9 @@ export class Store {
   // The newest completed (not dismissed) jobs, oldest first.
   finishedJobs(limit = 30): Omit<Job, 'command'>[] { return this.statement("SELECT data FROM jobs WHERE state = 'complete' ORDER BY rowid DESC LIMIT ?").all(limit).map(row => JSON.parse(row.data as string)).toReversed(); }
   statusRevisions(): Record<string, number> {
-    return Object.fromEntries(this.statement('SELECT section, n FROM revisions').all().map(row => [row.section, row.n]));
+    const revisions: Record<string, number> = Object.fromEntries(this.statement('SELECT section, n FROM revisions').all().map(row => [row.section, row.n]));
+    revisions.sessionTickets = (revisions.sessionTickets ?? 0) - (revisions.sessionMeta ?? 0);
+    return revisions;
   }
   // Changes when another connection commits. A reader polls it to learn the scheduler wrote, without reading any rows.
   dataVersion(): number { return this.statement('PRAGMA data_version').get()!.data_version as number; }

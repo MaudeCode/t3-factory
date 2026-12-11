@@ -263,6 +263,7 @@ export function createFactoryWeb(options: {
   // Subscribers share a baseline, including joiners; the next publish brings all clients forward.
   // Each stream holds the on-demand sections its page asked for; the rest of the status goes to every page.
   const streams = new Map<(data?: string) => void, Set<string>>();
+  const metaStreams = new WeakSet<Set<string>>();
   let previous: ReturnType<typeof options.readState> | undefined;
   let pushTimer: NodeJS.Timeout | undefined, stopWatching: (() => void) | undefined;
   const readState = () => { try { return options.readState(); } catch { return undefined; } };
@@ -275,19 +276,26 @@ export function createFactoryWeb(options: {
       return;
     }
     const old = (before.status ?? {}) as Record<string, unknown>, next = (state.status ?? {}) as Record<string, unknown>;
+    const prior = old.sessionTickets as { rows?: unknown[] } | undefined;
+    const current = next.sessionTickets as { rows?: unknown[] } | undefined;
+    const sameRows = !!prior?.rows && !!current?.rows && !changed(prior.rows, current.rows);
     const status = Object.fromEntries([...new Set([...Object.keys(old), ...Object.keys(next)])]
-      .filter(key => key !== "at" && changed(old[key], next[key])).map(key => [key, next[key] ?? null]));
+      .filter(key => key !== "at" && (key === "sessionTickets" && sameRows
+        ? changed(light(prior), light(current)) : changed(old[key], next[key]))).map(key => [key, next[key] ?? null]));
     const config = changed(before.config, state.config) ? state.config : undefined;
     const version = before.version !== state.version ? state.version : undefined;
     if (!Object.keys(status).length && !config && version === undefined) return;
     // One frame per set of held sections, shared by every stream that holds that set.
     const frames = new Map<string, string | undefined>();
     for (const [push, held] of streams) {
-      const key = [...held].sort().join();
+      const compact = sameRows && metaStreams.has(held) && Object.hasOwn(status, "sessionTickets");
+      const key = [...held].sort().join() + (compact ? ":meta" : "");
       if (!frames.has(key)) {
         const part = narrow(status, held);
         if (!held.has("sessionTickets") && Object.hasOwn(part, "sessionTickets") && !changed(light(old.sessionTickets), part.sessionTickets)) delete part.sessionTickets;
-        frames.set(key, Object.keys(part).length || config || version !== undefined ? JSON.stringify({ delta: true, status: part, config, version, now: state.now }) : undefined);
+        const sessionMeta = compact ? light(current) : undefined;
+        if (compact) delete part.sessionTickets;
+        frames.set(key, sessionMeta || Object.keys(part).length || config || version !== undefined ? JSON.stringify({ delta: true, status: part, sessionMeta, config, version, now: state.now }) : undefined);
       }
       push(frames.get(key));
     }
@@ -540,6 +548,7 @@ export function createFactoryWeb(options: {
           const heartbeat = setInterval(() => res.write("event: heartbeat\ndata: {}\n\n"), 25_000);
           const state = previous ?? readState();
           if (state) { previous = state; push(JSON.stringify(shown(state, held))); }
+          if (held.has("sessionTickets") && query.get("sessionMeta") === "1") metaStreams.add(held);
           streams.set(push, held);
           stopWatching ??= options.watch?.(notify);
           req.on("close", () => { unsubscribe(push); clearInterval(heartbeat); });

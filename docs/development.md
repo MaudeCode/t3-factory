@@ -435,6 +435,8 @@ The backend concurrency and web live tests cover revision dependencies,
 indexed read plans, idle subscriptions, and reconnects. The web UI test
 covers delta convergence and subscriber isolation.
 
+Clients that hold session rows opt in to `sessionMeta=1` on the event stream. Timestamp and error changes retain the same rows and send only the metadata. A separate SQLite counter tracks that subset of the original revision so older readers and writers keep working. Snapshots and reconnects always include the requested rows.
+
 Three status sections are on demand: `epics`, `upNext` and the rows of
 `sessionTickets`. A page receives them only after it asks. `/api/events` takes
 `with=`, a comma-separated list of those names; the server keeps one baseline

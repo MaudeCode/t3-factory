@@ -21,7 +21,7 @@ import { promptFor } from './prompts.ts';
 import { loadConfig, overridableLimits, providerDisplayName, providerKey, providerMeta, SUPPORTED_DRIVERS, SUPPORTED_PROVIDERS, type Config, type OverridableLimit, type OverrideLimits, type Project, type ProviderConfigKey, type DispatchProvider } from './config.ts';
 
 import { modelQuota, liveModelQuota, readModelQuota, readModelQuotas } from './models.ts';
-import { startedTickets, projectUnavailable, sessionTicketStatus } from './session-tickets.ts';
+import { startedTickets, projectUnavailable, sessionTicketMetadata, sessionTicketStatus } from './session-tickets.ts';
 import { pullRequestsSchema, type GitHub } from './github-client.ts';
 import { redactTokens } from './tokens.ts';
 
@@ -2431,8 +2431,10 @@ export function readCachedStatus(c: Config, store: Store, previous?: { status: S
     if (!fields.includes('plans')) fields.push('plans');
     if (!fields.includes('repairs')) fields.push('repairs');
   }
-  if (previous && !fields.length) return previous;
+  const metadataOnly = previous && !fields.includes('sessionTickets') && revisions.sessionMeta !== previous.revisions.sessionMeta;
+  if (previous && !fields.length && !metadataOnly) return previous;
   const status = previous ? { ...previous.status, ...readStatus(c, store, [...fields, 'at']) } : readStatus(c, store);
+  if (metadataOnly) status.sessionTickets = { ...status.sessionTickets, ...sessionTicketMetadata(store) };
   const expiresAt = Math.min(
     ...status.plans.filter(plan => plan.state !== 'active').map(plan => Date.parse(plan.finishedAt ?? plan.createdAt) + STATUS_PLAN_AGE),
     ...status.repairs.flatMap(repair => repair.cooldownEndsAt ? [Date.parse(repair.cooldownEndsAt)] : []),

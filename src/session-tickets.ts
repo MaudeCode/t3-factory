@@ -512,5 +512,9 @@ export function sessionTicketStatus(c: Config, store: Store) {
       sources: sources.map(s => ({ threadId: s.threadId, messageId: s.messageId, title: s.title, at: s.at })),
       unavailable: projectUnavailable(project) }];
   }).toSorted((a, b) => (PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority)) || a.key.replace(/-\d+$/, '').localeCompare(b.key.replace(/-\d+$/, '')) || a.number - b.number);
-  return { at: store.get('sessionTickets:at') || null, error: JSON.parse(store.get('sessionTickets:error') || 'null') as SessionTicketsError | null, rows };
+  return { ...sessionTicketMetadata(store), rows };
+}
+
+export function sessionTicketMetadata(store: Store) {
+  return { at: store.get('sessionTickets:at') || null, error: JSON.parse(store.get('sessionTickets:error') || 'null') as SessionTicketsError | null };
 }

@@ -290,5 +290,13 @@ test("each stream carries only the heavy sections it asked for, from one shared 
     assert.equal((await fetch(`${url}/api/events?with=bogus`, { headers: auth })).status, 400);
     assert.deepEqual((await (await read("?with=epics")).json()).status, { jobs: [{ id: "j1" }], epics: status.epics, sessionTickets: light(2) });
     assert.deepEqual((await (await read("")).json()).status, status, "no fields returns everything as before");
+    const compact = await open("?with=sessionTickets&sessionMeta=1"), legacy = await open("?with=sessionTickets");
+    for (const read of [compact, legacy]) assert.deepEqual((await read()).status.sessionTickets, status.sessionTickets);
+    const tick = { ...(status.sessionTickets as object), at: "a2" };
+    publish({ sessionTickets: tick });
+    assert.deepEqual(await compact(), { delta: true, status: {}, sessionMeta: { at: "a2", error: null, total: 2 } });
+    assert.deepEqual(await legacy(), { delta: true, status: { sessionTickets: tick } });
+    publish({ sessionTickets: { ...tick, rows: [] } });
+    assert.deepEqual((await compact()).status.sessionTickets.rows, []);
   } finally { server.closeAllConnections(); server.close(); rmSync(dir, { recursive: true, force: true }); }
 });
