@@ -5,7 +5,7 @@ import * as store from "../../web/lib/store.js";
 import { navigate } from "../../web/lib/router.js";
 import { confirmation, finishConfirmation } from "../../web/lib/confirmation.js";
 import { App } from "../../web/views/App.js";
-import { checkTimesFollowClock } from "./search.js";
+import { checkFilterPlacement, checkTimesFollowClock } from "./search.js";
 
 const root = document.querySelector("#root");
 const pause = (ms = 80) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -67,6 +67,7 @@ const noOverflow = () => assert(document.documentElement.scrollWidth <= innerWid
 async function run() {
   // The old addresses land on their view.
   await show("/triage");
+  checkFilterPlacement();
   assert(here() === "/sources" && main().querySelector("h1").textContent.includes("Sources") && tab("Inbox triage").getAttribute("aria-checked") === "true", "the old Triage address lands on Sources' Inbox triage view");
   assert(tabs().map((t) => t.textContent).join() === "Inbox triage2,Discovery,Upstream releases1,T3 sessions2", `one view per source, counting what needs attention: ${tabs().map((t) => t.textContent)}`);
   const current = [...root.querySelectorAll('.shell [aria-current="page"]')].map((a) => a.textContent.trim());

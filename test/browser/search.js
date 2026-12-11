@@ -46,6 +46,22 @@ export async function openSearch() {
   return input;
 }
 
+// Only the active list owns the filter. Measure its visible position, including on a wide monitor.
+export function checkFilterPlacement() {
+  const filter = document.querySelector("button.list-filter");
+  const tabs = document.querySelector('[aria-label="Queue view"], [aria-label="Source"]');
+  if (!filter) throw new Error("The list has no Filter button");
+  const f = filter.getBoundingClientRect();
+  if (tabs) {
+    const bar = tabs.getBoundingClientRect();
+    const end = Math.max(...Array.from(tabs.querySelectorAll('button'), button => button.getBoundingClientRect().right));
+    if (f.left < end - 1 || f.left > end + 16 || Math.abs(f.top + f.height / 2 - bar.top - bar.height / 2) > 1)
+      throw new Error("Filter must sit immediately after the view tabs");
+  }
+  if (f.right > innerWidth || f.width < 1 || (matchMedia("(pointer: coarse)").matches && (f.width < 44 || f.height < 44)))
+    throw new Error("Filter must fit the window and keep its touch target");
+}
+
 // The list pages share one head: the title with its tools on the right, and the controls as one strip
 // that stays beside the title while it fits and otherwise takes a row of its own, scrolling sideways
 // instead of wrapping. Desktop always shares the title row. The phone layout is `@container page (max-width: 900px)`,
@@ -54,8 +70,8 @@ export async function checkPageHead() {
   const assert = (ok, message) => { if (!ok) throw new Error(message); };
   const head = document.querySelector('.page-head'), r = el => el.getBoundingClientRect();
   const title = head?.querySelector('h1'), tools = head?.querySelector('.page-tools'), strip = head?.querySelector('.page-actions');
-  const search = head?.querySelector('button.list-filter');
-  assert(title && search, 'the head has a title and a Filter button');
+  assert(title, 'the head has a title');
+  checkFilterPlacement();
   const buttons = [...head.querySelectorAll('button')].filter(el => el.getClientRects().length);
   // One row is a control plus the segmented group's border, 34px for a mouse and 46px with touch targets, inside the sticky head's own padding.
   const style = getComputedStyle(head), padTop = parseFloat(style.paddingTop), padBottom = parseFloat(style.paddingBottom);
@@ -69,7 +85,6 @@ export async function checkPageHead() {
   words.selectNodeContents(title);
   assert([...words.getClientRects()].every(line => line.left >= block.left - 1 && line.right <= block.right + 1), 'the title reads in full inside its block');
   if (narrow) {
-    assert(r(search).top < t.bottom && r(search).bottom > t.top, 'Filter shares the title row');
     assert(tools, 'the head has a tools group');
     const visible = el => el.getClientRects().length > 0;
     for (const button of [...tools.querySelectorAll('button')].filter(visible)) assert(r(button).top < t.bottom && r(button).bottom > t.top, 'tools share the title row');

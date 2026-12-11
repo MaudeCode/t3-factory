@@ -324,7 +324,7 @@ export function OverrideChips({ value, onChange, limits, disabled }) {
 }
 // All Queue views have the same heading, view switch and start controls. Use the
 // width of the list beside an open ticket, not the width of the whole display.
-export function QueuePage({ tabs, tools, children, ...props }) {
+export function QueuePage({ tools, children, ...props }) {
   const frame = useRef();
   const [wide, setWide] = useState(false);
   useLayoutEffect(() => {
@@ -351,7 +351,6 @@ export function QueuePage({ tabs, tools, children, ...props }) {
   </span>`;
   return html`<div ref=${frame}>
     <${Page} ...${props} title="Queue" lead=${summary} tools=${html`${tools}${!dock && html`<${StartOptions} />`}`}>
-      ${tabs}
       <div class=${dock ? "queue-columns" : "queue-body"}>
         <div class="queue-list">${children}</div>
         ${dock && html`<aside><h2>Start options</h2><${StartOptions} dock /></aside>`}

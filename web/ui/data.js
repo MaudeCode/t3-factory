@@ -107,10 +107,12 @@ export const Section = ({ title, hint, count, aside, children, class: extra, col
 
 // Page frame: title, optional explanation, then the controls that set how the page behaves (`actions`)
 // and the icon buttons that act on it (`tools`). Desktop shows all of them on the title line; phones keep
-// the tools beside the title and give the actions one scrolling strip underneath.
-export const Page = ({ title, count, hint, lead, actions, tools, narrow, class: extra, children }) =>
+// the tools beside the title and give the actions one scrolling strip underneath. Lists with
+// view tabs can put their filter beside the tabs, leaving selection and start controls in the head.
+export const Page = ({ title, count, hint, lead, actions, tools, tabs, filter, narrow, class: extra, children }) =>
   html`<div data-view=${typeof title === "string" ? title : undefined} class=${`page ${narrow ? "narrow" : ""} ${extra ?? ""}`}>
     ${title && html`<div class="page-head"><div><h1>${title}${(count != null || hint) && html`<span class="title-meta">${count != null && html`<small>${count}</small>`}<${Help} text=${hint} /></span>`}</h1>${lead && html`<p>${lead}</p>`}</div>${typeof title === "string" && html`<${Skyline} scene=${title} />`}${actions && html`<div class="page-actions">${actions}</div>`}${tools && html`<div class="page-tools">${tools}</div>`}</div>`}
+    ${(tabs || filter) && html`<div class="view-bar">${tabs}${filter}<//>`}
     ${children}
   </div>`;
 

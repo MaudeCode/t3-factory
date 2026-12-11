@@ -2236,15 +2236,14 @@ dialog .chain {
 /* Pages ------------------------------------------------------------------- */
 .page {
   padding: var(--space-4) var(--gutter-right) calc(var(--space-5) + env(safe-area-inset-bottom)) var(--gutter-left);
-  max-width: 1280px;
 }
 /* Room under the content only while the floating save bar is up. */
 body:has(.save-bar) .page,
 body:has(.save-bar) .now-grid {
   padding-bottom: calc(var(--save-bar-height, 60px) + var(--space-5) + env(safe-area-inset-bottom));
 }
-.page.narrow {
-  max-width: 760px;
+.page.narrow > .empty {
+  max-width: 68ch;
 }
 /* The head sticks to the top of its scroller, bled to the page's edges so rows pass under a solid bar. */
 .page-head {
@@ -2360,9 +2359,6 @@ h1 .crumb::after {
 .page-head .automation b,
 .section-aside .automation b {
   font-weight: 500;
-}
-.run-detail {
-  max-width: 1180px;
 }
 .run-grid {
   display: grid;
@@ -3518,9 +3514,6 @@ h1 .crumb::after {
 }
 
 /* Now --------------------------------------------------------------------- */
-.now {
-  max-width: 1480px;
-}
 .now-head,
 .now-grid,
 .now-decision,
@@ -4568,7 +4561,6 @@ body:has(.split-panel[open]) .shell > .content > main {
   .side nav a { min-height:44px; }
 }
 .wordmark { font-size: 18px; letter-spacing: -.04em; }
-.page.queue, .now { max-width:calc(1200px + var(--gutter-left) + var(--gutter-right)); margin-inline:auto; }
 .page-head h1, .identity h1 { font-weight: 600; letter-spacing:-.045em; }
 .now-head, .queue > .page-head {
   isolation:isolate;
@@ -4600,7 +4592,8 @@ body:has(.split-panel[open]) .shell > .content > main {
   image-rendering:pixelated;
   mask-image:linear-gradient(to right,transparent,black 22%,black 94%,transparent);
 }
-.queue .skyline { right:calc(var(--gutter-right) + 138px); width:min(48%,610px); }
+.queue .skyline { right:var(--gutter-right); width:min(48%,610px); }
+.queue .page-head:has(.page-tools > button) .skyline { right:calc(var(--gutter-right) + 56px); }
 .now-counts { margin:0; gap:6px 16px; align-items:center; }
 .now-counts a { display:flex; align-items:center; min-height:32px; }
 .now-counts b { font-size:var(--text-lg); font-weight:600; font-variant-numeric:tabular-nums; }
@@ -4697,7 +4690,8 @@ body:has(.split-panel[open]) .shell > .content > main {
 @container page (max-width: 1060px) {
   .queue > .page-head { min-height:var(--page-head); }
   .queue > .page-head h1 { font-size:var(--text-2xl); }
-  .queue .skyline { max-height:calc(var(--page-head) - 5px); object-fit:cover; object-position:75% bottom; width:min(38%,260px); right:calc(var(--gutter-right) + 204px); }
+  .queue .page-head:has(.start-options) .skyline { right:calc(var(--gutter-right) + 100px); }
+  .queue .skyline { max-height:calc(var(--page-head) - 5px); object-fit:cover; object-position:75% bottom; width:min(38%,260px); }
 }
 @container page (max-width: 700px) {
   .now-head { gap:4px; min-height:96px; padding:10px 0 4px; }
@@ -4714,8 +4708,7 @@ body:has(.split-panel[open]) .shell > .content > main {
   .now .machine header { gap:6px; }
   .now-section .now-more { min-height:44px; }
   .counted-tabs.segmented { gap:2px; }
-  .queue .skyline { width:clamp(0px, 100cqi - 300px, 210px); height:46px; right:calc(var(--gutter-right) + 145px); }
-  .queue .page-head:has(.filter-chips) .skyline { display:none; }
+  .queue .skyline { width:clamp(0px, 100cqi - 252px, 210px); height:46px; }
   .factory-rail .queue .skyline { right:var(--gutter-right); width:46%; }
   .factory-rail .now-head { min-height:0; }
 }
@@ -4885,7 +4878,7 @@ body:has(.split-panel[open]) .shell > .content > main {
   .page[data-view="Sources"] > .page-head .page-actions { mask-image:none; }
   .page[data-view]:not(.queue) > .page-head > div:first-child { flex-shrink:1; }
 }
-.page[data-view] > .segmented:not(.counted-tabs) {
+:is(.page[data-view], .view-bar) > .segmented:not(.counted-tabs) {
   background:none;
   border:0;
   border-bottom:1px solid var(--line);
@@ -4896,7 +4889,7 @@ body:has(.split-panel[open]) .shell > .content > main {
   gap:6px;
   scrollbar-width:none;
 }
-.page[data-view] > .segmented:not(.counted-tabs) button {
+:is(.page[data-view], .view-bar) > .segmented:not(.counted-tabs) button {
   border:0;
   border-radius:0;
   padding:8px 12px;
@@ -4905,20 +4898,20 @@ body:has(.split-panel[open]) .shell > .content > main {
   background:none;
   box-shadow:none;
 }
-.page[data-view] > .segmented:not(.counted-tabs) button[aria-checked=true] {
+:is(.page[data-view], .view-bar) > .segmented:not(.counted-tabs) button[aria-checked=true] {
   box-shadow:inset 0 -2px var(--accent-text);
   color:var(--ink);
 }
-.page[data-view] > .segmented button:hover { color:var(--accent-text); }
-.page[data-view] > .segmented small { font:500 11px var(--mono); }
+:is(.page[data-view], .view-bar) > .segmented button:hover { color:var(--accent-text); }
+:is(.page[data-view], .view-bar) > .segmented small { font:500 11px var(--mono); }
 @container page (max-width:550px) {
-  .page[data-view] > .segmented:not(.counted-tabs) {
+  :is(.page[data-view], .view-bar) > .segmented:not(.counted-tabs) {
     display:grid;
     width:100%;
     grid-template-columns:repeat(2,minmax(0,1fr));
     gap:2px;
   }
-  .page[data-view] > .segmented:not(.counted-tabs) button {
+  :is(.page[data-view], .view-bar) > .segmented:not(.counted-tabs) button {
     padding:6px 2px;
     font-size:var(--text-sm);
     white-space:normal;
@@ -4927,6 +4920,44 @@ body:has(.split-panel[open]) .shell > .content > main {
   .page[data-view="Log"] > .segmented:not(.counted-tabs) { grid-template-columns:repeat(5,minmax(0,1fr)); }
   .page[data-view="Storage"] > .segmented:not(.counted-tabs) { grid-template-columns:repeat(4,minmax(0,1fr)); }
   .page[data-view="Storage"] > .segmented button { flex-direction:column; }
+}
+
+/* Scope the filter to its view switch. Chips move to a separate line before
+   they can displace a tab or push the filter beyond the right edge. */
+.view-bar {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+  border-bottom: 1px solid var(--line);
+}
+.page[data-view] .view-bar > .segmented {
+  margin: 0;
+  border-bottom: 0;
+}
+.view-bar .list-filter {
+  min-width: var(--control);
+  gap: 4px;
+  padding-inline: 5px;
+  border-color: transparent;
+  background: transparent;
+}
+.view-bar .list-filter[aria-pressed="true"],
+.view-bar .list-filter:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--accent-text);
+}
+.view-bar:has(.filter-chips):not(:has(.list-filter)) .filter-chips { grid-column: 1 / -1; padding-bottom: var(--space-2); }
+.view-bar .filter-chips { min-width: 0; }
+@container page (max-width: 700px) {
+  .view-bar { grid-template-columns: minmax(0, max-content) auto; justify-content: start; }
+  .view-bar .filter-chips { grid-column: 1 / -1; max-width: 100%; padding-bottom: var(--space-2); }
+}
+@container page (max-width: 550px) {
+  .view-bar { grid-template-columns: minmax(0, 1fr) auto; }
+  .view-bar .segmented { width: 100%; }
+  .view-bar .counted-tabs button { flex: 1 1 auto; padding-inline: 2px; }
 }
 
 /* The selected run and its steps, then the events that led to it. */
@@ -4976,7 +5007,6 @@ body:has(.split-panel[open]) .shell > .content > main {
   border-left:1px solid var(--line);
 }
 .timeline .event > span { overflow-wrap:anywhere; }
-.page[data-view="Log"] .timeline { max-width:1000px; }
 .page[data-view="Log"] .event { font-size:var(--text-md); padding-block:13px; }
 .page[data-view="Log"] .event:has(a) { min-height:44px; }
 
@@ -5022,7 +5052,7 @@ body:has(.split-panel[open]) .shell > .content > main {
 .more-list :is(a,button) { min-height:54px; border-radius:0; border-bottom:1px solid var(--line); }
 .more-list .icon, .factory-control-row .auto-short { color:var(--accent-text); }
 .more-list a::after { content:""; margin-left:auto; width:7px; height:7px; transform:rotate(45deg); border-top:1.5px solid var(--muted); border-right:1.5px solid var(--muted); }
-.page[data-view="Start a run"] .start-pop { max-width:900px; margin-top:20px; }
+.page[data-view="Start a run"] .start-pop { margin-top:20px; }
 .login > div { width:min(420px,100%); }
 .login .skyline { position:static; display:block; width:100%; border-bottom:1px solid var(--line); }
 .login h1 { font-size:32px; font-weight:600; letter-spacing:-.055em; margin-top:24px; }
