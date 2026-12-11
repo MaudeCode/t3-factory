@@ -430,10 +430,12 @@ export class Store {
   turnOutcome(jobId: string, runId: string) {
     return this.statement("SELECT outcome FROM milestones WHERE job_id=? AND kind='thread.run_settled' AND run_id=? LIMIT 1").get(jobId, runId)?.outcome;
   }
-  job(id: string): Job | undefined {
+  job(id: string, detail: 'full' | 'branch' = 'full'): Job | undefined {
     const row = this.statement('SELECT data FROM jobs WHERE id=? UNION ALL SELECT data FROM job_history WHERE id=? LIMIT 1').get(id, id);
     if (!row) return undefined;
-    const job: Job = JSON.parse(row.data as string), command = this.statement('SELECT data FROM job_commands WHERE id=?').get(id);
+    const job: Job = JSON.parse(row.data as string);
+    if (detail === 'branch' && job.branch) return job;
+    const command = this.statement('SELECT data FROM job_commands WHERE id=?').get(id);
     return command ? { ...job, command: JSON.parse(command.data as string) } : job;
   }
   // Every job write passes through here, so the journal records each state change and delivered PR once.
