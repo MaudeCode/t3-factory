@@ -100,7 +100,11 @@ test('an upstream review cannot queue an Epic from its worktree; dry runs, other
     assert.equal(refused.result.isError, true);
     assert.match(refused.result.content[0].text, /Upstream reviews cannot queue an Epic: the caller is inside run review's worktree/);
   }
-  assert.equal(seen.length, 0, 'a refused Epic queues nothing');
+  // An empty model adds no --model, but the request is still the owner's and keeps the override rule.
+  const emptyModel = await dispatchFrom(fix, { ticket: 'fix-7', model: '' });
+  assert.equal(emptyModel.result.isError, true);
+  assert.match(emptyModel.result.content[0].text, /Factory runs cannot override limits or choose a model or provider: the caller is inside run fix's worktree/);
+  assert.equal(seen.length, 0, 'a refused Epic or owner request queues nothing');
   for (const [cwd, args] of [[review, { epic: 'epic-1', dryRun: true }], [fix, { epic: 'epic-1' }], [owner, { epic: 'epic-1' }], [review, { ticket: 'fix-7' }]] as const) {
     const ok = await dispatchFrom(cwd, args);
     assert.equal(ok.result.isError, undefined, ok.result.content[0].text);
