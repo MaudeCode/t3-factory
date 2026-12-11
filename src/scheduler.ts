@@ -426,7 +426,7 @@ export async function reconcile(c: Config, store: Store, runtime: Runtime, track
   const byId = new Map(threads.map(t => [t.id, t]));
   await readAll(store.jobSummaries('unsettled').map(original => store.exclusive([`job:${original.id}`], async () => {
     await backgroundCheckpoint();
-    const job = store.job(original.id)!;
+    const job = store.job(original.id, 'branch')!;
     delete job.reportMissing;
     const t = byId.get(job.threadId);
     if (t && unconfirmedLaunchDismissed(job) && lateLaunchHasWork(t, c.monitoringTimeoutMinutes)) {
@@ -436,7 +436,10 @@ export async function reconcile(c: Config, store: Store, runtime: Runtime, track
       }
       return;
     }
-    if (t && allowMonitorStop && allowCleanup && cleanupPending(job)) await cleanupCompletedWorkspace(c, store, runtime, tracker, job);
+    if (t && allowMonitorStop && allowCleanup && cleanupPending(job)) {
+      if (job.command === undefined) job.command = store.job(job.id)!.command;
+      await cleanupCompletedWorkspace(c, store, runtime, tracker, job);
+    }
     if (job.state === 'dismissed') return;
     if (t?.settlement === 'settled' && t.phase(c.monitoringTimeoutMinutes) !== 'executing') {
       try {

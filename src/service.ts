@@ -197,7 +197,7 @@ export class FactoryService {
     this.scheduleCleanup(true); this.scheduleCollection();
     const now = reason === 'start' || reason === 'config';
     if (reason === 'config') this.scheduleQuota(undefined, true);
-    if (now || !this.store.get('cleanupCatalog') || Date.now() - (Date.parse(this.store.get('cleanupCatalogAttempt') ?? '') || 0) >= this.pollSeconds * 1000) this.scheduleInventory(now);
+    if (now || !this.store.hasValue('cleanupCatalog') || Date.now() - (Date.parse(this.store.get('cleanupCatalogAttempt') ?? '') || 0) >= this.pollSeconds * 1000) this.scheduleInventory(now);
   }
 
   // One pass owns the bounded triage workers. Publish the queue even while triage is off.
@@ -454,7 +454,7 @@ export class FactoryService {
       const result = await this.enqueue(queueWaitMs => this.pass(command.options as CycleOptions, 'once', queueWaitMs));
       return { code: result.reason === 'error' || (result as { triageSandbox?: { ok: boolean } }).triageSandbox?.ok === false ? 1 : 0, data: result };
     }
-    const refused = await refuseRunCaller(command, this.store.jobs(), async () => (await this.runtime.snapshot(true, true)).runs);
+    const refused = await refuseRunCaller(command, () => this.store.activeJobs(), async () => (await this.runtime.snapshot(true, true)).runs);
     if (refused) return refused;
     return runManualRequest(loadConfig(this.configPath), this.store, command.options as CycleOptions, this.enqueue.bind(this), (options, wait) => this.pass(options, 'dispatch', wait), this.requests, operation => { if (operation.state === 'uncertain') this.uncertainRequests.add(operation.id); }, receivedAt);
   }

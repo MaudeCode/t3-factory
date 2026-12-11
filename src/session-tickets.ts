@@ -131,11 +131,24 @@ async function toolTicketId(runtime: Runtime, threadId: string, itemId: string) 
 
 // A Factory start counts once T3 has the thread; a dispatch that was only prepared, or whose outcome is unknown, does not.
 export const launched = (job: Pick<Job, 'state' | 'reason'>) => job.state !== 'dispatching' || job.reason === 'T3 accepted dispatch';
+// Status sections share a single job array within a reading. New readings get a new array.
+const launchIndexes = new WeakMap<readonly Job[], Map<string, string>>();
+function firstLaunches(jobs: readonly Job[]) {
+  const previous = launchIndexes.get(jobs);
+  if (previous) return previous;
+  const starts = new Map<string, string>();
+  for (const job of jobs) {
+    const id = job.taskId;
+    if (id && launched(job) && !starts.has(id)) starts.set(id, job.id);
+  }
+  launchIndexes.set(jobs, starts);
+  return starts;
+}
 // A ticket the start lists no longer offer: a run launched for it, or it waits as the target of a queued run or a chain.
 // A queued run or chain that is cancelled lists the ticket again.
 export function startedTickets(store: Pick<Store, 'jobSummaries' | 'plans'>) {
-  const jobs = store.jobSummaries('tickets'), targets = new Set(store.plans('active').flatMap(plan => plan.state === 'active' && plan.target ? [plan.target.id] : []));
-  return (taskId: string) => targets.has(taskId) || jobs.some(j => j.taskId === taskId && launched(j));
+  const starts = firstLaunches(store.jobSummaries('tickets')), targets = new Set(store.plans('active').flatMap(plan => plan.state === 'active' && plan.target ? [plan.target.id] : []));
+  return (taskId: string) => targets.has(taskId) || starts.has(taskId);
 }
 
 // Job ownership and stored origin/title evidence cover current and legacy Factory sessions.
@@ -398,8 +411,7 @@ export async function collectSessionTickets(c: Config, store: Store, t3: Runtime
   }
   if (!down && stale.length > limits.refreshes) more = true;
   // The first launched job per ticket, in creation order.
-  const starts = new Map<string, string>();
-  for (const job of store.jobSummaries('tickets')) if (job.taskId && launched(job) && !starts.has(job.taskId)) starts.set(job.taskId, job.id);
+  const starts = firstLaunches(store.jobSummaries('tickets'));
   for (const row of [...tickets.values()].filter(r => !r.consumed)) {
     const jobId = starts.get(row.taskId);
     if (jobId) { row.consumed = { jobId, at }; saveTicket(row); }

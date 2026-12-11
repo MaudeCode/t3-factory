@@ -445,10 +445,12 @@ export class Store {
   turnOutcome(jobId: string, runId: string) {
     return this.statement("SELECT outcome FROM milestones WHERE job_id=? AND kind='thread.run_settled' AND run_id=? LIMIT 1").get(jobId, runId)?.outcome;
   }
-  job(id: string): Job | undefined {
+  job(id: string, detail: 'full' | 'branch' = 'full'): Job | undefined {
     const row = this.statement('SELECT data FROM jobs WHERE id=? UNION ALL SELECT data FROM job_history WHERE id=? LIMIT 1').get(id, id);
     if (!row) return undefined;
-    const job: Job = JSON.parse(row.data as string), command = this.statement('SELECT data FROM job_commands WHERE id=?').get(id);
+    const job: Job = JSON.parse(row.data as string);
+    if (detail === 'branch' && job.branch) return job;
+    const command = this.statement('SELECT data FROM job_commands WHERE id=?').get(id);
     return command ? { ...job, command: JSON.parse(command.data as string) } : job;
   }
   // Every job write passes through here, so the journal records each state change and delivered PR once.
@@ -606,6 +608,8 @@ export class Store {
       } else if (held && /^[a-z]+(-[a-z]+)*$/.test(stream.reason)) this.set(key, '');
     }
   }
+  // SQLite can check a stored text value's byte length without loading its overflow pages.
+  hasValue(key: string) { return !!this.statement('SELECT 1 FROM metadata WHERE key=? AND octet_length(value)>0').get(key); }
   get(key: string): string | null { return this.statement('SELECT value FROM metadata WHERE key=?').get(key)?.value as string ?? null; }
   set(key: string, value: string) { if (this.statement('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE metadata.value != excluded.value').run(key, value).changes && ADMISSION_KEYS.test(key)) this.revision++; }
   // Delete the keys under a prefix whose remainder is not in `keep`, in one statement.

@@ -332,6 +332,11 @@ async function catalogFixture(t: import('node:test').TestContext) {
 test('job lifecycle changes coalesce cleanup catalog refreshes to one every 30 seconds', { timeout: 10000 }, async t => {
   const f = await catalogFixture(t);
   assert.deepEqual(f.refreshes, [0], 'the first refresh after start runs at once');
+  const store: Store = f.internal.store;
+  const get = t.mock.method(store, 'get');
+  f.internal.wake('timer');
+  assert.equal(get.mock.calls.filter(call => call.arguments[0] === 'cleanupCatalog').length, 0, 'a wake must not load the catalog payload');
+  get.mock.restore();
   assert.equal(f.refreshing(), false);
   await f.advance(1000);
   for (let i = 0; i < 10; i++) f.internal.store.save({ ...f.job, state: i === 9 ? 'complete' : i % 2 ? 'waiting' : 'running' });
@@ -425,9 +430,10 @@ test('reconcile, cleanup, quota refresh, the pass tail and the source lanes read
   Object.assign(f.c, { upstream: { enabled: true, promptFile: f.c.factorySkill, checkMinutes: 360 }, repair: { ...f.c.repair, enabled: true } });
   writeFileSync(process.env.T3_FACTORY_CONFIG!, JSON.stringify(f.c));
   const job = (id: string, state: Job['state'], extra: Partial<Job> = {}): Job => ({ id, kind: 'ticket', projectId: 'FIX', taskId: `task-${id}`, ticketKey: 'FIX-1', threadId: `thread-${id}`, messageId: 'm', createdAt: at, state, reason: 'Fixture', lastPersonalActivity: null, completedAt: null, reportPath: join(f.dir, `${id}.json`), prUrls: [], command: null, modelSelection: f.c.models[0].model, ...extra });
-  f.store.save(job('live', 'running'));
+  const command = { initialMessage: { text: 'x'.repeat(100_000) }, workspaceStrategy: { branch: 'fixture' } };
+  f.store.save(job('live', 'running', { command }));
   // Its cleanup is not yet due; the cleanup module's own reads are out of this test's scope.
-  f.store.save(job('finished', 'complete', { completedAt: at, workspaceCleanupBlockedAt: at }));
+  f.store.save(job('finished', 'complete', { completedAt: at, workspaceCleanupBlockedAt: at, branch: 'finished' }));
   f.store.save(job('settled', 'dismissed', { dismissedAt: at, workspaceCleanedAt: at }));
   f.threads.push(v2Thread({ id: 'thread-live', projectId: 'FIX', status: 'running', activeRunId: 'run-live' }));
   f.store.set('streams', JSON.stringify([{ driver: 'codex', provider: 'Codex', reason: 'ready', active: [], planned: [], models: [] }]));
@@ -435,7 +441,10 @@ test('reconcile, cleanup, quota refresh, the pass tail and the source lanes read
   t.mock.method(f.store, 'jobs', () => assert.fail('whole-table jobs() read'));
   t.mock.method(f.store, 'jobSummaries', (filter?: Parameters<Store['jobSummaries']>[0]) => filter ? filtered(filter) : assert.fail('whole-table jobSummaries() read'));
 
+  const prepare = t.mock.method(f.store.db, 'prepare');
   await reconcile(f.c, f.store, f.t3, f.kanvil, projectRuns(f.threads), true, false);
+  assert.deepEqual(prepare.mock.calls.map(c => c.arguments[0]).filter(sql => /job_commands/.test(sql)), [], 'routine reconciliation needs no launch payload');
+  assert.deepEqual(f.store.job('live')!.command, command);
   assert.deepEqual(['live', 'finished', 'settled'].map(id => f.store.job(id)!.state), ['running', 'complete', 'dismissed']);
   assert.equal(await cleanupNextWorkspace(f.c, f.store, f.t3, f.kanvil, new Set()), false);
   // Paused, so the idle rule's activity read, which classifies every job, does not run.
@@ -449,4 +458,19 @@ test('reconcile, cleanup, quota refresh, the pass tail and the source lanes read
   f.internal.wake('test'); clearTimeout(f.internal.timer);
   assert.deepEqual([...lanes.keys()], ['reconcile', 'upstream-sources', 'repair-sources']);
   await Promise.all(lanes.values());
+});
+
+test('manual caller checks read only active jobs and only for restricted commands', async t => {
+  const f = serviceFixture(t);
+  t.mock.method(f.internal, 'pass', async () => ({ reason: 'preview' }));
+  const jobs = t.mock.method(f.store, 'jobs'), active = t.mock.method(f.store, 'activeJobs');
+  const shell = t.mock.method(f.t3, 'snapshot');
+  const preview = { type: 'dispatch', options: { manual: true, dryRun: true } };
+  await f.internal.handle(preview);
+  await f.internal.handle({ ...preview, callerCwd: f.dir, options: { ...preview.options, agent: true, epic: 'plan' } });
+  assert.equal(jobs.mock.callCount() + active.mock.callCount(), 0, 'unrestricted calls need no job list');
+  await f.internal.handle({ ...preview, callerCwd: f.dir });
+  assert.equal(jobs.mock.callCount(), 0);
+  assert.equal(active.mock.callCount(), 1);
+  assert.equal(shell.mock.callCount(), 0, 'an empty active set needs no binding check');
 });
