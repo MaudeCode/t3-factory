@@ -1,3 +1,4 @@
+import { githubRepoPattern } from '../web/lib/format.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFileSync, existsSync, writeFileSync, renameSync } from 'node:fs';
@@ -33,7 +34,7 @@ async function reactionsFor(repository: string, number: number) {
 // Records/checks authorization evidence only. CI, review findings, human validation,
 // and the final --match-head-commit guard remain the factory's responsibility.
 export async function codexApprovalCommand(mode: 'approval-record' | 'approval-check', repository: string, numberText: string, file: string) {
-  z.string().regex(/^[\w-][\w.-]*\/[\w-][\w.-]*$/).parse(repository);
+  z.string().regex(githubRepoPattern).parse(repository);
   const number = z.coerce.number().int().positive().parse(numberText);
   const observedAt = new Date().toISOString();
   const head = await headFor(repository, number);

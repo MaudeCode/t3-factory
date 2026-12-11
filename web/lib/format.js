@@ -337,10 +337,21 @@ export function selectPosition(trigger, viewport, contentHeight, maxHeight = 280
   };
 }
 
+// GitHub repository names can start with a dot, but neither path segment can be . or ..
+export const githubRepoPattern = /^[\w-][\w.-]*\/(?!\.{1,2}$)[\w.-]+$/;
+
+export function repoFromDescription(description) {
+  for (const [, repo] of (description ?? "").matchAll(/github\.com\/([^/\s,;)]+\/[^/\s,;)]+?)(?:\.git)?\.?(?=[\s,;)]|$)/g)) {
+    if (githubRepoPattern.test(repo)) return repo;
+  }
+  return null;
+}
+
 // Guess owner/repo from a checkout path like /Users/me/git/owner/repo.
 export const repoFromPath = (path) => {
   const parts = (path || "").split("/").filter(Boolean);
-  return parts.length >= 4 ? `${parts.at(-2)}/${parts.at(-1)}` : "";
+  const repo = parts.slice(-2).join("/");
+  return parts.length >= 4 && githubRepoPattern.test(repo) ? repo : "";
 };
 
 // Move one item within a list, returning a new list.

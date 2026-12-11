@@ -174,6 +174,8 @@ t3-factory approval-record OWNER/REPOSITORY PR_NUMBER /absolute/path/to/review-p
 t3-factory approval-check OWNER/REPOSITORY PR_NUMBER /absolute/path/to/review-proof.json
 ```
 
+Use the same `OWNER/REPOSITORY` spelling for both commands. Factory accepts leading dots in repository names such as `example/.github`. It rejects empty names, `.`, `..` and extra path segments.
+
 Only a fresh PR-body `+1` reaction from the verified Codex account, with an unchanged recorded head, satisfies the helper's clean-review evidence check. Old reactions, another actor, or a changed head do not. The skill also handles Codex reviews that contain findings and determines when a correction head needs another review.
 
 The helper supplies review evidence, not the whole merge gate. Follow the supplied skill and use its expected-head guard when merging.

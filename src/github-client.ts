@@ -1,3 +1,4 @@
+import { githubRepoPattern } from '../web/lib/format.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
@@ -31,8 +32,8 @@ export class GitHub {
   close() { this.abort.abort(new Error('GitHub client closed')); this.credential = undefined; }
   async pullRequests(repository: string, signal = readContext()?.signal) {
     this.abort.signal.throwIfAborted();
-    const [owner, repo, extra] = repository.split('/');
-    if (!owner || !repo || extra) throw new Error('Invalid GitHub repository');
+    if (!githubRepoPattern.test(repository)) throw new Error('Invalid GitHub repository');
+    const [owner, repo] = repository.split('/');
     const stop = AbortSignal.any([this.abort.signal, AbortSignal.timeout(30000), ...signal ? [signal] : []]);
     const rows: z.infer<typeof pullRequestsSchema> = [], cursors = new Set<string>(); let cursor: string | null = null;
     for (;;) {

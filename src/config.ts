@@ -1,3 +1,4 @@
+import { githubRepoPattern } from '../web/lib/format.js';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
@@ -129,7 +130,7 @@ export const configSchema = z.preprocess(input => {
   projects: z.array(z.object({
     name: z.string().min(1), enabled: z.boolean(), key: z.string().regex(/^[A-Z0-9]+$/),
     trackerProjectId: z.string().min(1), trackerWorkspaceId: z.string().min(1).optional(), runtimeProjectId: z.string().min(1), repoPath: absolute,
-    githubRepo: z.string().regex(/^[\w.-]+\/[\w.-]+$/), baseBranch: z.string().min(1),
+    githubRepo: z.string().regex(githubRepoPattern), baseBranch: z.string().min(1),
     readyStatuses: z.array(z.enum(ticketStatuses).transform((value): string => value)).min(1), doneStatuses: z.array(z.enum(ticketStatuses).transform((value): string => value)).min(1),
     // Priority tiers, highest first. A bare label is a tier of one; labels in one tier share a rank and urgency orders them.
     priorityLabels: z.array(z.union([z.string().trim().min(1).transform(label => [label]), z.array(z.string().trim().min(1)).min(1)]))
@@ -156,7 +157,7 @@ export const configSchema = z.preprocess(input => {
     }).strict().optional(),
     upstreams: z.array(z.object({
       // GitHub names are case-insensitive, so the lowercase name is the repository's identity everywhere.
-      name: z.string().min(1), repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/).transform(repo => repo.toLowerCase()),
+      name: z.string().min(1), repo: z.string().regex(githubRepoPattern).transform(repo => repo.toLowerCase()),
       prereleases: z.boolean().default(false), firstBase: z.string().min(1),
       // Overrides upstream.checkMinutes for a repository that publishes too often to review on every release.
       checkMinutes: positive.optional(),

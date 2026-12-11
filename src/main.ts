@@ -1,4 +1,5 @@
 import { runManualRequest } from './manual-request.ts';
+import { repoFromDescription } from '../web/lib/format.js';
 import { manageCleanup, cleanupRequestSchema, readCleanupCatalog } from './cleanup.ts';
 import { readFileSync, existsSync, watch } from 'node:fs';
 import { join, dirname, basename } from 'node:path';
@@ -276,7 +277,7 @@ if (command === 'web') {
       tracker: {
         name: tracker.name,
         workspaces,
-        projects: projects.map(p => ({ id: p.id, workspaceId: p.workspaceId, name: p.name, slug: p.slug, githubRepo: p.description?.match(/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?(?=[\s.,;)]|$)/)?.[1] ?? null })),
+        projects: projects.map(p => ({ id: p.id, workspaceId: p.workspaceId, name: p.name, slug: p.slug, githubRepo: repoFromDescription(p.description) })),
         columns: Object.fromEntries(columns),
         labels: labels,
       },
