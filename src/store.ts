@@ -314,6 +314,7 @@ export class Store {
       CREATE INDEX IF NOT EXISTS plans_state_finish ON plans(${planState}, ${planFinished});
       CREATE INDEX IF NOT EXISTS session_tickets_visible ON session_tickets((${listedSessionTicket}));
       ${Object.entries(statusJobs).map(([kind, where]) => `CREATE INDEX IF NOT EXISTS jobs_status_${kind} ON jobs((${where}));`).join(' ')}
+      CREATE INDEX IF NOT EXISTS plans_request ON plans(json_extract(data,'$.requestId')) WHERE json_extract(data,'$.requestId') IS NOT NULL;
       CREATE INDEX IF NOT EXISTS jobs_request ON jobs(json_extract(data,'$.requestId')) WHERE json_extract(data,'$.requestId') IS NOT NULL;
       CREATE INDEX IF NOT EXISTS jobs_instance ON jobs(${jobInstance}, ${jobCreated});
       CREATE INDEX IF NOT EXISTS jobs_changed ON jobs(${jobChanged});
@@ -470,7 +471,15 @@ export class Store {
     const rows = filter === undefined ? this.statement('SELECT data FROM plans ORDER BY rowid').all()
       : filter === 'active' ? this.statement(`SELECT data FROM plans WHERE ${planState} = 'active' ORDER BY rowid`).all()
       : this.statement(`SELECT data FROM plans WHERE ${planState} = 'active' OR (${planState} IN ('done', 'cancelled') AND ${planFinished} > julianday(?)) ORDER BY rowid`).all(filter);
+    return this.orderedPlans(rows);
+  }
+  planByRequest(requestId: string, savedId?: string): Plan | undefined {
+    const rows = this.statement("SELECT data FROM plans WHERE json_extract(data,'$.requestId')=? OR id=? ORDER BY rowid").all(requestId, savedId ?? null);
+    return this.orderedPlans(rows)[0];
+  }
+  private orderedPlans(rows: { data?: unknown }[]) {
     const plans = rows.map(r => JSON.parse(r.data as string) as Plan);
+    if (plans.length < 2) return plans;
     const rank = new Map((JSON.parse(this.get('planOrder') || '[]') as string[]).map((id, i) => [id, i]));
     return rank.size ? plans.map((plan, i) => ({ plan, at: rank.get(plan.id) ?? rank.size + i })).sort((a, b) => a.at - b.at).map(row => row.plan) : plans;
   }

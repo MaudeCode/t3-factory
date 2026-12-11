@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { recoverOperation } from '../src/manual-request.ts';
 import * as stores from '../src/store.ts';
 import type { Job } from '../src/store.ts';
 
@@ -152,4 +153,24 @@ test('request recovery uses indexed matches in stored order', t => {
   assert.equal(store.jobByRequest('missing'), undefined);
   const sql = prepared.mock.calls[0]!.arguments[0];
   assert.match(String(store.db.prepare('EXPLAIN QUERY PLAN ' + sql).get('same')?.detail), /SEARCH jobs USING .*INDEX/);
+});
+
+test('request recovery ranks only matching plans, including saved plan IDs', t => {
+  const dir = fixture(t), store = new Store(dir);
+  t.after(() => store.close());
+  const id = '11111111-1111-4111-8111-111111111111', at = '2026-01-01T00:00:00Z';
+  for (const name of ['old', 'saved', 'unrelated']) store.db.prepare('INSERT INTO plans VALUES(?,?)').run(name, JSON.stringify({
+    id: name, requestId: name === 'old' ? id : name, state: 'cancelled', tickets: [],
+  }));
+  store.set('planOrder', JSON.stringify(['saved']));
+  const prepared = t.mock.method(store.db, 'prepare');
+  const recover = (planId?: string) => recoverOperation(dir, store, { id, state: 'running', input: {}, createdAt: at,
+    progress: { phase: 'launching', stage: 'plan', acceptedAt: at, updatedAt: at, deadlineAt: at, planId } }).data.planId;
+  assert.equal(recover('saved'), 'saved');
+  assert.equal(recover(), 'old');
+  store.set('planOrder', '[]');
+  assert.equal(recover('saved'), 'old');
+  const sql = prepared.mock.calls.map(c => c.arguments[0]).find(q => q.includes('FROM plans'))!;
+  const plan = store.db.prepare('EXPLAIN QUERY PLAN ' + sql).all(...Array(sql.split('?').length - 1).fill(id));
+  assert.match(plan.map(row => row.detail).join(' '), /SEARCH plans USING .*INDEX/);
 });
