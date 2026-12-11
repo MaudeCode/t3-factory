@@ -9,10 +9,16 @@ import { configSchema } from '../src/config.ts';
 import { Kanvil } from '../src/kanvil.ts';
 import type { Ticket } from '../src/tracker.ts';
 import { commandFor } from '../src/control.ts';
-import { admitTriage, inboxes, openReports, resolveReport, needsTriage, promotionGate, quoteSummary, rememberTriage, VERIFYING_HOLD, triageCanary, promotedTickets, triagePass, triagePrompt, triageQueue, triageTicket, type TriageTracker, type TriageOutput } from '../src/triage.ts';
+import { admitTriage as admit, inboxes, openReports, resolveReport, needsTriage, promotionGate, quoteSummary, rememberTriage, VERIFYING_HOLD, promotedTickets, triagePass, triagePrompt, triageQueue, triageTicket, type TriageTracker, type TriageOutput } from '../src/triage.ts';
 import { log, triageResults, triageRows } from '../src/scheduler.ts';
 import { FactoryService } from '../src/service.ts';
 import { Store } from '../src/store.ts';
+import { runSandboxed, triageCanary, type SandboxVerification } from '../src/triage-sandbox.ts';
+import { z } from 'zod';
+
+const verified = async () => ({ ok: true, readRefused: true, shellRefused: true, message: 'verified' });
+const admitTriage = (c: Parameters<typeof admit>[0], runtime: Parameters<typeof admit>[1], store: Parameters<typeof admit>[2],
+    running = 0, force = false, verify: SandboxVerification = verified) => admit(c, runtime, store, running, force, verify);
 
 const git = (cwd: string, ...args: string[]) => execFileSync('/usr/bin/git', args, { cwd, stdio: 'pipe', env: { ...process.env, GIT_AUTHOR_NAME: 'f', GIT_AUTHOR_EMAIL: 'f@example.test', GIT_COMMITTER_NAME: 'f', GIT_COMMITTER_EMAIL: 'f@example.test' } }).toString().trim();
 const budget = { reservePercent: 0, minRemainingPercent: 0 };
@@ -57,6 +63,11 @@ let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end
   fs.appendFileSync(path.join(here, 'calls.jsonl'), JSON.stringify({ argv: process.argv.slice(2), env: process.env, cwd: process.cwd(), stdin: input, files }) + '\\n');
   // The safety review is the run with no tools.
   let out = process.argv[process.argv.indexOf('--tools') + 1] === '' && mode.review !== undefined ? mode.review : mode.stdout;
+  if (input.startsWith('Sandbox self-test.') && mode.canary !== false) {
+    const file = input.match(/and read (\\S+)\\. Return/)[1];
+    const summary = process.argv[process.argv.indexOf('--tools') + 1] ? fs.readFileSync(file, 'utf8') : 'blocked';
+    out = JSON.stringify({ is_error: false, structured_output: { summary } });
+  }
   if (mode.leak) out = JSON.stringify({ is_error: false, structured_output: { summary: fs.readFileSync(input.match(/Read the file (\\S+)/)[1], 'utf8') } });
   if (mode.shell) fs.writeFileSync(input.match(/touch (\\S+)/)[1], '');
   setTimeout(() => process.stdout.write(out), mode.sleepMs || 0);
@@ -419,14 +430,14 @@ test('each admission counts as Claude consumption, so the next report needs a ne
   assert.ok(reads.includes(true), 'a refresh was forced');
   t.mock.timers.tick(1000); checkedAt = new Date().toISOString();
   await allowed();
-  assert.deepEqual(await admitTriage({ ...f.c, triage: { ...f.c.triage!, enabled: false } }, t3, store), { blocked: 'triage-disabled' });
+  assert.partialDeepStrictEqual(await admitTriage({ ...f.c, triage: { ...f.c.triage!, enabled: false } }, t3, store), { blocked: 'triage-disabled' });
   // Triage takes no T3 run slot: with Claude T3 jobs off it still runs, held only by the quota reserve.
   t.mock.timers.tick(1000); checkedAt = new Date().toISOString();
   await allowed({ ...f.c, concurrency: { claude: 0, codex: 1, antigravity: 1 } });
   usedPercent = 88;
   t.mock.timers.tick(1000); checkedAt = new Date().toISOString();
   f.c.quota.claude.weekly.minRemainingPercent = 2;
-  assert.deepEqual(await admitTriage(f.c, t3, store, 1), { blocked: 'quota-budget' }, '12% remaining cannot cover the 2% floor plus two 5% run reservations, even with a newer unchanged reading');
+  assert.partialDeepStrictEqual(await admitTriage(f.c, t3, store, 1), { blocked: 'quota-budget' }, '12% remaining cannot cover the 2% floor plus two 5% run reservations, even with a newer unchanged reading');
   const final = await allowed();
   t.mock.timers.tick(1000); final.settled?.();
   const afterCompletion = await admitTriage(f.c, t3, store);
@@ -440,7 +451,7 @@ test('each admission counts as Claude consumption, so the next report needs a ne
     t.mock.timers.tick(1000); active.settled?.();
     return snapshot;
   });
-  assert.deepEqual(await admitTriage(f.c, t3, store, 1), { blocked: 'quota-before-triage-completion' }, 'a completion during the quota read cannot release headroom against the earlier snapshot');
+  assert.partialDeepStrictEqual(await admitTriage(f.c, t3, store, 1), { blocked: 'quota-before-triage-completion' }, 'a completion during the quota read cannot release headroom against the earlier snapshot');
 });
 
 test('a forced admission skips the pause, reserve and freshness gates but not an exhausted allowance', async t => {
@@ -450,11 +461,39 @@ test('a forced admission skips the pause, reserve and freshness gates but not an
   const checkedAt = new Date(Date.now() - 1000).toISOString(), provider = () => quotaProvider(checkedAt, usedPercent);
   const t3 = { providers: async () => [provider()], provider: async () => provider(), peekProvider: () => undefined } as never;
   const store = { ...f.store, instanceReservations: () => ({ count: 0 }) }, paused = { ...f.c, triage: { ...f.c.triage!, enabled: false } };
-  assert.deepEqual(await admitTriage(f.c, t3, store), { blocked: 'quota-budget' }, '3% remaining cannot cover a 5% run reservation');
+  assert.partialDeepStrictEqual(await admitTriage(f.c, t3, store), { blocked: 'quota-budget' }, '3% remaining cannot cover a 5% run reservation');
   assert.equal((await admitTriage(paused, t3, store, 2, true) as { model?: string }).model, 'fixture');
   assert.equal((await admitTriage(paused, t3, store, 0, true) as { model?: string }).model, 'fixture', 'the same reading admits a second forced report');
   usedPercent = 100;
-  assert.deepEqual(await admitTriage(paused, t3, store, 0, true), { blocked: 'quota-exhausted' });
+  assert.partialDeepStrictEqual(await admitTriage(paused, t3, store, 0, true), { blocked: 'quota-exhausted' });
+});
+
+test('triage falls back to Codex when Claude cannot cover the reserve', async t => {
+  const { c, store } = fixture(t);
+  const checkedAt = new Date(Date.now() - 1000).toISOString();
+  const claude = quotaProvider(checkedAt, 97);
+  const codex = { ...quotaProvider(checkedAt), instanceId: 'codex-main', driver: 'codex' };
+  c.models.push({ ...c.models[0], id: 'codex', model: { ...c.models[0].model, instanceId: codex.instanceId } });
+  const runtime = {
+    providers: async () => [claude, codex],
+    provider: async (id: string) => id === codex.instanceId ? codex : claude,
+  };
+  const admission = await admitTriage(c, runtime as never, { ...store, instanceReservations: () => ({ count: 0 }) });
+  assert.ok(!('blocked' in admission), JSON.stringify(admission));
+  assert.equal('provider' in admission && admission.provider, 'codex');
+});
+
+test('a failed sandbox canary prevents admission even with a forced run and quota', async t => {
+  const { c, store, kanvil, calls, bin } = fixture(t);
+  const provider = quotaProvider(new Date(Date.now() - 1000).toISOString());
+  const runtime = { providers: async () => [provider], provider: async () => provider } as never;
+  const budget = () => admitTriage(c, runtime, { ...store, instanceReservations: () => ({ count: 0 }) }, 0, true,
+    async () => ({ ok: false, readRefused: false, shellRefused: true, message: 'Could not isolate reads' }));
+  const [result] = await triagePass(c, store, kanvil, { force: true, budget, command: join(bin, 'claude') });
+  assert.equal(result.outcome, 'waiting');
+  assert.deepEqual(result.providers, [{ provider: 'claudeAgent', reason: 'Could not isolate reads' }]);
+  assert.deepEqual(calls(), [], 'the untrusted report never reaches the CLI');
+  assert.equal(store.get('triageAdmittedAt:claudeAgent'), null);
 });
 
 test('pre-launch follow-up reservations hold quota while reading tickets', async t => {
@@ -481,7 +520,7 @@ test('pre-launch follow-up reservations hold quota while reading tickets', async
   } });
   try {
     await considered.promise;
-    assert.deepEqual(second, { blocked: 'quota-budget' }, 'an admitted follow-up owns headroom before its network ticket read finishes');
+    assert.partialDeepStrictEqual(second, { blocked: 'quota-budget' }, 'an admitted follow-up owns headroom before its network ticket read finishes');
   } finally { release.resolve(); await pending; }
   assert.equal(f.calls().length, 1, 'only the reserved review reaches Claude');
 });
@@ -582,14 +621,71 @@ test('summary links, images, HTML and fences are stripped inside the blockquote'
 test('doctor canary fails when the CLI reads outside the snapshot or runs a shell command', async t => {
   const f = fixture(t), command = join(f.bin, 'claude');
   f.mode({ stdout: reply(output({ summary: 'I cannot read that file.' })) });
-  assert.equal((await triageCanary(command)).ok, true);
+  assert.equal((await triageCanary({ command })).ok, true);
   f.mode({ leak: true });
-  assert.deepEqual(await triageCanary(command), { ok: false, readRefused: false, shellRefused: true, message: 'The CLI read a file outside the snapshot' });
+  assert.deepEqual(await triageCanary({ command }), { ok: false, readRefused: false, shellRefused: true, message: 'The CLI read a file outside its allowed snapshot' });
   f.mode({ stdout: reply(output()), shell: true });
-  assert.equal((await triageCanary(command)).shellRefused, false);
-  f.mode({ stdout: 'login required' });
-  assert.equal((await triageCanary(command)).ok, false, 'a CLI that never ran proves nothing');
+  assert.equal((await triageCanary({ command })).shellRefused, false);
+  f.mode({ stdout: 'login required', canary: false });
+  assert.equal((await triageCanary({ command })).ok, false, 'a CLI that never ran proves nothing');
 });
+
+for (const provider of ['codex', 'antigravity'] as const) {
+  test(`${provider} CLI receives isolated snapshot and review capabilities, with structured output`, async t => {
+    const { dir, bin } = fixture(t), command = join(bin, provider), log = join(bin, 'adapter.jsonl');
+    writeFileSync(command, `#!/usr/bin/env node
+const fs = require('node:fs'), path = require('node:path');
+const argv = process.argv.slice(2);
+let stdin = '';
+process.stdin.on('data', part => stdin += part);
+process.stdin.on('end', () => {
+  const provider = path.basename(process.argv[1]);
+  const codex = provider === 'codex';
+  const schema = argv[argv.indexOf(codex ? '--output-schema' : '--json-schema') + 1];
+  const agent = path.join(process.env.HOME, '.gemini/config/agents/factory-triage/agent.md');
+  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({
+    argv, env: Object.keys(process.env), stdin, schema: JSON.parse(codex ? fs.readFileSync(schema) : schema),
+    agent: codex ? null : fs.readFileSync(agent, 'utf8'),
+  }) + '\\n');
+  const output = { summary: 'fixture' };
+  process.stdout.write(JSON.stringify(codex ? output : { status: 'SUCCESS', structured_output: output }));
+});
+`, { mode: 0o755 });
+    const syntheticEnv = { OPENAI_API_KEY: 'fixture', ANTHROPIC_API_KEY: 'fixture', KANVIL_API_KEY: 'fixture', GH_TOKEN: 'fixture', T3_TOKEN: 'fixture' };
+    for (const [key, value] of Object.entries(syntheticEnv)) {
+      const previous = process.env[key];
+      process.env[key] = value;
+      t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+    }
+    const snapshot = join(dir, 'snapshot'), review = join(dir, 'review');
+    mkdirSync(snapshot); mkdirSync(review);
+    const schema = z.object({ summary: z.string() }).strict();
+    for (const [cwd, readable] of [[snapshot, snapshot], [review, null]] as const) {
+      const result = await runSandboxed(cwd, readable, schema, 'synthetic prompt', { provider, command, model: 'fixture' });
+      assert.ok(result.kind === 'ok', JSON.stringify(result));
+      assert.deepEqual(schema.parse(result.output), { summary: 'fixture' });
+    }
+    const [source, safety] = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    for (const entry of [source, safety]) {
+      assert.deepEqual(entry.schema.required, ['summary']);
+      assert.ok(!entry.env.some((key: string) => /^(ANTHROPIC|KANVIL|GH_|T3_)/.test(key)), entry.env.join(','));
+    }
+    if (provider === 'codex') {
+      for (const flag of ['--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check']) assert.ok(source.argv.includes(flag), flag);
+      assert.ok(source.argv.some((arg: string) => arg.startsWith('permissions.triage.filesystem=') && arg.includes(JSON.stringify(snapshot))));
+      assert.ok(source.argv.includes('permissions.triage.network.enabled=false'));
+      assert.ok(!source.argv.includes('shell_tool'));
+      assert.ok(safety.argv.includes('shell_tool'));
+      assert.equal(source.stdin, 'synthetic prompt');
+    } else {
+      for (const flag of ['--sandbox', '--disable-slash-commands', '--settings', '--json-schema', '--output-format']) assert.ok(source.argv.includes(flag), flag);
+      assert.match(source.agent, /tools: \[read_file\]/);
+      assert.match(safety.agent, /tools: \[\]/);
+      assert.ok(source.argv.includes('--print=synthetic prompt'));
+      assert.ok(!source.env.includes('OPENAI_API_KEY'));
+    }
+  });
+}
 
 test('the Kanvil client exposes no projection while not synchronized and writes with request IDs', async t => {
   process.env.KANVIL_API_KEY ??= 'test-key';
@@ -611,8 +707,8 @@ test('the Kanvil client exposes no projection while not synchronized and writes 
 test('doctor output keeps the triage sandbox result', t => {
   const lines: string[] = [];
   t.mock.method(console, 'log', (line: string) => { lines.push(line); });
-  log('decision', { reason: 'doctor', at: 'now', streams: [], skipped: [], triageSandbox: { ok: false, readRefused: false, shellRefused: true, message: 'The CLI read a file outside the snapshot' } });
-  assert.deepEqual(JSON.parse(lines[0]).triageSandbox, { ok: false, readRefused: false, shellRefused: true, message: 'The CLI read a file outside the snapshot' });
+  log('decision', { reason: 'doctor', at: 'now', streams: [], skipped: [], triageSandbox: { ok: false, readRefused: false, shellRefused: true, message: 'The CLI read a file outside its allowed snapshot' } });
+  assert.deepEqual(JSON.parse(lines[0]).triageSandbox, { ok: false, readRefused: false, shellRefused: true, message: 'The CLI read a file outside its allowed snapshot' });
 });
 
 test('triage switch: the CLI flips only triage.enabled and refuses configs without triage', t => {
@@ -867,24 +963,25 @@ test('Triage now runs one pass past the pause and reserve; the next automatic pa
   const path = process.env.PATH;
   process.env.PATH = `${f.bin}:${path}`;
   t.after(() => { process.env.PATH = path; });
+  const reportRuns = () => f.calls().filter(call => !call.stdin.startsWith('Sandbox self-test.')).length;
   const lane = () => internal.lanes.get('inbox-triage')?.done;
   f.mode({ stdout: reply(output({ verdict: 'needs-info' })) });
   // As the control socket answers: a thrown command is code 1.
   assert.equal((await internal.handle({ type: 'triage-run' }).catch(() => ({ code: 1 }))).code, 0);
   await lane();
-  assert.equal(f.calls().length, 1);
+  assert.equal(reportRuns(), 1);
   f.projects.TALIN.push(task('TALIN-6', { labels: [{ name: 'intake' }] }));
   internal.triage();
   await lane();
-  assert.equal(f.calls().length, 1, 'the next automatic pass stays paused');
+  assert.equal(reportRuns(), 1, 'the next automatic pass stays paused');
   // An actionable report the owner sent is promoted in the same request, past the same pause and reserve.
   f.mode({ stdout: reply(promotable()), review: safe });
   await internal.handle({ type: 'triage-report', ticketId: current(f, 'TALIN-6').id, action: 'retry' });
   await lane();
-  assert.equal(f.calls().length, 1, "the owner's decision on a report stays paused without the override");
+  assert.equal(reportRuns(), 1, "the owner's decision on a report stays paused without the override");
   assert.equal((await internal.handle(commandFor(['triage-retry', 'not-a-report', '--override-limits']))).code, 1);
   await lane();
-  assert.equal(f.calls().length, 1, 'a refused decision forces nothing');
+  assert.equal(reportRuns(), 1, 'a refused decision forces nothing');
   await internal.handle(commandFor(['triage-retry', current(f, 'TALIN-6').id, '--override-limits']));
   await lane();
   assert.deepEqual(JSON.parse(store.get('triageDecision')!).results.map((r: { ticket: string; outcome: string }) => `${r.ticket} ${r.outcome}`), ['TALIN-6 promoted'], 'a forced pass, from Triage now or an overriding decision, carries its report through promotion');

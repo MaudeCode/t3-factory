@@ -7,7 +7,7 @@ The CLI works from source as `node src/main.ts COMMAND`, or as `t3-factory COMMA
 | Command | Effect |
 | --- | --- |
 | `status` | Prints the current status, read from the local ledger. |
-| `doctor` | Checks live integrations and reports a possible decision without dispatching. With `triage` configured, it also runs the triage sandbox canary and exits non-zero unless the CLI refuses both probes. |
+| `doctor` | Checks live integrations and reports a possible decision without dispatching. With `triage` configured, it also checks the snapshot and tool-less review modes for every configured triage provider and exits non-zero if any cannot prove its sandbox. |
 | `once --dry-run` | Previews a cycle using the current enabled state and policy. |
 | `pause` / `resume` | Disables or enables new automatic ticket and discovery work. |
 | `queue-pause` / `queue-resume` | Holds or releases what you queued: runs waiting for a slot, chains and Epic runs. Held rows stay queued. Running jobs continue. |

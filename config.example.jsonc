@@ -69,6 +69,8 @@
     "enabled": false,
     "concurrency": 3,
     "quotaReservePercent": 5,
+    // Optional: prefer these providers in this order and exclude any others.
+    // "providers": ["claudeAgent", "codex", "antigravity"],
     "promptFile": "/absolute/path/to/inbox-triage.md"
   },
   // Optional: required once any project lists upstreams.

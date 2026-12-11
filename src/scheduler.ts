@@ -1,6 +1,6 @@
 import { ReadContext, independentOperation, waitFor, readAll, readContext, readPhase, readFailure, backgroundCheckpoint, backgroundRead } from './read-context.ts';
 export { readAll } from './read-context.ts';
-import { inboxes, triageCanary, type TriageRow } from './triage.ts';
+import { inboxes, triageDoctor, type TriageRow } from './triage.ts';
 import { inspectWorkspace, removeWorkspace, processWorkspaces, reapOrphans, dirtyEntries, canonicalPath, worktrees, availableBytes } from './workspace.ts';
 // Cleanup builds on this module; the cycle is safe because neither module calls the other while loading.
 import { reclaimUnusedWorkspace } from './cleanup.ts';
@@ -1509,8 +1509,8 @@ async function cycleNow(c: Config, store: Store, options: CycleOptions, clients:
       : results.some(r => r.reason === 'would-dispatch') ? 'would-dispatch'
       : options.upstream || options.reconcile ? results.at(-1)?.reason ?? 'no-eligible-model' : options.manual ? candidates.length && !candidates.some(labelOpen) ? 'label-limit' : 'no-eligible-ticket' : !ticketsOn ? results.at(-1)?.reason ?? 'disabled' : streams.every(s => s.reason === 'provider-running') ? 'autonomous-job-running' : 'watching-streams';
     saveStreams();
-    // Operators run this after every Claude CLI upgrade: the sandbox must still refuse both probes.
-    const triageSandbox = options.doctor && c.triage ? await triageCanary() : undefined;
+    // Verify both review modes for each configured provider, independent of queue state.
+    const triageSandbox = options.doctor && c.triage ? await triageDoctor(c, runtime) : undefined;
     if (options.manual && (queue.ready.length || options.reconcile) && !readyModels.length && !results.length) return decision('no-ready-model', { streams, eligible: queue.ready.length, message: 'No configured model is ready. ' + streams.flatMap(stream => stream.models.length ? stream.models.map(model => `${model.name}: ${model.reason}`) : [`${stream.provider}: ${stream.reason === 'provider-disabled' ? 'provider limit is Off' : stream.reason === 'provider-running' ? 'provider limit is full' : 'no automatic model configured'}`]).join('; ') });
     // A named review or reconcile ends on its own attempt, so its refusal keeps that attempt's explanation.
     const named = (options.upstream || options.reconcile) && results.at(-1)?.message ? { message: results.at(-1)!.message } : {};

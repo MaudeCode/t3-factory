@@ -1,7 +1,7 @@
 import { html, useEffect, useState } from "../lib/h.js";
 import { config, statusSection, live, busy, actions, launchOperations, TRIAGE_ORIGIN as ORIGIN } from "../lib/store.js";
 import { confirmAction } from "../lib/confirmation.js";
-import { byNewest, trackerLink, matchesRunFilters, operationText, overrideText, projectLink, promotionLimit, streamReason, ticketKey, triageSummary } from "../lib/format.js";
+import { byNewest, trackerLink, matchesRunFilters, operationText, overrideText, projectLink, promotionLimit, providerName, streamReason, ticketKey, triageSummary } from "../lib/format.js";
 import { Button, Field, Input, Slots, Check, Tag, Icon, Empty, Link, Section, Page, RelativeTime } from "../ui/index.js";
 import { TicketRow, RunNow, runNow, startHold, openRun, StartOptions, startOptions, SectionSwitch } from "./Deck.js";
 import { RunFilters, TicketSelection } from "./Runs.js";
@@ -87,6 +87,7 @@ function Result({ row, selection, start, progress, decision, held }) {
   const [tone, label] = d.outcome === "triaged" ? [verdictTone[d.verdict] ?? "", d.verdict] : outcomeTag[d.outcome] ?? ["attention", "error"];
   const tag = html`<${Tag} tone=${tone}>${label}<//>`;
   const report = trackerLink(c, "projects", d.inboxId, "tickets", d.ticketId), when = html`<${RelativeTime} class="muted" at=${row.event.time} title=${new Date(row.event.time).toLocaleString()} />`;
+  const provider = d.provider && html`<span>${providerName(d.provider)}</span>`;
   if (row.promoted) {
     const hold = startHold(row) ?? row.unavailable;
     // Labels stay searchable and filterable but are not listed; the tag, priority and difficulty say enough.
@@ -94,13 +95,13 @@ function Result({ row, selection, start, progress, decision, held }) {
       actions=${html`<${RunNow} ticket=${row} hold=${hold} origin=${ORIGIN} ...${start} />`}
       secondaryActions=${html`<a class="btn btn-sm btn-icon next-run" href=${report} target="_blank" rel="noopener noreferrer" onClick=${ticketClick(ticketKey(d.ticket))} aria-label=${`Open the report ${d.ticket}`} title=${`Open the report ${d.ticket}`}><${Icon} name="arrowRight" /><span class="next-action-label">Open report</span></a>`}>
       ${progress && html`<span class="row-progress" role="status"><i class="spinner"></i>${operationText(progress)}</span>`}
-      <span>from ${d.ticket}</span>${when}
+      <span>from ${d.ticket}</span>${provider}${when}
     <//>`;
   }
   // A promoted result the scheduler could not read back links its tag to the promoted ticket.
   const promoted = d.promoted && row.projectId && trackerLink(c, "projects", row.projectId, "tickets", d.promotedId ?? d.promoted);
   const badge = promoted ? html`<${Tag} tone=${tone} href=${promoted} onClick=${ticketClick(ticketKey(d.promoted))} title=${`Open ${d.promoted}`}>${label}<//>` : tag;
-  return html`<${TicketRow} ticket=${{ id: d.ticketId, projectId: d.inboxId, key: d.ticket, title: row.title }} project=${{ name: d.project }} badge=${badge} selection=${selection} ...${decision} plain>${d.outcome === "triaged" && html`<${DuplicateLink} of=${d.duplicateOf} />`}${held && html`<b class="tone-attention">${streamReason(held)}</b>`}${when}<//>`;
+  return html`<${TicketRow} ticket=${{ id: d.ticketId, projectId: d.inboxId, key: d.ticket, title: row.title }} project=${{ name: d.project }} badge=${badge} selection=${selection} ...${decision} plain>${d.outcome === "triaged" && html`<${DuplicateLink} of=${d.duplicateOf} />`}${held && html`<b class="tone-attention">${streamReason(held)}</b>`}${provider}${when}<//>`;
 }
 
 // Promoted tickets the scheduler still lists, each with the journal entry that created it.
@@ -175,14 +176,22 @@ export function Triage({ lead } = {}) {
   const waiting = streams.some((row) => row.untriaged) || working.some((row) => row.event.data.outcome === "awaiting-promotion"), triaging = streams.some((row) => row.running);
   // The last pass stops at the first report it could not admit, so that reason holds every report still waiting.
   // Any other wait, such as a report edited during triage, belongs to its own report.
-  const waits = (statusSection("triageDecision").value?.results ?? []).filter((r) => r.outcome === "waiting");
-  const heldRow = (row) => ["waiting", "awaiting-promotion"].includes(row.event.data.outcome) ? (waits.find((r) => r.ticket === row.event.data.ticket) ?? waits.find((r) => r.admission))?.reason : undefined;
+  const decision = statusSection("triageDecision").value;
+  const waits = (decision?.results ?? []).filter((r) => r.outcome === "waiting");
+  const heldRow = (row) => {
+    if (!["waiting", "awaiting-promotion"].includes(row.event.data.outcome)) return;
+    const wait = waits.find((r) => r.ticket === row.event.data.ticket) ?? waits.find((r) => r.admission);
+    return wait?.providers?.length > 1 ? "waiting for a triage provider" : wait?.reason;
+  };
   return html`<${Page} title="Sources" hint=${HINT}
     actions=${html`${c.triage && html`<${SectionSwitch} kind="triage" label="Inbox triage" on="Triage on" off="Triage paused" /><${StartOptions} limits=${["reserve"]} />`}`} tools=${html`<${RunFilters} rows=${[...open, ...activity]} filters=${filters} query=${query} onFilters=${setFilters} onQuery=${setQuery} order=${{ label: "Result order", value: order, onChange: setOrder }} />`}>
     ${lead}
     <${Section} title="Inboxes" class="triage-inboxes" aside=${html`<${Button} size="sm" icon="play" label="Triage waiting reports now" title=${triaging ? "Triage is running" : waiting ? "Triage waiting reports now, once past the pause and the quota reserve" : "No reports are waiting"} disabled=${busy.value || !waiting || triaging} onClick=${actions.triageNow} /><a class="btn btn-sm btn-icon" href="/settings/sources" onClick=${follow} aria-label="Triage settings" title="Triage settings"><${Icon} name="gear" /></a>`}>
       ${c.triage && !live.value.triage && html`<p class="hint tone-attention"><${Icon} name="alert" /> Triage is paused. New reports wait until it is turned on.</p>`}
       ${streams.length ? streams.map((row) => html`<${InboxLine} key=${row.inboxId} row=${row} owed=${attention.filter((r) => r.event.data.inboxId === row.inboxId).length} />`) : html`<p class="muted">No project has an inbox.</p>`}
+      ${(decision?.providers ?? []).map(({ provider, reason }) => html`<div class="triage-inbox triage-provider" key=${provider}>
+        <b>${providerName(provider)}</b><span class="muted" title=${reason}>${reason === "selected" ? "selected on the last pass" : streamReason(reason)}</span>
+      </div>`)}
     <//>
     <${Section} title="Needs you" count=${owed.length || null}>
       ${owed.length

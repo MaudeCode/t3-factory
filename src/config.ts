@@ -124,7 +124,7 @@ export const configSchema = z.preprocess(input => {
   repair: z.object({ enabled: z.boolean().default(false), promptFile: absolute.default(fileURLToPath(new URL('../prompts/repair.md', import.meta.url))), cooldownMinutes: positive.default(60), checkMinutes: positive.default(30) }).strict().prefault({}),
   // Runs the owner starts from a ticket held back by earlier work; like repairs, the prompt defaults to the one beside this code.
   reconcile: z.object({ promptFile: absolute.default(fileURLToPath(new URL('../prompts/reconcile.md', import.meta.url))) }).strict().prefault({}),
-  triage: z.object({ enabled: z.boolean().default(false), concurrency: z.number().int().positive().default(3), quotaReservePercent: z.number().positive().max(100).default(5), promptFile: absolute }).strict().optional(),
+  triage: z.object({ enabled: z.boolean().default(false), concurrency: z.number().int().positive().default(3), quotaReservePercent: z.number().positive().max(100).default(5), providers: z.array(z.enum(SUPPORTED_DRIVERS)).min(1).max(SUPPORTED_DRIVERS.length).refine(list => new Set(list).size === list.length, 'Choose each triage provider once').optional(), promptFile: absolute }).strict().optional(),
   factorySkill: absolute,
   projects: z.array(z.object({
     name: z.string().min(1), enabled: z.boolean(), key: z.string().regex(/^[A-Z0-9]+$/),
