@@ -1,16 +1,16 @@
 // Everything that can start: what the owner queued, the scheduler's Up next list, Epics, and the tickets that came
 // from T3 sessions and inbox reports. The automatic queue and the owner's own stay visibly apart.
-import { html, signal, useState, useLayoutEffect } from "../lib/h.js";
-import { config, statusSection, needSection, sessionTicketCount, live, jobs, actions, busy, message, startRun, pendingEpic, pendingRun } from "../lib/store.js";
+import { html, signal, useLayoutEffect } from "../lib/h.js";
+import { config, statusSection, needSection, sessionTicketCount, live, jobs, actions, busy, message, pendingEpic, pendingRun } from "../lib/store.js";
 import { providerName, isOpen, matchesRunFilters, hasRunFilters, overrideText, ticketStatusLabel, safeLink } from "../lib/format.js";
-import { Button, Segmented, Tag, Mark, Icon, Empty, Facts, Page, Section, RowBody, Meta, Text, SortableList, RelativeTime } from "../ui/index.js";
-import { UpNext, Operations, StartOptions, OverrideChips, startOptions, forceStart, PlanRows, planProgress, CancelPlan, TicketRow, RowActions, SectionSwitch, PanelBar } from "./Deck.js";
+import { Button, Segmented, Tag, Mark, Icon, Empty, Facts, Section, RowBody, Meta, Text, SortableList, RelativeTime } from "../ui/index.js";
+import { QueuePage, swipeActions, requestStart, UpNext, Operations, StartOptions, OverrideChips, startOptions, forceStart, PlanRows, planProgress, CancelPlan, TicketRow, RowActions, SectionSwitch, PanelBar } from "./Deck.js";
 // How far through its tickets an Epic is, for its progress ring.
 const percentDone = (epic) => (epic?.tickets.length ? Math.round((100 * epic.tickets.filter((t) => t.done || epic.dismissed?.includes(t.id)).length) / epic.tickets.length) : 0);
-import { RunFilters } from "./Runs.js";
+import { useListFilters, RunFilters } from "./Runs.js";
 import { SessionTickets } from "./SessionTickets.js";
 import { ReadyReports, readyReportCount } from "./Triage.js";
-import { search, navigate, epicClick } from "../lib/router.js";
+import { search, navigate, visitView, epicClick, epicPanel } from "../lib/router.js";
 
 // Every Epic the tab can list. A running Epic reads from its plan, which keeps finished members and notes;
 // the rest come from status.epics with the scheduler's answer on whether they can start.
@@ -47,7 +47,7 @@ function matchEpics(list, filters, query) {
 function EpicStart({ epic, panel }) {
   const { provider, overrideLimits } = startOptions();
   const hold = epic.startBlock?.message ?? (pendingEpic(epic.id) ? "A request for this Epic is already pending." : null);
-  const run = () => startRun({ epic: epic.id, model: "auto", ...(provider ? { provider } : {}), overrideLimits });
+  const run = () => requestStart({ epic: epic.id, model: "auto", ...(provider ? { provider } : {}), overrideLimits });
   return panel
     ? html`<${Button} variant="primary" icon="play" label=${hold ?? `Run Epic: ${overrideText(overrideLimits).toLowerCase()} and start it`} disabled=${!!hold} onClick=${run} />`
     : html`<${Button} size="sm" icon="play" class="next-run epic-run" label=${hold ?? `Run Epic ${epic.title}`} disabled=${!!hold} onClick=${run} />`;
@@ -81,7 +81,7 @@ function EpicRow({ epic, show, narrowed, extra }) {
   return html`<div class="epic">
     <${TicketRow} ticket=${{ id, title: html`${epic.title}${block && html`<span class="epic-issue" title=${block}><${Icon} name="alert" label=${block} /></span>`}` }} plain meta=${{ project: undefined }}
       toggle=${{ expanded: opens ? open : undefined, disabled: !opens || narrowed, onClick: () => toggleEpic(id), label: `${open ? "Hide" : "Show"} the tickets of ${epic.title}` }}
-      link=${{ href: `?epic=${encodeURIComponent(id)}`, onClick: epicClick(id) }}
+      link=${{ href: `?epic=${encodeURIComponent(id)}`, onClick: epicClick(id), "aria-current": epicPanel.value === id ? "true" : undefined }}
       mark=${html`<${Mark} tone=${tone} progress=${percentDone(epic)} label=${`${label}${progress ? `, ${progress}` : ""}`} />`}
       badge=${html`<${Tag} tone=${tone}>${label}<//>`}
       actions=${!started && html`<${EpicStart} epic=${epic} />`}
@@ -101,7 +101,7 @@ export function EpicDetail({ epic, detail }) {
   const tracker = safeLink(detail?.url), done = percentDone(epic);
   return html`<${PanelBar} tone=${tone} progress=${epic ? done : undefined} label=${label} detail=${progress}>
       ${tracker && html`<a class="btn btn-icon btn-ghost" href=${tracker} target="_blank" rel="noopener noreferrer" aria-label="Open in tracker" title="Open in tracker"><${Icon} name="issueOpened" /></a>`}
-      ${epic && !epic.state && html`<${StartOptions} /><${EpicStart} epic=${epic} panel />`}
+      ${epic && !epic.state && html`<${StartOptions} detail /><${EpicStart} epic=${epic} panel />`}
       ${running && html`<${CancelPlan} plan=${epic} title=${`Cancel Epic ${epic.title}?`} label="Cancel Epic" danger />`}
     <//>
     <h3 class="ticket-title">${detail?.title ?? epic.title}</h3>
@@ -156,10 +156,10 @@ function Queued() {
     : html`<div class="queued-run"><div class="chain-row"><${Mark} label="Chain" /><${RowBody} title=${html`Chain to <b class="key">${p.target.key}</b>`}><${Meta}>${planProgress(p)}<//><//></div>
         <div class="next-actions"><${RowActions} label=${`More actions for the chain to ${p.target.key}`}><${CancelPlan} plan=${p} title=${`Cancel the chain to ${p.target.key}?`} label="Cancel chain" icon="x" class="next-run" />${top(p, i)}<//></div></div>
       <div class="epic-tickets"><${PlanRows} plan=${p} /></div>`;
-  return html`<${Section} class="queued" title="Queued" count=${plans.length} hint=${plans.length > 1 && "The top row gets the next free slot. Drag a handle to reorder, or focus it and press the arrow keys."}
+  return html`<${Section} class="queued" title="Your queue" count=${plans.length} hint=${plans.length > 1 && "The top row gets the next free slot. Drag a handle to reorder, or focus it and press the arrow keys."}
     aside=${html`<${SectionSwitch} kind="queue" label="Queued runs" on=${offAt ? html`Holds <${RelativeTime} at=${offAt} form="in" />` : "Queue on"} off=${onAt ? html`Starts <${RelativeTime} at=${onAt} form="in" />` : "Queue held"} />`}>
     <${SortableList} label="Queued, in the order they start" items=${plans} keyOf=${planName} onMove=${move}
-      render=${(p, i, grip) => html`<div class="queued-item">${plans.length > 1 && grip}<div class="queued-body">${item(p, i)}</div></div>`} />
+      render=${(p, i, grip) => html`<div class="queued-item" onTouchStart=${p.epic ? undefined : swipeActions}>${plans.length > 1 && grip}<div class="queued-body">${item(p, i)}</div></div>`} />
   <//>`;
 }
 
@@ -182,18 +182,20 @@ export function Queue() {
     q.delete("open");
     navigate(`/queue?${q}`, true, true);
   }, [search.value]);
-  const [filters, setFilters] = useState({});
-  const [query, setQuery] = useState("");
   const start = startOptions(), epics = epicLists(), up = needSection("upNext").value;
-  const tabs = html`<${Segmented} fitCounts label="Queue view" value=${view} onChange=${(v) => navigate(VIEWS[v])}
+  const tabs = html`<${Segmented} fitCounts label="Queue view" value=${view} onChange=${v => visitView("queue." + view, "queue." + v, VIEWS[v])}
     options=${[["next", "Up next", up?.tickets.length ?? 0], ["epics", "Epics", epics.open.length], ["sessions", "Sessions", sessionTicketCount()], ["reports", "Reports", readyReportCount()]]} />`;
   if (view === "sessions") return html`<${SessionTickets} lead=${tabs} />`;
   if (view === "reports") return html`<${ReadyReports} lead=${tabs} />`;
+  return html`<${QueueList} key=${view} view=${view} tabs=${tabs} up=${up} epics=${epics} start=${start} />`;
+}
+
+function QueueList({ view, tabs, up, epics, start }) {
+  const [filters, setFilters, query, setQuery] = useListFilters();
   const rows = [...(up?.tickets ?? []), ...(up?.held ?? []), ...[...epics.open, ...epics.finished].flatMap((epic) => epic.tickets)];
   // Both views have a count, so the title block keeps its shape and the toolbar stays put.
   const count = view === "next" ? (up?.tickets ?? []).filter((t) => matchesRunFilters(t, filters, query)).length : matchEpics(epics.open, filters, query).length;
-  return html`<${Page} class="runs queue" title="Queue" count=${count} tools=${html`<${RunFilters} rows=${rows} filters=${filters} query=${query} onFilters=${setFilters} onQuery=${setQuery} /><${StartOptions} />`}>
-    ${tabs}
+  return html`<${QueuePage} class="runs queue" tabs=${tabs} count=${count} tools=${html`<${RunFilters} rows=${rows} filters=${filters} query=${query} onFilters=${setFilters} onQuery=${setQuery} />`}>
     ${view === "next"
       ? html`<${Queued} /><${Operations} /><${UpNext} limit=${Infinity} filters=${filters} query=${query} start=${start} />`
       : html`<${Epics} filters=${filters} query=${query} />`}

@@ -38,9 +38,9 @@ export async function checkTimesFollowClock(where, read, also) {
 
 // Open the shared list search before driving a page's ordinary filtering checks.
 export async function openSearch() {
-  const button = document.querySelector('button[aria-label="Search"]');
+  const button = document.querySelector('button.list-filter');
   if (button.getAttribute('aria-expanded') !== 'true') button.click();
-  await new Promise(resolve => setTimeout(resolve, 60));
+  await until(() => document.querySelector('.popover:popover-open input.search'), 'Filter search opens');
   const input = document.querySelector('input.search');
   if (!input) throw new Error('Search did not open');
   return input;
@@ -54,8 +54,8 @@ export async function checkPageHead() {
   const assert = (ok, message) => { if (!ok) throw new Error(message); };
   const head = document.querySelector('.page-head'), r = el => el.getBoundingClientRect();
   const title = head?.querySelector('h1'), tools = head?.querySelector('.page-tools'), strip = head?.querySelector('.page-actions');
-  const search = head?.querySelector('button[aria-label="Search"]');
-  assert(title && search, 'the head has a title and a Search button');
+  const search = head?.querySelector('button.list-filter');
+  assert(title && search, 'the head has a title and a Filter button');
   const buttons = [...head.querySelectorAll('button')].filter(el => el.getClientRects().length);
   // One row is a control plus the segmented group's border, 34px for a mouse and 46px with touch targets, inside the sticky head's own padding.
   const style = getComputedStyle(head), padTop = parseFloat(style.paddingTop), padBottom = parseFloat(style.paddingBottom);
@@ -69,7 +69,7 @@ export async function checkPageHead() {
   words.selectNodeContents(title);
   assert([...words.getClientRects()].every(line => line.left >= block.left - 1 && line.right <= block.right + 1), 'the title reads in full inside its block');
   if (narrow) {
-    assert(r(search).top < t.bottom && r(search).bottom > t.top, 'Search shares the title row');
+    assert(r(search).top < t.bottom && r(search).bottom > t.top, 'Filter shares the title row');
     assert(tools, 'the head has a tools group');
     const visible = el => el.getClientRects().length > 0;
     for (const button of [...tools.querySelectorAll('button')].filter(visible)) assert(r(button).top < t.bottom && r(button).bottom > t.top, 'tools share the title row');

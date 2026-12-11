@@ -3,9 +3,9 @@ import { config, statusSection, live, busy, actions, launchOperations, TRIAGE_OR
 import { confirmAction } from "../lib/confirmation.js";
 import { byNewest, trackerLink, matchesRunFilters, operationText, overrideText, projectLink, promotionLimit, providerName, streamReason, ticketKey, triageSummary } from "../lib/format.js";
 import { Button, Field, Input, Slots, Check, Tag, Icon, Empty, Link, Section, Page, RelativeTime } from "../ui/index.js";
-import { TicketRow, RunNow, runNow, startHold, openRun, StartOptions, startOptions, SectionSwitch } from "./Deck.js";
-import { RunFilters, TicketSelection } from "./Runs.js";
-import { follow, ticketClick } from "../lib/router.js";
+import { QueuePage, TicketRow, RunNow, runSelected, startHold, openRun, StartOptions, startOptions, SectionSwitch } from "./Deck.js";
+import { useListFilters, RunFilters, TicketSelection } from "./Runs.js";
+import { useViewState, follow, ticketClick } from "../lib/router.js";
 
 const HINT = "Untrusted inbox reports are checked against each project's tickets and code in a read-only sandbox. Actionable reports that pass the promotion checks become ready tickets in the project, written by factory code without the report's text. Every open report is listed once by what it waits on: under Needs you until you make a ticket of it, send it through triage again or close it, and under In progress while triage or promotion will act on it.";
 const verdictTone = { actionable: "on", "needs-info": "attention", duplicate: "ok", "already-exists": "ok", spam: "label" };
@@ -115,9 +115,8 @@ const narrowedBy = (filters, query) => query.trim() || Object.values(filters).so
 // Tickets promoted from inbox reports that have not started: the Queue page's Reports view. Each stays until a run
 // launches or it leaves the ready statuses. `lead` is the Queue's view switch.
 export function ReadyReports({ lead }) {
-  const [filters, setFilters] = useState({});
-  const [query, setQuery] = useState("");
-  const [order, setOrder] = useState("newest");
+  const [filters, setFilters, query, setQuery] = useListFilters();
+  const [order, setOrder] = useViewState("reports.order", "newest");
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState([]);
   const start = startOptions(), tickets = promotedTickets(config.value);
@@ -130,14 +129,13 @@ export function ReadyReports({ lead }) {
   }, [visibleIds]);
   const picked = rows.filter((r) => selected.includes(r.id));
   const held = picked.map((r) => startHold(r) ?? r.unavailable).find(Boolean);
-  return html`<${Page} class="queue" title="Queue" count=${rows.length}
-    tools=${html`<${RunFilters} rows=${tickets} filters=${filters} query=${query} onFilters=${setFilters} onQuery=${setQuery} order=${{ label: "Promotion order", value: order, onChange: setOrder }} /><${StartOptions} /><${TicketSelection} selecting=${selecting} onChange=${() => { setSelecting(!selecting); setSelected([]); }} />`}>
-    ${lead}
+  return html`<${QueuePage} class="queue" tabs=${lead} count=${rows.length}
+    tools=${html`<${RunFilters} rows=${tickets} filters=${filters} query=${query} onFilters=${setFilters} onQuery=${setQuery} order=${{ label: "Promotion order", value: order, onChange: setOrder }} /><${TicketSelection} selecting=${selecting} onChange=${() => { setSelecting(!selecting); setSelected([]); }} />`}>
     <${Section} class="list">
       ${selecting && !!rows.length && html`<div class="selection-bar">
         <${Check} label="Select visible" aria-label="Select visible promoted tickets" checked=${picked.length === rows.length} indeterminate=${picked.length > 0 && picked.length < rows.length} disabled=${busy.value} onChange=${() => setSelected(picked.length === rows.length ? [] : rows.map((r) => r.id))} />
         <span class="muted">${picked.length} selected</span>
-        <${Button} size="sm" icon="play" label="Run selected tickets" disabled=${!picked.length || !!held} title=${held ?? `${overrideText(start.overrideLimits)} and start selected tickets.`} onClick=${() => { for (const r of picked) runNow(r, r.unavailable, ORIGIN, start); setSelected([]); }} />
+        <${Button} size="sm" icon="play" label="Run selected tickets" disabled=${!picked.length || !!held} title=${held ?? `${overrideText(start.overrideLimits)} and start selected tickets.`} onClick=${() => runSelected(picked, ORIGIN, start, () => setSelected([]))} />
       </div>`}
       ${rows.length
         ? rows.map((row) => html`<${Result} key=${row.id} row=${row} start=${start} progress=${pendingFor(row)}
@@ -150,9 +148,8 @@ export const readyReportCount = () => promotedTickets(config.value).length;
 
 // The Sources page's Inbox triage view; `lead` is its view switch.
 export function Triage({ lead } = {}) {
-  const [filters, setFilters] = useState({});
-  const [query, setQuery] = useState("");
-  const [order, setOrder] = useState("newest");
+  const [filters, setFilters, query, setQuery] = useListFilters();
+  const [order, setOrder] = useViewState("inbox.order", "newest");
   const c = config.value;
   const streams = statusSection("triageStreams").value || [], results = statusSection("triageResults").value || [];
   // Each open report is listed once from the inbox's live state, so newer results never push it out. Needs you: the

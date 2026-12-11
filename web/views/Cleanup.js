@@ -2,7 +2,7 @@
 import { html, useEffect, useState, useRef } from "../lib/h.js";
 import { config, statusSection, operations, loadCleanup, inspectCleanup, startCleanup, stopCleanupQueue, cleanupOperationHolds, actions, message, runtimeName, runtimeShortName } from "../lib/store.js";
 import { cleanupResultSummary, projectCleanupResults, clockTime, formatBytes as bytes, ticketLink, threadLink, safeLink, prLabel } from "../lib/format.js";
-import { follow } from "../lib/router.js";
+import { useViewState, follow } from "../lib/router.js";
 import { Button, RowBody, Meta, Tag, Help, Icon, Page, Section, Segmented, Facts, Empty, Timeline, Link, Check, RelativeTime } from "../ui/index.js";
 import { confirmAction } from "../lib/confirmation.js";
 import { RunFilters } from "./Runs.js";
@@ -114,7 +114,7 @@ function CleanupRow({ item, selecting, selected, onSelect, onRemove, refreshing 
 
 export function Cleanup() {
   const [snapshot, setData] = useState(null), [error, setError] = useState(""), [loading, setLoading] = useState(false);
-  const [filters, setFilters] = useState({ query: new URLSearchParams(location.search).get("query") ?? "", repository: "", ownership: "", view: "present", sort: "action" });
+  const [filters, setFilters] = useViewState("storage.filters", { query: new URLSearchParams(location.search).get("query") ?? "", repository: "", ownership: "", view: "present", sort: "action" });
   const [selecting, setSelecting] = useState(false), [selected, setSelected] = useState([]), [revision, setRevision] = useState(0), [preparing, setPreparing] = useState(false);
   const batchRead = useRef(), generation = useRef(0), wasRunning = useRef(false), rescan = useRef(false), scope = useRef("");
   const ops = operations.value.filter(op => op.kind === "cleanup"), running = ops.some(op => ["queued", "running"].includes(op.state));

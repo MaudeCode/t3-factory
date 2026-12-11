@@ -1,4 +1,5 @@
 // Real application views and store, synthetic authentication and dispatch only.
+import { finishConfirmation } from "../../web/lib/confirmation.js";
 import { html, render } from "../../web/lib/h.js";
 import "../../web/lib/theme.js";
 import * as store from "../../web/lib/store.js";
@@ -76,13 +77,13 @@ async function run() {
   const number = root.querySelector('[aria-label="Ticket number"]');
   number.value = '7'; number.dispatchEvent(new Event('input', { bubbles: true })); await pause();
   assert(!root.querySelector('[role="alert"]') && !root.querySelector('button[type="submit"]').disabled, 'a typed ticket repairs an invalid link');
-  root.querySelector('button[type="submit"]').click(); await pause();
+  root.querySelector('button[type="submit"]').click(); finishConfirmation(true); await pause();
   try { assert(calls.length === 1 && calls[0].input.ticket === 'APP-7', 'the repaired link dispatches the typed ticket'); } finally { release?.(); }
   await pause();
   calls = []; release = null;
   await show('/start?ticket=APP-123&chain=all&allowMissingReadyLabel=true&model=evil');
   const button = root.querySelector('button[type="submit"]');
-  button.click(); button.click();
+  button.click(); button.click(); finishConfirmation(true);
   await pause();
   try {
     assert(calls.length === 1, 'repeated clicks submit once');
@@ -107,7 +108,7 @@ async function whitespace() {
     input.value = ' 123 ';
     input.dispatchEvent(new Event('input', { bubbles: true }));
     await pause();
-    root.querySelector('button[type="submit"]').click();
+    root.querySelector('button[type="submit"]').click(); finishConfirmation(true);
     await pause();
     try {
       assert(calls.length === 1, `pasted whitespace submits once on ${path}`);
@@ -136,7 +137,7 @@ async function paste() {
   await pause();
   assert(named() === 'T3F-48', `re-pasting the named ticket keeps T3F-48, got ${named()}`);
   calls = []; release = null;
-  root.querySelector('button[type="submit"]').click();
+  root.querySelector('button[type="submit"]').click(); finishConfirmation(true);
   await pause();
   try { assert(calls.length === 1 && calls[0].input.ticket === 'T3F-48', 'the pasted project and number dispatch together'); } finally { release?.(); }
   await pause();
@@ -223,7 +224,7 @@ async function duoLayout() {
     if (coarse) assert(b.width >= 44 && b.height >= 44, `shell links and buttons have touch targets: ${el.getAttribute('aria-label') ?? el.textContent.trim()}`);
   }
   const meters = [...root.querySelectorAll('.machine')].map(bounds);
-  assert(contentWidth() > 600 ? meters[0].top === meters[1].top : meters[1].top >= meters[0].bottom, 'provider meters use two columns only when there is room');
+  assert(contentWidth() > 700 && contentWidth() <= 1060 ? meters.every(m => m.top === meters[0].top) : meters.slice(1).every((m, i) => m.top >= meters[i].bottom), 'capacity stacks on phones and in the desktop side column');
   const hrefs = () => [...document.querySelectorAll('.side nav a, .tabbar a, .more-list a')].filter(visible).map(a => a.getAttribute('href'));
   if (phone) {
     const tabs = [...root.querySelectorAll('.tabbar a, .tabbar button')];

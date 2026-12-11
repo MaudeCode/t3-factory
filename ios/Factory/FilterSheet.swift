@@ -15,6 +15,7 @@ struct FilterForm: Decodable {
         var id: String { key }
     }
 
+    let title: String?
     let text: String
     let searchLabel: String
     let fields: [Field]
@@ -38,11 +39,13 @@ struct FilterSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    TextField(form.searchLabel, text: $text)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.done)
+                if !form.searchLabel.isEmpty {
+                    Section {
+                        TextField(form.searchLabel, text: $text)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.done)
+                    }
                 }
                 Section {
                     ForEach(form.fields) { field in
@@ -51,20 +54,20 @@ struct FilterSheet: View {
                         }
                     }
                 }
-                Button("Clear filters", systemImage: "xmark.circle") {
+                Button(form.title == nil ? "Clear filters" : "Reset options", systemImage: "xmark.circle") {
                     text = ""
                     submit(Dictionary(uniqueKeysWithValues: form.fields.map { ($0.key, $0.reset) }))
                 }
                 .disabled(busy || (text.isEmpty && !form.fields.contains { $0.selected != $0.reset }))
             }
-            .navigationTitle("Filters")
+            .navigationTitle(form.title ?? "Filters")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", systemImage: "xmark") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Apply filters", systemImage: "checkmark") { submit(form.values, apply: true) }
+                    Button(form.title == nil ? "Apply filters" : "Apply options", systemImage: "checkmark") { submit(form.values, apply: true) }
                         .disabled(busy)
                 }
             }
@@ -98,10 +101,10 @@ struct FilterSheet: View {
                     }
                 }
             }
-            .alert("Couldn’t update filters", isPresented: $failed) {
+            .alert("Couldn’t apply changes", isPresented: $failed) {
                 Button("OK") {}
             } message: {
-                Text("Return to the list and open Filters again.")
+                Text("Return to the list and try again.")
             }
         }
     }
@@ -110,7 +113,7 @@ struct FilterSheet: View {
         if field.selected.count == 1, let id = field.selected.first {
             return field.options.first { $0.id == id }?.title ?? id
         }
-        return field.selected.isEmpty ? "Any" : "\(field.selected.count) selected"
+        return field.selected.isEmpty ? (form.title == nil ? "Any" : "None") : "\(field.selected.count) selected"
     }
 
     private func submit(_ values: [String: [String]], apply: Bool = false) {

@@ -10,7 +10,7 @@ import { confirmation, finishConfirmation } from "../lib/confirmation.js";
 // A `mounted` panel keeps its content in the page while closed, for controls other parts of the page read.
 export function Popover({ open, onClose, anchor, label, width = 300, children, class: extra = "", beside, mounted }) {
   const ref = useRef();
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     const panel = ref.current, trigger = anchor.current;
     const position = () => {

@@ -1,4 +1,5 @@
 // Synthetic data, actual queue component and dispatch store. No live dispatches.
+import { finishConfirmation } from "../../web/lib/confirmation.js";
 import { until, openSearch, checkPageHead, tickRenders, checkTickRendersTimesOnly } from "./search.js";
 import { html, render } from "../../web/lib/h.js";
 import "../../web/lib/theme.js";
@@ -47,12 +48,16 @@ async function run() {
     const first = button(1);
     try {
       first.click();
+      finishConfirmation(false);
+      assert(!operations.value.length, "declining the override leaves the ticket unqueued");
+      first.click();
+      finishConfirmation(true);
       await pause();
       assert(!button(1), "starting request replaces the clicked queue row");
       assert(root.querySelectorAll('.operation').length === 1, "one request row represents the starting ticket");
       first.click();
       assert(!button(2).disabled, "other tickets remain usable");
-      button(2).click();
+      button(2).click(); finishConfirmation(true);
       await pause();
       assert(calls.length === 1, "checks serialize and double clicks do not resend");
       assert(JSON.stringify(calls[0].input) === JSON.stringify({ ticket: "APP-1", model: "auto", overrideLimits: true }), "Run now chooses the model at dispatch with the named ticket and override");
@@ -64,13 +69,13 @@ async function run() {
     assert(!button(1).disabled, "refused request can be retried");
     assert(root.querySelector(".operation")?.textContent.includes("quota-exhausted"), "existing request rows expose refusal feedback");
     assert(!button(3).disabled, "missing predicted model does not prevent automatic dispatch");
-    button(3).click();
+    button(3).click(); finishConfirmation(true);
     await pause();
     assert(calls[2]?.input.ticket === "APP-3" && calls[2].input.model === "auto", "a row without a predicted model dispatches automatically");
     status.value = { ...state.status, upNext: { ...state.status.upNext, tickets: [ticket(1), { ...ticket(2), modelId: "removed", model: "Retired model" }, ticket(3, null)] } };
     await pause();
     assert(!button(2).disabled, "a removed predicted model does not prevent automatic dispatch");
-    button(2).click();
+    button(2).click(); finishConfirmation(true);
     await pause();
     assert(calls[3]?.input.ticket === "APP-2" && calls[3].input.model === "auto", "stale model metadata is never pinned to a request");
     operations.value = [{ id: "unknown", input: { ticket: "app-1" }, state: "uncertain" }];
@@ -364,7 +369,7 @@ async function runsHistory() {
 async function runsHeader() {
   await showProjects();
   // The list's own head: on Runs the selected run beside it has a head too, and that one changes with the selection.
-  const bounds = () => [...(root.querySelector('.runs-list') ?? root).querySelectorAll('.page-head h1, .page-head [aria-label="Start provider"], .page-head [aria-label="Override limits"], .page-head [aria-label="Search"], .page-head [aria-label^="Filter runs"], [aria-label="State"], [aria-label="Queue view"]')].map(el => {
+  const bounds = () => [...(root.querySelector('.runs-list') ?? root).querySelectorAll('.page-head h1, .page-head [aria-label="Start provider"], .page-head [aria-label="Override limits"], .page-head [aria-label^="Filter runs"], [aria-label="State"], [aria-label="Queue view"]')].map(el => {
     const { x, y, height } = el.getBoundingClientRect();
     return [x, y, height];
   });
@@ -420,7 +425,7 @@ async function queueTransitions() {
   status.value = { ...filterState.status, plans: [{ ...plan, state: 'cancelled' }] }; await pause();
   assert(queueKeys() === 'APP-1,WEB-2,APP-3' && heldKeys() === 'APP-4,WEB-5', 'settled jobs and cancelled chains restore queue snapshot');
   await showQueued();
-  const queuedSections = () => [...root.querySelectorAll('section h2')].filter(h => h.textContent.startsWith('Queued'));
+  const queuedSections = () => [...root.querySelectorAll('section h2')].filter(h => h.textContent.startsWith('Your queue'));
   assert(queuedSections().length === 1 && queuedSections()[0].querySelector('small').textContent === '2', 'queued runs share one counted section');
   assert(root.querySelector('.chain-row').textContent.includes('APP-1') && root.querySelector('.chain-row').textContent.includes('no free app slot') && root.querySelector('.chain-row .meta-detail').title === 'Waiting for a free app slot', 'a queued single run names its ticket and its waiting reason in a few words');
   assert(queueKeys() === 'APP-3', 'the plans replace the stale queue rows');

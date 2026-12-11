@@ -3,7 +3,7 @@
 // event stream, the poll fallback, and every action that reloads all feed the same path.
 import { signal, computed, batch } from "./h.js";
 import { api, post } from "./api.js";
-import { clone, uuid, moveItem, repoFromPath, ticketKey, cleanupOperationState, operationText, OVERRIDES, PROVIDERS } from "./format.js";
+import { clone, uuid, moveItem, repoFromPath, ticketKey, cleanupOperationState, operationText, nowSections, OVERRIDES, PROVIDERS } from "./format.js";
 
 // State -----------------------------------------------------------------
 export const auth = signal({ mode: "pairing", loginUrl: "" });
@@ -131,6 +131,10 @@ export const dirty = computed(
   () => !!config.value && JSON.stringify(config.value) !== JSON.stringify(base.value),
 );
 export const jobs = computed(() => statusSection("jobs").value || []);
+export const dashboard = computed(() => nowSections({
+  jobs: jobs.value, plans: statusSection("plans").value ?? [], operations: launchOperations.value,
+  reports: statusSection("triageReports").value ?? [], issues: issues.value,
+}));
 
 api.onUnauthorized = () => batch(() => { unavailable.value = false; authenticated.value = false; });
 

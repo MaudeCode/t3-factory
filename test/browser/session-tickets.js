@@ -156,7 +156,7 @@ async function run() {
   assert(tray()?.querySelector(".issue-title")?.textContent === "T3 /api/orchestration/shell returned HTTP 503", "a saved error without problems still shows its message");
   update({ sessionTickets: { ...state.status.sessionTickets, error: null } }); await pause();
   assert(!tray() && !root.querySelector("button.conn") && root.querySelector('.conn[role="status"]') && !root.querySelector(".stale-list"), "clearing the last issue closes the list and restores the plain indicator");
-  for (const el of [root.querySelector(".next"), root.querySelector('button[aria-label="Search"]')]) { const b = el.getBoundingClientRect(); assert(b.left >= 0 && b.right <= innerWidth, "content fits the viewport"); }
+  for (const el of [root.querySelector(".next"), root.querySelector('button.list-filter')]) { const b = el.getBoundingClientRect(); assert(b.left >= 0 && b.right <= innerWidth, "content fits the viewport"); }
   assert(document.documentElement.scrollWidth <= innerWidth, "no horizontal overflow");
   await show({ sessionTickets: { at, error: null, rows: [] } });
   assert(root.querySelector(".empty")?.textContent.includes("No session has reported"), "an empty list says so");
@@ -172,14 +172,18 @@ async function density() {
   await show();
   const head = root.querySelector('.page-head'), height = head.getBoundingClientRect().height;
   assert(!root.querySelector('input.search'), 'search starts collapsed');
-  const inactiveBackground = getComputedStyle(button('Search')).backgroundColor;
+  const inactiveBackground = getComputedStyle(root.querySelector('button.list-filter')).backgroundColor;
   assert(root.querySelector('h1 small')?.textContent === '4', 'ticket count stays beside the page title');
   assert(!root.querySelector('.section.list > header'), 'the list has no repeated section heading');
-  if ((root.querySelector('.content')?.clientWidth ?? innerWidth) >= 800) assert(height <= 66.5, 'the title and collapsed toolbar share one row, inside the sticky head\'s padding, when they fit');
+  const width = root.querySelector('.content')?.clientWidth ?? innerWidth;
+  if (width > 1060) {
+    const skyline = head.querySelector(".skyline").getBoundingClientRect();
+    assert(skyline.width && [...head.querySelectorAll(".page-tools button")].filter(el => el.getClientRects().length).every(el => skyline.right <= el.getBoundingClientRect().left) && height <= 165, "the desktop skyline leaves every control clear");
+  } else if (width >= 800) assert(height <= 66.5, "the compact toolbar shares one row");
   const input = await openSearch();
   assert(document.activeElement === input, 'opening search focuses the field');
   assert(Math.abs(head.getBoundingClientRect().height - height) < 1, 'opening search does not expand the toolbar');
-  const panel = document.querySelector('.search-panel').getBoundingClientRect();
+  const panel = document.querySelector('.popover[aria-label="Filters"]:popover-open').getBoundingClientRect();
   assert(panel.left >= 8 && panel.right <= innerWidth - 8 && panel.top >= 8 && panel.bottom <= innerHeight - 8, 'search fits the visible viewport');
   input.value = 'APP-2'; input.dispatchEvent(new Event('input', { bubbles: true })); await pause();
   assert(keys().join() === 'APP-2' && root.querySelector('h1 small').textContent === '1', 'search filters rows and updates the visible count');
@@ -189,14 +193,14 @@ async function density() {
   const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
   input.dispatchEvent(enter); await pause();
   assert(enter.defaultPrevented, 'Enter cannot activate the Search button after focus returns to it');
-  assert(!root.querySelector('input.search') && keys().join() === 'APP-2' && button('Search').getAttribute('aria-pressed') === 'true', 'Enter collapses search while keeping its query and active indicator');
-  assert(getComputedStyle(button('Search')).backgroundColor !== inactiveBackground, 'the collapsed search button visibly marks an active query');
+  assert(!root.querySelector('input.search') && keys().join() === 'APP-2' && root.querySelector('button.list-filter').getAttribute('aria-pressed') === 'true', 'Enter collapses search while keeping its query and active indicator');
+  assert(getComputedStyle(root.querySelector('button.list-filter')).backgroundColor !== inactiveBackground, 'the collapsed search button visibly marks an active query');
   assert((await openSearch()).value === 'APP-2', 'reopening search keeps the query');
   button('Clear search').click(); await pause();
   assert(keys().length === 4 && root.querySelector('h1 small').textContent === '4', 'Clear search restores all rows and the count');
-  assert(getComputedStyle(button('Search')).backgroundColor === inactiveBackground, 'clearing the query removes its visual indicator');
+  assert(getComputedStyle(root.querySelector('button.list-filter')).backgroundColor === inactiveBackground, 'clearing the query removes its visual indicator');
   document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await pause();
-  assert(!root.querySelector('input.search') && document.activeElement === button('Search'), 'Escape collapses search and restores focus');
+  assert(!root.querySelector('input.search') && document.activeElement === root.querySelector('button.list-filter'), 'Escape collapses search and restores focus');
   assert(document.documentElement.scrollWidth <= innerWidth, 'the compact header and list fit the viewport');
   return { passed: true, viewport: [innerWidth, innerHeight] };
 }

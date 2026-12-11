@@ -2,9 +2,9 @@
 // Read-only apart from starting a run; the tracker stays one link away. Its Factory tab holds what the scheduler
 // knows about the ticket: where it stands and its latest run.
 import { html, useState, useEffect, useLayoutEffect, useRef } from "../lib/h.js";
-import { config, needSection, statusSection, jobs, history, loadHistory, busy, launchOperations, actions, pendingRun, startRun, runtimeName } from "../lib/store.js";
+import { config, needSection, statusSection, jobs, history, loadHistory, busy, launchOperations, actions, pendingRun, runtimeName } from "../lib/store.js";
 import { api } from "../lib/api.js";
-import { ticketPanel, closeTicket, epicPanel, closeEpic, follow, ticketClick, navigate } from "../lib/router.js";
+import { ticketPanel, closeTicket, epicPanel, closeEpic, follow, ticketClick, navigate, restorePanelOrigin } from "../lib/router.js";
 import { ticketKey, safeLink, stateLabel, toneOf, overrideText, byNewest, ticketStatusLabel, isOpen, threadLink, PENDING_KINDS, ticketRefusal, evidenceLines, planLaunchBlock, holdNote, modelName } from "../lib/format.js";
 import { Button, Dialog, Icon, Tag, Mark, Meta, Facts, Empty, Text, Segmented, RelativeTime } from "../ui/index.js";
 import { startHold, runNow, forceStart, startOptions, Investigate, DismissPlanTicket, PanelBar } from "./Deck.js";
@@ -210,6 +210,22 @@ export function TicketPanel() {
   const epic = epicKey ? epicById(epicKey) : undefined;
   // A member ticket opens over its Epic; closing it remounts the Epic with a fresh tracker read.
   const mode = usePanelMode(Boolean(path)), side = mode !== "modal";
+  useLayoutEffect(() => {
+    if (!path || mode !== "split") return;
+    const selected = document.querySelector('main [data-anchor][aria-current=true], main [data-anchor] .next-ticket[aria-current=true]');
+    if (!selected) return;
+    const frame = requestAnimationFrame(() => {
+      const box = selected.getBoundingClientRect();
+      if (box.bottom > innerHeight || box.top < 0) selected.scrollIntoView({ block: "center" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [path, mode]);
+  useLayoutEffect(() => {
+    if (!path) {
+      const frame = requestAnimationFrame(restorePanelOrigin);
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [path]);
   const shape = `ticket-panel${side ? " docked" : ""}${mode === "split" ? " split-panel" : ""}`;
   if (epicKey) return html`<${Dialog} key="epic" class=${shape} modal=${!side} open onClose=${closeEpic} title="Epic" head=${side && html`<${PanelGrip} />`}>
     ${state}

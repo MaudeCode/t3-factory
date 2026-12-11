@@ -1,8 +1,8 @@
 import { html, useState } from "../lib/h.js";
-import { config, statusSection, jobs, actions, operations, pendingReview, startRun } from "../lib/store.js";
+import { config, statusSection, jobs, actions, operations, pendingReview } from "../lib/store.js";
 import { until, byNewest, repoLink, releaseLink, span } from "../lib/format.js";
 import { Button, Field, Input, Select, Toggle, Range, Tag, Empty, Link, Dialog, Section, Page, RowBody, Icon, RelativeTime } from "../ui/index.js";
-import { RunGroup, Operations, SectionSwitch } from "./Deck.js";
+import { requestStart, RunGroup, Operations, SectionSwitch } from "./Deck.js";
 import { follow } from "../lib/router.js";
 
 const minutes = (n) => span(n * 60);
@@ -77,7 +77,7 @@ export function Upstream({ lead } = {}) {
                   <span><${RowBody} title=${html`<b>${u.name}</b>`}><${Link} href=${repoLink(u.repo)}>${u.repo}<//>${u.prereleases ? ", pre-releases" : ""}, ${w.projectName}${w.enabled ? "" : " (off)"}<//></span>
                   <span class="release-state row-actions">
                     ${r?.reviewing ? html`<${Tag} tone="on">reviewing<//>` : r?.pending ? html`<${Tag} tone="attention">review due<//>` : r?.latest ? html`<${Tag} tone="ok">up to date<//>` : html`<${Tag}>new<//>`}
-                    ${r?.pending && html`<${Button} size="sm" icon="play" label=${`Review ${u.name} now`} disabled=${pendingReview(u.repo)} onClick=${() => startRun({ upstream: u.repo, model: "auto", overrideLimits: true })} />`}
+                    ${r?.pending && html`<${Button} size="sm" icon="play" label=${`Review ${u.name} now`} disabled=${pendingReview(u.repo)} onClick=${() => requestStart({ upstream: u.repo, model: "auto", overrideLimits: true })} />`}
                     <${Button} size="sm" icon="gear" label=${`Edit ${u.name} watch`} onClick=${() => setEdit({ ...w, entry: u })} />
                   </span>
                   <span class="release-versions">

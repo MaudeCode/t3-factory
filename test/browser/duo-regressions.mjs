@@ -7,7 +7,7 @@ const origin = process.env.FACTORY_FIXTURE_URL ?? "http://127.0.0.1:3860";
 async function installRail(page) {
   // The production bridge imports /lib/ while the fixtures serve the same modules under /web/lib/.
   await page.addScriptTag({ type: "importmap", content: JSON.stringify({ imports: { "/lib/": "/web/lib/" } }) });
-  await page.evaluate(() => { window.webkit = { messageHandlers: { factoryRail: { postMessage(state) { window.railItems = state.actions; } } } }; });
+  await page.evaluate(() => { window.webkit = { messageHandlers: { factoryRail: { postMessage(state) { window.railItems = state.actions; window.railAttention = state.attention; } } } }; });
   await page.addScriptTag({ url: "/ios/Factory/FactoryRail.js" });
   await page.waitForFunction(() => !!window.factoryRail);
 }
@@ -37,11 +37,39 @@ for (const [name, engine] of [["Chromium", chromium], ["WebKit", webkit]]) {
         assert(await page.getByRole("switch", { name: "Automation" }).isVisible());
         assert(await page.getByRole("button", { name: "Start a run" }).isVisible());
       }],
+      ["the native attention badge includes the owner inbox", "now", "nowTests", 382, async page => {
+        await page.evaluate(() => nowTests.show());
+        await installRail(page);
+        await page.waitForFunction(() => window.railAttention === 4);
+        await page.evaluate(() => factoryRail.navigate("/queue"));
+        await page.getByRole("heading", { name: /^Queue/ }).first().waitFor();
+        assert.equal(await page.evaluate(() => window.railAttention), 4);
+      }],
+      ["native start options stay drafts until applied and follow the active view", "session-tickets", "sessionTests", 382, async page => {
+        await page.evaluate(() => sessionTests.show());
+        await installRail(page);
+        const action = await page.waitForFunction(() => window.railItems?.find(a => a.path.endsWith("#options")));
+        const path = (await action.jsonValue()).path;
+        const edit = draft => page.evaluate(([path, draft]) => factoryRail.editFilters(path, draft), [path, draft]);
+        const form = await edit({});
+        const values = { provider: ["codex"], limits: ["labels"] };
+        assert.equal((await edit({ values })).fields[0].selected[0], "codex");
+        assert.deepEqual(await edit({}), form);
+        await edit({ values, apply: true });
+        await page.waitForFunction(() => window.railItems.some(a => a.name.includes("Codex") && a.badge === 1));
+        assert.deepEqual((await edit({})).fields[1].selected, ["labels"]);
+        await page.evaluate(() => factoryRail.navigate("/runs"));
+        assert.equal(await edit({ values, apply: true }), null);
+      }],
       ["native composer Back keeps Now expanded", "runs", "runsTests", 382, async page => {
         await page.evaluate(() => runsTests.show("/"));
         await installRail(page);
         const working = page.locator(".now-section").filter({ has: page.getByRole("heading", { name: /^Working/ }) });
         await working.getByRole("button", { name: /more$/ }).click();
+        await page.evaluate(() => factoryRail.navigate("/queue"));
+        await page.getByRole("heading", { name: /^Queue/ }).first().waitFor();
+        await page.evaluate(() => factoryRail.navigate("/"));
+        await working.getByRole("button", { name: "Show fewer" }).waitFor();
         await page.evaluate(() => factoryRail.openAction("/start/new"));
         await page.getByRole("heading", { name: "Start a run" }).waitFor();
         await page.evaluate(() => factoryRail.back());
@@ -73,8 +101,8 @@ for (const [name, engine] of [["Chromium", chromium], ["WebKit", webkit]]) {
       ["native filter draft previews choices and applies to its originating list", "session-tickets", "sessionTests", 382, async page => {
         await page.evaluate(() => sessionTests.show());
         await installRail(page);
-        const action = await page.waitForFunction(() => window.railItems?.find(a => a.nativeFilters));
-        const path = (await action.jsonValue()).path;
+        const action = await page.waitForFunction(() => window.railItems?.find(a => a.name === "Filter" && a.nativeFilters));
+        let path = (await action.jsonValue()).path;
         const edit = draft => page.evaluate(([path, draft]) => factoryRail.editFilters(path, draft), [path, draft]);
         const form = await edit({});
         const field = (form, key) => form.fields.find(f => f.key === key);
@@ -85,10 +113,19 @@ for (const [name, engine] of [["Chromium", chromium], ["WebKit", webkit]]) {
         assert.deepEqual(field(preview, "projects").selected, [project.id]);
         assert.deepEqual(field(await edit({}), "projects").selected, []);
         await edit({ values, text: "APP-2", apply: true });
-        await page.waitForFunction(() => window.railItems.some(a => a.nativeFilters && a.badge === 2));
+        const applied = await page.waitForFunction(() => window.railItems.find(a => a.name === "Filter" && a.badge === 2));
+        assert.equal(await edit({}), null, "the old scope is withdrawn when the applied URL changes");
+        path = (await applied.jsonValue()).path;
         assert.equal((await edit({})).text, "APP-2");
         assert.deepEqual(field(await edit({}), "order").selected, ["oldest"]);
         assert.equal(await page.getByRole("dialog", { name: "Filters" }).count(), 0);
+        await page.evaluate(() => factoryRail.navigate("/"));
+        await page.locator(".now-head").waitFor();
+        await page.evaluate(() => factoryRail.navigate("/queue"));
+        await page.waitForFunction(path => window.railItems?.some(a => a.path === path), path);
+        assert.equal((await edit({})).text, "APP-2");
+        assert.deepEqual(field(await edit({}), "projects").selected, [project.id]);
+        assert.deepEqual(field(await edit({}), "order").selected, ["oldest"]);
         await page.getByRole("radio", { name: /^Reports/ }).click();
         assert.equal(await edit({ values, text: "stale", apply: true }), null);
       }],
@@ -141,6 +178,22 @@ for (const [name, engine] of [["Chromium", chromium], ["WebKit", webkit]]) {
         assert.match(await page.locator("main h1").innerText(), /^Log/);
         assert.equal(await page.locator('.tabbar a[aria-current="location"]').textContent(), "Controls");
       }],
+      ["a left swipe reveals the existing move action without dispatching", "queue", "queueTests", 382, async page => {
+        await page.evaluate(() => queueTests.showOrder());
+        const ticket = page.locator(".queued .queued-run .chain-row").filter({ hasText: "APP-30" });
+        const move = page.getByRole("button", { name: "Move APP-30 to the top" });
+        assert.equal(await move.isVisible(), false);
+        await ticket.evaluate(row => {
+          for (const [type, x] of [["touchstart", 210], ["touchmove", 125], ["touchend", 125]]) {
+            const event = new Event(type, { bubbles: true, cancelable: true });
+            Object.defineProperty(event, "touches", { value: type === "touchend" ? [] : [{ clientX: x, clientY: 90 }] });
+            row.dispatchEvent(event);
+          }
+        });
+        await move.waitFor();
+        assert.equal(await page.locator(".operation").count(), 0);
+        assert.equal(await page.locator("dialog:modal").count(), 0);
+      }],
       ["fold with a selected ticket", "ticket", "ticketTests", 382, async page => {
         await page.evaluate(async () => { await ticketTests.show("/queue"); await ticketTests.open("APP-1"); });
         await installRail(page);
@@ -190,8 +243,8 @@ for (const [name, engine] of [["Chromium", chromium], ["WebKit", webkit]]) {
         assert(await page.evaluate(() => { const live = document.querySelector('.top [role="status"]'), text = live.querySelector(".conn-label") ?? live, style = getComputedStyle(text); return !!live.textContent.trim() && style.display !== "none" && style.visibility !== "hidden"; }), "compact connection status remains readable live-region text");
       }],
       ["native Search Enter", "session-tickets", "sessionTests", 850, async page => {
-        assert.equal(await page.getByRole("button", { name: "Search", exact: true }).count(), 1, "Search is available on demand");
-        await page.getByRole("button", { name: "Search", exact: true }).click();
+        assert.equal(await page.getByRole("button", { name: /^Filter runs/ }).count(), 1, "Search is available on demand");
+        await page.getByRole("button", { name: /^Filter runs/ }).click();
         await page.getByRole("textbox", { name: "Find a ticket", exact: true }).fill("APP-2");
         await page.keyboard.press("Enter");
         // Match the fixture's normal effect-settlement pause, without waiting for the fix's outcome.

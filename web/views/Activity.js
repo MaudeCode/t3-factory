@@ -1,6 +1,6 @@
-import { html, useState, useEffect } from "../lib/h.js";
+import { html, useEffect } from "../lib/h.js";
 import { journal, jobs, history, loadHistory } from "../lib/store.js";
-import { follow } from "../lib/router.js";
+import { useViewState, follow } from "../lib/router.js";
 import { Segmented, Empty, Timeline, Page } from "../ui/index.js";
 
 const KINDS = [
@@ -12,7 +12,7 @@ const KINDS = [
 ];
 
 export function Activity() {
-  const [kind, setKind] = useState("all");
+  const [kind, setKind] = useViewState("activity.kind", "all");
   useEffect(() => {
     if (!history.value) loadHistory().catch(() => {});
   }, []);

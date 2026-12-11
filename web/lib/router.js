@@ -1,5 +1,5 @@
 // Path-based routing on the History API. The server returns index.html for any extensionless path.
-import { signal, useLayoutEffect, useRef } from "./h.js";
+import { signal, useState, useLayoutEffect, useRef } from "./h.js";
 import { ticketKey } from "./format.js";
 
 // The sidebar's groups: [path, name, icon]. PAGES is the same list flat, for route matching.
@@ -18,9 +18,10 @@ export const RAIL_ACTIONS = { "/": [startRun], "/runs": [startRun] };
 
 // Only a wrapper that can invoke in-place commands enables this capability.
 export const railCommandsEnabled = signal(false);
+export const nativeOptionsEnabled = signal(false);
 export const nativeFiltersEnabled = signal(false);
 export const railCommands = signal([]);
-export function useRailCommand(eligible, key, name, symbol, invoke, { badge = 0, disabled = false, editFilters } = {}) {
+export function useRailCommand(eligible, key, name, symbol, invoke, { badge = 0, disabled = false, editFilters, value } = {}) {
   const enabled = railCommandsEnabled.value && eligible;
   const scope = route.value.path + search.value;
   const callback = useRef(invoke);
@@ -30,11 +31,11 @@ export function useRailCommand(eligible, key, name, symbol, invoke, { badge = 0,
   const hasEditor = !!editFilters;
   useLayoutEffect(() => {
     if (!enabled) return;
-    const command = { path: `${scope}#${key}`, scope, name, symbol, badge, disabled, invoke: () => callback.current() };
+    const command = { path: `${scope}#${key}`, scope, name, symbol, value, badge, disabled, invoke: () => callback.current() };
     if (hasEditor) command.editFilters = draft => editor.current(draft);
     railCommands.value = [...railCommands.peek(), command].sort((a, b) => a.path.localeCompare(b.path));
     return () => { railCommands.value = railCommands.peek().filter(item => item !== command); };
-  }, [enabled, scope, key, name, symbol, badge, disabled, hasEditor]);
+  }, [enabled, scope, key, name, symbol, value, badge, disabled, hasEditor]);
   return enabled;
 }
 
@@ -82,6 +83,59 @@ export const route = signal(match(globalThis.location ? settle() : "/"));
 // The query of the current address, for pages whose view is part of it.
 export const search = signal(globalThis.location?.search ?? "");
 
+// Remember presentation state, never drafts, outstanding actions or selection for a bulk operation.
+// The shell clears these on sign-out. Switching tabs still mounts only one data consumer.
+const views = new Map(), tabs = new Map();
+export function forgetViews() { views.clear(); tabs.clear(); panelOrigin = undefined; }
+export function useViewState(key, initial) {
+  const [value, set] = useState(() => views.has(key) ? views.get(key) : initial);
+  useLayoutEffect(() => { views.set(key, value); }, [key, value]);
+  return [value, set];
+}
+
+// Record the visible row as well as the offset. Inserts and a change of width both move rows.
+const rowSelector = "main:not([hidden]) [data-anchor]";
+const listPane = () => {
+  const runs = document.querySelector(".runs-list");
+  return runs && getComputedStyle(runs).overflowY === "auto" && runs.clientHeight ? runs : pageScroller();
+};
+function readingPosition(preferred) {
+  const pane = listPane(), top = scrollTop(pane);
+  const anchor = preferred?.closest("[data-anchor]") ?? (top && Array.from(document.querySelectorAll(rowSelector))
+    .find(row => row.getBoundingClientRect().bottom > 0));
+  return anchor ? { top, key: anchor.dataset.anchor, y: anchor.getBoundingClientRect().top } : { top };
+}
+function restorePosition(saved) {
+  if (!saved) return;
+  const pane = listPane();
+  const row = saved.key && document.querySelector(`${rowSelector}[data-anchor="${CSS.escape(saved.key)}"]`);
+  const top = row ? scrollTop(pane) + row.getBoundingClientRect().top - Math.min(saved.y, innerHeight - 64) : saved.top;
+  pane.scrollTo(0, Math.max(0, top));
+}
+export function visitTab(path) {
+  const from = route.peek().page;
+  // A tab tap from detail returns to its list. A re-tap on the list scrolls to its start.
+  if (from === path && (ticketPanel.peek() || epicPanel.peek())) {
+    if (ticketPanel.peek()) closeTicket();
+    else closeEpic();
+    return;
+  }
+  if (from === path) return listPane().scrollTo({ top: 0, behavior: "smooth" });
+  visitView(TABS.some(([key]) => key === from) ? from : null, path);
+}
+
+// Remember an address only for explicit tab changes. Deep links always open as supplied.
+export function visitView(from, to, href = to) {
+  if (from) {
+    const url = new URL(location.href);
+    for (const param of ["ticket", "epic", "open"]) url.searchParams.delete(param);
+    tabs.set(from, { href: url.pathname + url.search, position: readingPosition() });
+  }
+  const saved = tabs.get(to), target = saved?.href ?? href;
+  navigate(target);
+  if (saved) requestAnimationFrame(() => { if (current() === target) restorePosition(saved.position); });
+}
+
 // A side panel is addressed by a query parameter on any page except the launch link, which owns `ticket`.
 // Opening adds a history entry, so Back steps out of the panel; the page under it does not move.
 const panels = [];
@@ -117,7 +171,20 @@ function panel(name, parse) {
 }
 // A link that opens a panel on a plain click; a modified or middle click keeps the link's own address.
 // A panel link inside a row keeps the click, so the row's own link does not open over it.
-const panelClick = (open) => (key) => key ? (e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button) return; e.preventDefault(); e.stopPropagation(); open(key); } : undefined;
+let panelOrigin;
+export function restorePanelOrigin() {
+  if (!panelOrigin || ticketPanel.peek() || epicPanel.peek()) return;
+  const saved = panelOrigin;
+  panelOrigin = null;
+  if (route.peek().path === saved.path) restorePosition(saved.position);
+}
+const panelClick = (open) => (key) => key ? (e) => {
+  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.currentTarget.closest("main")) panelOrigin = { path: route.peek().path, position: readingPosition(e.currentTarget) };
+  open(key);
+} : undefined;
 // ?ticket=KEY is one ticket; ?epic=ID is an Epic, which stays under a ticket opened from it.
 const ticket = panel("ticket", ticketKey), epic = panel("epic", (id) => /^[\w-]{1,64}$/.test(id) && id);
 export const ticketPanel = ticket.value, openTicket = ticket.open, closeTicket = ticket.close, ticketClick = panelClick(ticket.open);
