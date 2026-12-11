@@ -11,7 +11,7 @@ import type { Job } from './store.ts';
 import { canonicalPath } from './workspace.ts';
 
 export type ControlCommand =
-  // callerCwd: an MCP dispatch with overrides, a model or a provider, checked by refuseRunCaller.
+  // callerCwd: an MCP dispatch with overrides, a model, a provider or an Epic, checked by refuseRunCaller.
   | { type: 'dispatch'; options: Record<string, unknown>; callerCwd?: string }
   | { type: 'wake'; reason?: string }
   | { type: 'once'; options: Record<string, unknown> }
@@ -139,14 +139,19 @@ export function dispatchOptions(args: string[]): { manual: true; requestId?: str
 }
 
 // Factory runs start their sessions in their worktree, so a dispatch sent from inside an unfinished run's worktree
-// is that run's, and a run may not lift limits or choose a model for the work it queues. A run launched since the last
-// reconcile has no snapshot yet, so live T3 bindings come first; a run whose worktree is still unknown refuses, and so does a failed read.
+// is that run's. A run may not lift limits or choose a model for the work it queues, and an upstream review may not
+// queue an Epic (the owner starts those; a dry run starts nothing). A run launched since the last reconcile has no
+// snapshot yet, so live T3 bindings come first; a checked run whose worktree is still unknown refuses, and so does a failed read.
 export async function refuseRunCaller(command: ControlCommand, jobs: Job[], threads: () => Promise<readonly { id: string; worktreePath: string | null }[]>): Promise<ControlResult | undefined> {
   if (command.type !== 'dispatch' || typeof command.callerCwd !== 'string') return undefined;
-  const cwd = canonicalPath(command.callerCwd), unfinished = jobs.filter(j => j.state !== 'complete' && j.state !== 'dismissed');
-  const live = unfinished.length ? await threads() : [];
-  const refuse = (why: string) => ({ code: 1, data: { message: `Factory runs cannot override limits or choose a model or provider: ${why}. Dispatch without those arguments, or try again.` } });
-  for (const job of unfinished) {
+  const options = command.options, overrides = options.overrideLimits !== undefined || options.model !== undefined || options.provider !== undefined;
+  const rule = overrides ? 'Factory runs cannot override limits or choose a model or provider' : options.epic !== undefined && !options.dryRun ? 'Upstream reviews cannot queue an Epic' : undefined;
+  if (!rule) return undefined;
+  const advice = overrides ? 'Dispatch without those arguments, or try again.' : 'Report the Epic for the owner to start.';
+  const cwd = canonicalPath(command.callerCwd), checked = jobs.filter(j => j.state !== 'complete' && j.state !== 'dismissed' && (overrides || j.kind === 'upstream'));
+  const live = checked.length ? await threads() : [];
+  const refuse = (why: string) => ({ code: 1, data: { message: `${rule}: ${why}. ${advice}` } });
+  for (const job of checked) {
     const worktree = live.find(t => t.id === job.threadId)?.worktreePath ?? job.thread?.worktreePath;
     if (!worktree) return refuse(`run ${job.id}'s worktree is not known yet`);
     if ((cwd + sep).startsWith(canonicalPath(worktree) + sep)) return refuse(`the caller is inside run ${job.id}'s worktree`);

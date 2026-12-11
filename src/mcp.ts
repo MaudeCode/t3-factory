@@ -2,6 +2,8 @@
 // control socket, so agents get the same limits and locks as the CLI and web app. Triage decisions (they are recorded as the owner's) and settings are not exposed.
 // `dispatch` takes limit overrides, a model and a provider only from the owner's sessions: it sends this server's working directory,
 // and the scheduler refuses them when that is inside an unfinished run's worktree (`refuseRunCaller`), so runs cannot lift limits for work they queue.
+// It sends the directory with an Epic too, and the scheduler refuses an Epic (but not its dry run) from inside an unfinished upstream review's worktree,
+// so Epics an upstream review files wait for the owner to start them.
 import { createInterface } from 'node:readline';
 import type { IncomingHttpHeaders } from 'node:http';
 import { z } from 'zod';
@@ -42,7 +44,7 @@ export const tools: Record<string, Tool> = {
   },
   dispatch: {
     permission: 'dispatch',
-    description: dispatchDescription + ' Without overrideLimits, model or provider, normal limits apply, including the quota reserve and idle time, and the model is chosen automatically from presets marked automatic. overrideLimits, model and provider start it as the owner would from the CLI. They are refused inside a factory run worktree.',
+    description: dispatchDescription + ' Without overrideLimits, model or provider, normal limits apply, including the quota reserve and idle time, and the model is chosen automatically from presets marked automatic. overrideLimits, model and provider start it as the owner would from the CLI. They are refused inside a factory run worktree. An upstream review cannot queue an Epic (dryRun is allowed); it reports the Epic for the owner to start.',
     input: agentDispatchInput.extend({
       overrideLimits: z.union([z.literal(true), z.array(z.enum(overridableLimits)).min(1)]).optional().describe('true for every limit, or the limits to lift for this dispatch and its chain or plan. Not available to factory runs'),
       model: z.string().max(64).optional().describe('auto or a model preset ID. Not available to factory runs'),
@@ -51,7 +53,7 @@ export const tools: Record<string, Tool> = {
     command: input => {
       const owner = input.overrideLimits !== undefined || input.model !== undefined || input.provider !== undefined;
       const limits = input.overrideLimits === true ? ['--override-limits'] : input.overrideLimits ? ['--override', input.overrideLimits.join(',')] : [];
-      return { type: 'dispatch', ...owner ? { callerCwd: process.cwd() } : {}, options: dispatchOptions([...owner ? [] : ['--agent'],
+      return { type: 'dispatch', ...owner || input.epic ? { callerCwd: process.cwd() } : {}, options: dispatchOptions([...owner ? [] : ['--agent'],
         ...input.ticket ? ['--ticket', input.ticket.toUpperCase()] : [], ...input.epic ? ['--epic', input.epic] : [],
         ...input.upstream ? ['--upstream', input.upstream] : [], ...input.chain ? ['--chain', input.chain] : [], ...limits,
         ...input.model ? ['--model', input.model] : [], ...input.provider ? ['--provider', input.provider] : [],
@@ -91,8 +93,12 @@ export const tools: Record<string, Tool> = {
   },
 };
 
-// An HTTP request cannot prove the caller's worktree. Share the command, but admit only agent dispatch arguments.
-const httpTools = { ...tools, dispatch: { ...tools.dispatch, input: agentDispatchInput, description: dispatchDescription + ' Normal scheduler limits apply. Factory selects an automatic model and reports why work did not start.' } };
+// An HTTP request cannot prove the caller's worktree. Share the command without the server's working directory, and admit only agent dispatch arguments.
+const httpDispatch = (input: z.infer<typeof agentDispatchInput>): ControlCommand => {
+  const { callerCwd: _, ...command } = tools.dispatch.command!(input) as Extract<ControlCommand, { type: 'dispatch' }>;
+  return command;
+};
+const httpTools = { ...tools, dispatch: { ...tools.dispatch, input: agentDispatchInput, command: httpDispatch, description: dispatchDescription + ' Normal scheduler limits apply. Factory selects an automatic model and reports why work did not start.' } };
 const legacyVersions = ['2025-11-25', '2025-06-18'];
 const modernVersion = '2026-07-28';
 const supportedVersions = [modernVersion, ...legacyVersions];
