@@ -144,7 +144,10 @@ export class T3 implements Runtime {
   async close() { this.readLifetime.controller.abort(new Error('T3 client closed')); this.notifyProviderWaiters(); await this.rpc.close(); await Promise.allSettled([this.streams, this.orphanProbe]); }
   get liveProviders() { if (!this.persistent) return false; this.authenticateRpc(); return !!this.providerView && this.rpc.isLive(this.providerView.epoch); }
   peekProvider(instanceId: string) { return this.liveProviders ? structuredClone(this.providerView!.value.find(provider => provider.instanceId === instanceId)) : undefined; }
-  invalidateShell() { this.shellEpoch++; if (this.shellView) this.shellView.archiveComplete = false; }
+  invalidateShell(applied = false) {
+    this.shellEpoch++;
+    if (!applied && this.shellView) this.shellView.archiveComplete = false;
+  }
   /** Changes when a live shell or provider field admission reads changes, not on every streamed event; undefined unless both views are live. */
   admissionRevision() {
     if (!this.liveProviders) return;
@@ -234,8 +237,8 @@ export class T3 implements Runtime {
     return { runs: projectRuns(shell.threads), projects: shell.projects };
   }
   async inventorySnapshot() {
-    const live = this.peekShell();
-    if (!live || !this.shellView?.archiveComplete) return this.snapshot(true, true);
+    const live = this.shellView?.archiveComplete ? this.peekShell() : undefined;
+    if (!live) return this.snapshot(true, true);
     let threads = this.inventories.get(live);
     if (!threads) {
       threads = Object.freeze(this.withArchive(live));
@@ -580,7 +583,7 @@ export class T3 implements Runtime {
       const kind = item && typeof item === 'object' && 'kind' in item ? String(item.kind) : '';
       if (kind === 'providers.updated') { callback('providers'); return; }
       if (kind === 'snapshot' || kind === 'synchronized') return;
-      this.shellEpoch++; // applyShell has already incorporated this event in the live view.
+      this.invalidateShell(true); // applyShell already incorporated this event in the live view.
       if (kind === 'thread.removed' && item && typeof item === 'object' && 'threadId' in item) threadWork.delete(String(item.threadId));
       if (kind === 'thread.updated' && item && typeof item === 'object' && 'thread' in item) {
         const thread = item.thread;
