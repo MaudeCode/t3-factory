@@ -925,7 +925,7 @@ function repositoryRead<T>(store: Store, key: string, read: () => Promise<T>, fr
     store.onClose = () => { owned.context.controller.abort(new Error('Factory ledger closed')); owned.entries.clear(); };
   }
   let entry = cache.entries.get(key);
-  if (!entry || (!readContext() && entry.settled) || (fresh ? entry.settled || entry.at !== undefined && entry.at < (readContext()?.startedAtMonotonic ?? performance.now()) : entry.at !== undefined && performance.now() - entry.at > 1000)) {
+  if (!entry || (!readContext() && entry.settled) || (fresh ? entry.settled || entry.at !== undefined && entry.at < (readContext()?.startedAtMonotonic ?? performance.now()) : entry.settled && entry.at !== undefined && performance.now() - entry.at > 1000)) {
     let at: number | undefined;
     const pending = cache.context.run(async () => {
       // Let already-queued callers join before starting I/O or a blocking spawn.
@@ -1037,13 +1037,8 @@ export async function inventory(c: Config, tracker: Tracker, threads: readonly R
     const task = await getTask(id);
     return relationsSchema.parse(await tracker.relations(id, false, !nativeLeaf(task), task));
   });
-  // Drain each project's independent artifact reads before moving on to ticket batches.
-  const needed = [...new Set(potential.map(t => t.projectId))].map(id => projects.find(p => p.trackerProjectId === id)!);
-  const refs = new Map<string, string>(), prs = new Map<string, Awaited<ReturnType<typeof openPullRequests>>>();
-  await readAll(needed.map(async p => {
-    const [branches, pulls] = await backgroundRead(() => readAll([repositoryRead(store, `refs:${p.repoPath}`, () => git(p.repoPath, ['for-each-ref', '--format=%(refname)\t%(objectname)', 'refs/heads', 'refs/remotes'])), openPullRequests(p, store)]));
-    refs.set(p.trackerProjectId, branches); prs.set(p.trackerProjectId, pulls);
-  }));
+  // Read only after local and dependency checks pass. Keep captures across all batches in this inventory.
+  const refs = new Map<string, Promise<string>>(), prs = new Map<string, ReturnType<typeof openPullRequests>>();
   const limit = readLimiter();
   const { blockersOf, openChildren } = dependencyRules(relationsFor, isDone, limit);
   const priorityFor = (task: Ticket, project: Project): TicketPriority => ({ priority: task.priority, labelRank: ticketLabelRank(task.labels ?? [], project.priorityLabels) });
@@ -1089,11 +1084,15 @@ export async function inventory(c: Config, tracker: Tracker, threads: readonly R
     if (reason && blockedBy.length) return { key, id: t.id, reason, blockedBy, ticket: await candidate() };
     if (reason) return { key, id: t.id, reason };
     // Earlier work holds the rest back. The code and evidence let the owner start a reconcile run from the row.
+    const [branches, pulls] = await readAll([
+      cachedRead(refs, p.repoPath, () => repositoryRead(store, `refs:${p.repoPath}`, () => git(p.repoPath, ['for-each-ref', '--format=%(refname)\t%(objectname)', 'refs/heads', 'refs/remotes']))),
+      cachedRead(prs, p.githubRepo, () => openPullRequests(p, store)),
+    ]);
     let artifacts = { branches: new Map<string, string>(), inactiveThreads: new Set<string>(), openPR: false };
-    try { artifacts = await ticketArtifacts(p, key, t.id, threads, jobs, store, Promise.resolve(prs.get(p.trackerProjectId)!), persist); }
+    try { artifacts = await ticketArtifacts(p, key, t.id, threads, jobs, store, Promise.resolve(pulls), persist); }
     catch { reason = 'Previous work could not be verified; inspect its PR and worktree before restarting'; }
     const live = threadsReferencingTicket(threads, p.runtimeProjectId, key).filter(thread => !artifacts.inactiveThreads.has(thread.id)).map(thread => thread.id);
-    const named = conflictingRefs(key, refs.get(p.trackerProjectId)!, artifacts.branches);
+    const named = conflictingRefs(key, branches, artifacts.branches);
     if (!reason && live.length) reason = 'Existing T3 thread or branch references this ticket';
     if (!reason) {
       if (named.length) reason = 'Existing Git branch references this ticket';
