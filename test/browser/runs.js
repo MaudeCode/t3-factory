@@ -101,7 +101,7 @@ async function run() {
   const d = detail();
   assert(visible(d) && d.textContent.includes("APP-1") && d.textContent.includes("Synthetic ticket 1") && (!wide || rowLink("APP-1").getAttribute("aria-current") === "true"), "a run address shows that run, selected in the list when the list is beside it");
   const actions = [...d.querySelectorAll(".run-actions a, .run-actions button")].map((el) => el.getAttribute("aria-label") ?? el.textContent.trim());
-  assert(actions.join() === "Open in T3 Code,#7,Ticket,Cleanup review" && d.querySelector('.run-actions a[title="PR #7"]'), `one row of icon actions, a pull request by its number: ${actions}`);
+  assert(actions.join() === "Open in T3 Code,#7,Ticket,Cleanup review" && d.querySelector('.run-actions a[data-tip="PR #7"]'), `one row of icon actions, a pull request by its number: ${actions}`);
   assert([...d.querySelectorAll(".facts a")].some((a) => a.textContent === "Example"), "the run's project links from its facts");
   assert(d.querySelector(".run-actions a").getAttribute("href") === "/api/threads/th1/open", "Open in T3 Code opens the run's thread");
   const track = d.querySelector(".run-track");
@@ -146,9 +146,9 @@ async function windowed(wide) {
   if (matchMedia("(pointer: coarse)").matches) assert(more().getBoundingClientRect().height >= 44, "the expand control is a 44px touch target");
   // A clock tick renders only the times, so the list is neither rendered nor rebuilt, and a row's time still moves.
   await checkTickRendersTimesOnly("Runs");
-  const timing = () => list().querySelector(".next .muted[title]"), shownAt = [timing().textContent, timing().title];
+  const timing = () => list().querySelector(".next .muted[data-tip]"), shownAt = [timing().textContent, timing().dataset.tip];
   await tickRenders(60 * 60_000);
-  assert(timing().textContent !== shownAt[0] && timing().title !== shownAt[1], `a row's time and tooltip follow the clock: ${shownAt} -> ${timing().textContent}, ${timing().title}`);
+  assert(timing().textContent !== shownAt[0] && timing().dataset.tip !== shownAt[1], `a row's time and tooltip follow the clock: ${shownAt} -> ${timing().textContent}, ${timing().dataset.tip}`);
   store.clock.value = Date.now();
   // The control adds 100 rows and leaves the list where it was scrolled.
   {

@@ -1,23 +1,23 @@
-// Pixel art for the two views of the same factory. A fixed seed keeps the skyline
+// Pixel art for the factory views. A fixed seed keeps the skyline
 // stationary when the queue changes or a fold changes the available width.
 import { html, useLayoutEffect, useRef } from "../lib/h.js";
 import { appearance, theme } from "../lib/theme.js";
 
-export function Skyline({ freight = false }) {
+export function Skyline({ scene = "Now" }) {
   const canvas = useRef();
   const mode = appearance();
   const palette = theme.value;
   useLayoutEffect(() => {
     const media = matchMedia("(prefers-color-scheme: light)");
-    const paint = () => draw(canvas.current, freight, appearance() === "light");
+    const paint = () => draw(canvas.current, scene, appearance() === "light");
     paint();
     media.addEventListener("change", paint);
     return () => media.removeEventListener("change", paint);
-  }, [freight, mode, palette]);
+  }, [scene, mode, palette]);
   return html`<canvas class="skyline" width="340" height="78" ref=${canvas} aria-hidden="true" />`;
 }
 
-function draw(canvas, freight, light) {
+function draw(canvas, scene, light) {
   const ctx = canvas.getContext("2d");
   ctx.clearRect(0, 0, 340, 78);
   let seed = 384;
@@ -105,11 +105,6 @@ function draw(canvas, freight, light) {
       rect(x - i * 0.95 + rand() * 5, y - i * 0.46 + rand() * 3, w, h, i < 7 ? mid : i < 18 ? shade : back);
     }
   }
-  smoke(213, 20);
-  smoke(237, 13);
-  chimney(213, 26, 9);
-  chimney(237, 20, 11);
-  chimney(254, 32, 6);
   function building(x, y, w, h, c = shade) {
     rect(x, y, w, h, c);
     rect(x, y, w, 1, rim);
@@ -124,32 +119,101 @@ function draw(canvas, freight, light) {
   building(43, 67, 47, 11);
   building(89, 58, 25, 20);
   building(289, 61, 39, 17);
-  building(208, 43, 65, 35);
-  building(225, 38, 23, 40, mid);
-  for (let i = 0; i < 3; i++) {
-    let x = 135 + i * 26;
-    for (let j = 0; j < 26; j++) {
-      let y = 42 + Math.floor(j * 0.53);
-      rect(x + j, y, 1, 78 - y, shade);
-      dot(x + j, y, rim);
-      dot(x + j, y + 1, mid);
-      if (j < 17) rect(x + j, y + 3, 1, Math.max(0, 10 - Math.floor(j * 0.55)), j % 4 ? glow : dark);
+  // Landmarks identify each part of the factory without adding another label.
+  if (scene === "Sources" || scene === "Controls") {
+    // A radio relay and its feeder lines.
+    for (const [x, y] of [[152, 32], [216, 13], [259, 35]]) {
+      pylon(x, y, 73 - y);
+      for (const r of [5, 9, 13]) {
+        for (let i = -r; i <= r; i++) {
+          const dx = Math.cos(i / r) * r, dy = Math.sin(i / r) * r;
+          dot(x + dx, y - 4 + dy, r === 5 ? lit : rim);
+          dot(x - dx, y - 4 + dy, r === 5 ? lit : rim);
+        }
+      }
+      building(x - 17, 57, 34, 20);
     }
-  }
-  building(135, 56, 78, 22);
-  for (let i = 0; i < 4; i++) {
-    let x = 254 + i * 10;
-    rect(x, 53, 8, 21, mid);
-    rect(x + 1, 51, 6, 2, rim);
-    rect(x + 1, 54, 1, 18, rim);
-    rect(x + 5, 53, 3, 20, shade);
-    rect(x, 57, 8, 1, dark);
-  }
-  for (let i = 0; i < 3; i++) {
-    let y = 66 + i * 4;
-    rect(103, y, 40, 2, dark);
-    rect(104, y, 38, 1, mid);
-    rect(105, y - 5, 1, 5, mid);
+    building(170, 62, 49, 15, mid);
+  } else if (scene === "Storage") {
+    // A gantry crane and stacks of shipping containers.
+    for (const x of [157, 244]) {
+      rect(x, 21, 4, 54, mid);
+      rect(x, 21, 1, 54, glow);
+    }
+    for (const y of [19, 25]) rect(130, y, 148, 1, rim);
+    for (let x = 131; x < 273; x += 12) {
+      line(x, 25, x + 6, 19, mid);
+      line(x + 6, 19, x + 12, 25, mid);
+    }
+    const container = (x, y, color) => {
+      rect(x, y, 26, 11, color);
+      rect(x, y, 26, 1, rim);
+      for (let j = 2; j < 25; j += 3) rect(x + j, y + 2, 1, 8, shade);
+    };
+    for (let i = 0; i < 6; i++) {
+      for (let j = 0; j < [2, 1, 1, 2, 3, 2][i]; j++) container(115 + i * 28, 63 - j * 12, j === 1 ? rim : mid);
+    }
+    for (const x of [178, 198]) rect(x, 25, 1, 16, rim);
+    container(175, 41, glow);
+  } else if (scene === "Settings" || scene === "Log") {
+    // A control room with signals, or a bank of archive towers.
+    for (const [x, y, w] of [[110, 53, 35], [148, 43, 36], [186, 24, 55], [242, 45, 32], [275, 54, 31]]) {
+      building(x, y, w, 76 - y, shade);
+      if (scene === "Settings") {
+        rect(x + 3, y - 4, w - 6, 3, mid);
+        rect(x + 6, y - 3, 6, 1, lit);
+        line(x + 7, y - 5, x + 7, y - 15, rim);
+        dot(x + 7, y - 16, lit);
+      } else {
+        for (let j = y + 6; j < 70; j += 7) rect(x + 5, j, Math.round(rand() * (w - 14)), 1, glow);
+      }
+    }
+  } else if (scene === "Runs" || scene === "Start a run") {
+    for (const [x, y] of [[137, 42], [197, 26], [251, 37]]) {
+      chimney(x, y, 10);
+      smoke(x, y - 6);
+      building(x - 13, 58, 41, 20);
+    }
+    // Elevated conveyor with illuminated loads.
+    for (let x = 83; x < 293; x++) {
+      const y = 66 - Math.floor((x - 83) / 9);
+      rect(x, y, 1, 5, x % 5 ? mid : dark);
+      if (x % 22 === 0) rect(x, y + 5, 2, 72 - y, shade);
+      if (x % 23 < 11) rect(x, y - 8, 1, 7, x % 23 < 2 ? lit : glow);
+    }
+  } else {
+    smoke(213, 20);
+    smoke(237, 13);
+    chimney(213, 26, 9);
+    chimney(237, 20, 11);
+    chimney(254, 32, 6);
+    building(208, 43, 65, 35);
+    building(225, 38, 23, 40, mid);
+    for (let i = 0; i < 3; i++) {
+      let x = 135 + i * 26;
+      for (let j = 0; j < 26; j++) {
+        let y = 42 + Math.floor(j * 0.53);
+        rect(x + j, y, 1, 78 - y, shade);
+        dot(x + j, y, rim);
+        dot(x + j, y + 1, mid);
+        if (j < 17) rect(x + j, y + 3, 1, Math.max(0, 10 - Math.floor(j * 0.55)), j % 4 ? glow : dark);
+      }
+    }
+    building(135, 56, 78, 22);
+    for (let i = 0; i < 4; i++) {
+      let x = 254 + i * 10;
+      rect(x, 53, 8, 21, mid);
+      rect(x + 1, 51, 6, 2, rim);
+      rect(x + 1, 54, 1, 18, rim);
+      rect(x + 5, 53, 3, 20, shade);
+      rect(x, 57, 8, 1, dark);
+    }
+    for (let i = 0; i < 3; i++) {
+      let y = 66 + i * 4;
+      rect(103, y, 40, 2, dark);
+      rect(104, y, 38, 1, mid);
+      rect(105, y - 5, 1, 5, mid);
+    }
   }
   rect(0, 75, 340, 3, dark);
   rect(13, 74, 319, 1, mid);
@@ -159,7 +223,7 @@ function draw(canvas, freight, light) {
     rect(x - 1, 62, 3, 1, lit);
     rect(x - 2, 63, 5, 1, glow);
   }
-  if (freight) {
+  if (scene === "Queue") {
     // Freight siding beneath the same skyline.
     rect(66, 74, 247, 1, rim);
     rect(66, 76, 247, 1, shade);

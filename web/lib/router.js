@@ -8,7 +8,7 @@ export const NAV = [
   ["Upkeep", [["/activity", "Log", "pulse"], ["/cleanup", "Storage", "trash"], ["/settings", "Settings", "gear"]]],
 ];
 // Controls is the fifth compact destination. Desktop already lists its destinations individually.
-export const CONTROLS = ["/controls", "Controls", "gear"];
+export const CONTROLS = ["/controls", "Controls", "kebab"];
 export const PAGES = [...NAV.flatMap(([, pages]) => pages), CONTROLS];
 export const TABS = [...NAV[0][1], CONTROLS];
 

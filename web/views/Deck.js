@@ -346,7 +346,7 @@ export function QueuePage({ tabs, tools, children, ...props }) {
     <span><b>${(up.held ?? []).filter(t => !startHold(t)).length}</b> held</span>
   </span>`;
   return html`<div ref=${frame}>
-    <${Page} ...${props} title="Queue" landscape lead=${summary} tools=${html`${tools}${!dock && html`<${StartOptions} />`}`}>
+    <${Page} ...${props} title="Queue" lead=${summary} tools=${html`${tools}${!dock && html`<${StartOptions} />`}`}>
       ${tabs}
       <div class=${dock ? "queue-columns" : "queue-body"}>
         <div class="queue-list">${children}</div>

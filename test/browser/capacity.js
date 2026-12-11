@@ -161,7 +161,7 @@ async function choose(label, text) {
 async function labelModes() {
   await showLabels();
   assert(chosenMode('app') === 'Running block', 'legacy numeric limits show a Running block selector');
-  assert([...mode('app').querySelectorAll('button')].map(b => `${b.querySelectorAll('svg').length} ${b.title}`).join() === '1 Full block,1 Running block', 'each mode is a radio with a glyph and its name as the tooltip');
+  assert([...mode('app').querySelectorAll('button')].map(b => `${b.querySelectorAll('svg').length} ${b.dataset.tip}`).join() === '1 Full block,1 Running block', 'each mode is a radio with a glyph and its name as the tooltip');
   assert(root.querySelector('.label-limit').textContent.includes('0 running'), 'running mode excludes waiting jobs');
   await choose('app', 'Full block');
   assert(root.querySelector('.label-limit').textContent.includes('2 open'), 'full mode counts waiting jobs, excluding completed and other-project runs');
@@ -281,11 +281,11 @@ async function schedule() {
 async function scheduleStatus() {
   const soon = new Date(Date.now() + 2 * 3_600_000 + 30_000).toISOString(), auto = () => document.querySelector('.auto');
   await showSchedule({ offAt: soon, onAt: soon }, true);
-  assert(auto().title.startsWith('Automation on. Turns off '), `an armed off timer is named on the switch: ${auto().title}`);
+  assert(auto().dataset.tip.startsWith('Automation on. Turns off '), `an armed off timer is named on the switch: ${auto().dataset.tip}`);
   await showSchedule({ offAt: soon, onAt: soon }, false);
-  assert(auto().title.startsWith('Automation paused. Turns on '), `a paused switch names its on timer: ${auto().title}`);
+  assert(auto().dataset.tip.startsWith('Automation paused. Turns on '), `a paused switch names its on timer: ${auto().dataset.tip}`);
   await showSchedule({}, true);
-  assert(auto().title === 'Automation on', 'no timer leaves the plain state');
+  assert(auto().dataset.tip === 'Automation on', 'no timer leaves the plain state');
   return { passed: true, viewport: [innerWidth, innerHeight] };
 }
 const COWTAIL = { url: 'https://cowtail.example.test', events: { needsYou: 'today', failed: 'today', quotaHold: 'today', noPr: 'today', finished: 'whenever' } };

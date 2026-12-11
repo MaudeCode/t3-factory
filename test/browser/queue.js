@@ -109,7 +109,7 @@ async function layout() {
     assert(!rows.some(row => row.querySelector(".rank")), "queue order needs no row numbers");
     assert(!rows.some(row => /Sol|no automatic model/.test(row.textContent)), "queue omits predicted models");
     assert(rows[0].querySelector(".meta-project").textContent === "Example", "project sits beside the ticket");
-    assert(rows[0].querySelector('.tag[title^="Priority"]').textContent === "high" && rows[0].querySelector('.tag[title^="Priority"] .icon-arrowUp') && rows[0].querySelector('.tag[title^="Difficulty"]').textContent === "med" && rows[0].querySelector('.tag[title^="Difficulty"] .bars[data-n="2"]'), "priority carries an arrow and difficulty its bars, so they say which field they are");
+    assert(rows[0].querySelector('.tag[data-tip^="Priority"]').textContent === "high" && rows[0].querySelector('.tag[data-tip^="Priority"] .icon-arrowUp') && rows[0].querySelector('.tag[data-tip^="Difficulty"]').textContent === "med" && rows[0].querySelector('.tag[data-tip^="Difficulty"] .bars[data-n="2"]'), "priority carries an arrow and difficulty its bars, so they say which field they are");
     assert(rows.every(row => {
       const link = row.querySelector(".next-ticket");
       return row.querySelector(".row-body").getBoundingClientRect().left === link.getBoundingClientRect().left + parseFloat(getComputedStyle(link).paddingLeft);
@@ -427,7 +427,7 @@ async function queueTransitions() {
   await showQueued();
   const queuedSections = () => [...root.querySelectorAll('section h2')].filter(h => h.textContent.startsWith('Your queue'));
   assert(queuedSections().length === 1 && queuedSections()[0].querySelector('small').textContent === '2', 'queued runs share one counted section');
-  assert(root.querySelector('.chain-row').textContent.includes('APP-1') && root.querySelector('.chain-row').textContent.includes('no free app slot') && root.querySelector('.chain-row .meta-detail').title === 'Waiting for a free app slot', 'a queued single run names its ticket and its waiting reason in a few words');
+  assert(root.querySelector('.chain-row').textContent.includes('APP-1') && root.querySelector('.chain-row').textContent.includes('no free app slot') && root.querySelector('.chain-row .meta-detail').dataset.tip === 'Waiting for a free app slot', 'a queued single run names its ticket and its waiting reason in a few words');
   assert(queueKeys() === 'APP-3', 'the plans replace the stale queue rows');
   assert(root.querySelectorAll('.chain-row').length === 2, 'each run reuses the shared plan row');
   const cancel = root.querySelector('.queued-run button[aria-label="Cancel queued run"]');
@@ -489,7 +489,7 @@ const epicTitleOf = (row) => row.querySelector(".next-wrap .row-body > span").fi
 const epicSection = (title) => [...root.querySelectorAll(".epic")].find(row => epicTitleOf(row) === title);
 const epicTitles = () => [...root.querySelectorAll(".epic")].map(epicTitleOf).join();
 const epicTag = (title) => epicSection(title).querySelector(".next-wrap .tag").textContent;
-const epicIssue = (title) => epicSection(title).querySelector(".next-wrap .epic-issue")?.getAttribute("title");
+const epicIssue = (title) => epicSection(title).querySelector(".next-wrap .epic-issue")?.getAttribute("data-tip");
 const epicCount = (title) => epicSection(title).querySelector(".epic-progress")?.textContent;
 const epicKeys = (title) => [...epicSection(title).querySelectorAll(".chain-row .key")].map(e => e.textContent).join();
 const stateTab = (name) => [...root.querySelectorAll('[aria-label="Queue view"] [role="radio"]')].find(b => b.textContent.startsWith(name));
@@ -548,7 +548,7 @@ async function epicPanelTest() {
     heldEpic = null; releaseEpic(); await pause(); await pause();
     assert(epicReads === beforeRefresh + 2, "one follow-up settles the accumulated refreshes");
     assert(panel().textContent.includes(epicDescription), "an inventory refresh updates metadata on an active Epic");
-    const assignee = panel().querySelector('[title^="Assignee:"]');
+    const assignee = panel().querySelector('[data-tip^="Assignee:"]');
     assert(assignee.getBoundingClientRect().right <= panel().getBoundingClientRect().right && assignee.scrollWidth <= assignee.clientWidth, "long workspace member names wrap inside the panel");
     epicFailure = true;
     publish(5); await pause(); await pause();
@@ -597,7 +597,7 @@ async function epicPanelTest() {
     root.querySelector("details.epic-finished summary").click(); await pause();
     epicDescription = "Fresh details for a finished Epic.";
     title("Shipped").click(); await pause(); await pause();
-    assert(panel().textContent.includes(epicDescription) && panel().querySelector('[title="Epic status"]')?.textContent === "In review" && panel().querySelector(".epic-state")?.textContent.includes("Done"), "finished plans read fresh metadata and keep canonical status apart from Factory state");
+    assert(panel().textContent.includes(epicDescription) && panel().querySelector('[data-tip="Epic status"]')?.textContent === "In review" && panel().querySelector(".epic-state")?.textContent.includes("Done"), "finished plans read fresh metadata and keep canonical status apart from Factory state");
     closeEpic(); await pause(); await pause();
     return { passed: true, viewport: [innerWidth, innerHeight] };
   } finally { releaseEpic?.(); if (ticketPanel.value) closeTicket(); if (epicPanel.value) closeEpic(); window.fetch = oldFetch; window.history.replaceState(null, "", oldUrl); operations.value = []; setSessionProvider("auto"); setSessionOverrides(["idle", "reserve", "labels"]); }
@@ -649,7 +649,7 @@ async function epics() {
     assert(!root.querySelector(".epic-note"), "a collapsed Epic has no explanatory text");
     assert(epicIssue("Paused") === notIncluded && epicIssue("Hidden") === cannotRead, "a blocked Epic's symbol carries its reason");
     assert(!epicIssue("Launch") && !epicIssue("Moving") && !epicIssue("Shipped") && !epicIssue("Stopped"), "only an Epic that cannot start has the symbol");
-    assert(runEpic("Paused").disabled && runEpic("Paused").title === notIncluded, "a blocked Run is unclickable and says why on hover");
+    assert(runEpic("Paused").disabled && runEpic("Paused").dataset.tip === notIncluded, "a blocked Run is unclickable and says why on hover");
     assert(epicSection("Moving").querySelector('button[aria-label="Cancel Epic"]'), "a collapsed running Epic can still be cancelled");
     for (const title of ["Launch", "Paused", "Hidden", "Moving", "Stopped"]) await setEpicOpen(title, true);
     assert(!epicSection("Shipped").querySelector(".chain-row"), "opening one Epic leaves the others collapsed");
@@ -695,9 +695,9 @@ async function epics() {
     setSessionProvider("auto"); await pause();
     // A start block is the scheduler's answer, and it lifts on a status update.
     const paused = () => epicSection("Paused");
-    assert(runEpic("Paused").disabled && runEpic("Paused").getAttribute("aria-label").includes(notIncluded) && runEpic("Paused").title.includes(notIncluded), "a blocked Run states the reason");
+    assert(runEpic("Paused").disabled && runEpic("Paused").getAttribute("aria-label").includes(notIncluded) && runEpic("Paused").dataset.tip.includes(notIncluded), "a blocked Run states the reason");
     assert(paused().querySelector(".epic-note")?.textContent === notIncluded, "the line names the missing project");
-    assert(paused().querySelectorAll(".chain-row")[0].textContent.includes("project not included") && paused().querySelector(".chain-row .meta-detail").title.includes("Its project is not included in the factory"), "the affected row says so in a few words, with the scheduler's sentence as its tooltip");
+    assert(paused().querySelectorAll(".chain-row")[0].textContent.includes("project not included") && paused().querySelector(".chain-row .meta-detail").dataset.tip.includes("Its project is not included in the factory"), "the affected row says so in a few words, with the scheduler's sentence as its tooltip");
     assert(!paused().querySelectorAll(".chain-row")[1].textContent.includes("not included"), "other rows do not");
     assert(epicSection("Hidden").querySelector(".epic-note")?.textContent === cannotRead && runEpic("Hidden").disabled, "unreadable tickets block too, with their number");
     setSessionOverrides(["idle", "reserve", "labels", "providers"]); await pause();
@@ -716,7 +716,7 @@ async function epics() {
     status.value = { ...status.value, jobs: [] }; await pause();
     assert(moving.querySelector(".epic-choice")?.textContent === "Sol · Override label limits", `the recorded choices show: ${moving.querySelector(".epic-choice")?.textContent}`);
     assert(moving.querySelector(".epic-note")?.textContent.includes("2 tickets"), "hidden tickets keep a running Epic open");
-    assert(moving.textContent.includes("no free Codex slot") && [...moving.querySelectorAll(".meta-detail")].some(e => e.title.includes("Waiting for a free Codex slot")), "scheduler notes reach the row in a few words, whole in the tooltip");
+    assert(moving.textContent.includes("no free Codex slot") && [...moving.querySelectorAll(".meta-detail[data-tip]")].some(e => e.dataset.tip.includes("Waiting for a free Codex slot")), "scheduler notes reach the row in a few words, whole in the tooltip");
     // A ticket its running Epic keeps waiting can be started by name with every limit overridden.
     assert(moving.querySelector('.chain-fix button[aria-label^="Start APP-"]'), "a waiting ticket of a running Epic offers Start now");
     moving.querySelector('button[aria-label="Cancel Epic"]').click(); await pause();
@@ -884,7 +884,7 @@ async function investigate() {
   };
   // An icon button wherever the hold is stated, named by its tooltip.
   const buttons = (scope) => [...scope.querySelectorAll("button.investigate")];
-  const named = (b) => b.textContent.trim() === "" && b.querySelector(".icon-search") && b.getAttribute("aria-label") === "Investigate and fix in T3" && b.title === "Investigate and fix in T3";
+  const named = (b) => b.textContent.trim() === "" && b.querySelector(".icon-search") && b.getAttribute("aria-label") === "Investigate and fix in T3" && b.dataset.tip === "Investigate and fix in T3";
   const rowOf = (key) => [...root.querySelectorAll(".held")].find(row => row.querySelector(".key")?.textContent === key);
   try {
     operations.value = [];
@@ -939,7 +939,7 @@ async function readiness() {
   update(tickets); await pause();
   const rows = () => [...root.querySelectorAll('.next')];
   const icon = row => row.querySelector('[role="img"][aria-label="Automation ready"]');
-  assert(icon(rows()[0])?.closest('[title="Automation ready"]'), 'native ready ticket has one named icon and tooltip');
+  assert(icon(rows()[0])?.closest('[data-tip="Automation ready"]'), 'native ready ticket has one named icon and tooltip');
   assert(!icon(rows()[1]) && !icon(rows()[2]), 'false or missing native readiness is not inferred from labels');
   update(tickets.map(t => ({ ...t, automationReady: t.id !== 't1' }))); await pause();
   assert(!icon(rows()[0]) && icon(rows()[1]) && icon(rows()[2]), 'live native updates replace readiness symbols');

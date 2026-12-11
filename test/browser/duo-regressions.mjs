@@ -20,6 +20,29 @@ for (const [name, engine] of [["Chromium", chromium], ["WebKit", webkit]]) {
   const browser = await engine.launch();
   try {
     const cases = [
+      ["sidebar icons show themed hover and keyboard hints", "start", "startTests", 1440, async page => {
+        await page.evaluate(() => startTests.show("/"));
+        const sidebar = page.locator(".side");
+        const content = page.locator(".content");
+        const before = await content.boundingBox();
+        assert((await sidebar.boundingBox()).x + (await sidebar.boundingBox()).width <= before.x + 1);
+        await sidebar.getByRole("button", { name: "Collapse sidebar" }).click();
+        const link = sidebar.locator('a[href="/queue"]');
+        await link.hover();
+        const tooltip = page.getByRole("tooltip");
+        await tooltip.waitFor();
+        assert.equal(await tooltip.textContent(), "Queue");
+        assert.equal(await link.getAttribute("title"), null);
+        assert((await tooltip.boundingBox()).x >= (await link.boundingBox()).x + (await link.boundingBox()).width);
+        await page.keyboard.press("Escape");
+        await tooltip.waitFor({ state: "hidden" });
+        await page.keyboard.press("Tab");
+        await sidebar.locator('a[href="/sources"]').focus();
+        await tooltip.waitFor();
+        assert.equal(await tooltip.textContent(), "Sources");
+        await page.keyboard.press("Escape");
+        await tooltip.waitFor({ state: "hidden" });
+      }],
       ["Controls content uses the available width", "start", "startTests", 1280, async page => {
         await page.evaluate(() => startTests.show("/controls"));
         const size = await page.locator(".content > main").evaluate(main =>

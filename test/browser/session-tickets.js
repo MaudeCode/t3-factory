@@ -71,8 +71,8 @@ async function run() {
   assert(root.querySelector('nav a[aria-current="page"]')?.textContent.trim() === "Queue", "navigation marks the page");
   assert(keys().join() === "WEB-9,APP-2,APP-5,APP-1", "rows keep the scheduler's priority order");
   const first = root.querySelector(".next");
-  assert(first.querySelector(".meta-project").textContent === "Other project" && first.textContent.includes("not configured in Factory"), "an unmapped project says why it cannot start");
-  assert(button("Run WEB-9 now").disabled && button("Run WEB-9 now").title.includes("not configured"), "Run is disabled with the reason as its tooltip");
+  assert(first.querySelector(".meta-project").textContent === "Other project" && first.querySelector(".icon-circleSlash")?.getAttribute("aria-label")?.includes("not configured in Factory"), "an unmapped project says why it cannot start");
+  assert(button("Run WEB-9 now").disabled && button("Run WEB-9 now").dataset.tip.includes("not configured"), "Run is disabled with the reason as its tooltip");
   assert(root.querySelectorAll(".next .tag-label").length === 6, "rows show their attached labels");
   assert(first.querySelector('a[href="/api/threads/thread-t9/open"]')?.getAttribute("aria-label").includes("T3 Code"), "the source session opens through the desktop-link resolver");
   assert(first.textContent.includes("Plan WEB-9") && !first.textContent.includes("from Plan WEB-9"), "the originating session is named without a prefix");
@@ -81,9 +81,9 @@ async function run() {
   assert(!button("Run APP-2 now").closest("a") && !button("Remove APP-2 from Session tickets").closest("a"), "actions sit beside the tracker link, not inside it");
   if (folded()) { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await pause(); }
   const many = [...root.querySelectorAll(".next")].find((r) => r.textContent.includes("APP-1"));
-  assert(many.querySelectorAll('a[href^="/api/threads/"]').length === 1 && many.querySelector('a[href^="/api/threads/"]').title.includes("2 more"), "several sources collapse into one session action");
+  assert(many.querySelectorAll('a[href^="/api/threads/"]').length === 1 && many.querySelector('a[href^="/api/threads/"]').dataset.tip.includes("2 more"), "several sources collapse into one session action");
   // A tick renders the times and the Open session link with its icon alone; the link's "reported … ago" tooltip still moves.
-  await checkTimesFollowClock("Session tickets", () => many.querySelector('a[href^="/api/threads/"]').title, ["SessionLink", "Icon"]);
+  await checkTimesFollowClock("Session tickets", () => many.querySelector('a[href^="/api/threads/"]').dataset.tip, ["SessionLink", "Icon"]);
   assert(many.getBoundingClientRect().right <= innerWidth && many.textContent.includes("Third look"), "all sources are named without widening the row");
   const tray = () => document.querySelector('.popover[aria-label="Issues"]');
   button("Run APP-2 now").click();
@@ -107,7 +107,7 @@ async function run() {
   assert(!operations.value.length && !root.querySelector("button.conn") && !tray(), "dismissing the notification clears the request");
   update({ jobs: [{ id: "j", taskId: "t2", state: "running" }] });
   await pause();
-  assert(button("Run APP-2 now").disabled && button("Run APP-2 now").title.includes("open run"), "an open run disables the row until the list consumes it");
+  assert(button("Run APP-2 now").disabled && button("Run APP-2 now").dataset.tip.includes("open run"), "an open run disables the row until the list consumes it");
   assert(keys()[0] === "APP-2", "a started ticket stays on top until the list consumes it");
   update({ jobs: [] });
   await pause();
@@ -299,7 +299,7 @@ async function bulk() {
   assert(!root.querySelector('.next input[type=checkbox]') && !root.querySelector('.selection-bar'), 'normal browsing hides selection checkboxes and bulk controls');
   assert(button('Select tickets')?.querySelector('svg') && !button('Select tickets').textContent.trim(), 'selection mode uses an icon-only library button');
   await enter();
-  for (const name of ['Done selecting tickets', 'Run selected tickets', 'Remove selected tickets']) assert(button(name)?.querySelector('svg') && !button(name).textContent.trim() && button(name).title, `${name} has an icon, accessible name and tooltip without button text`);
+  for (const name of ['Done selecting tickets', 'Run selected tickets', 'Remove selected tickets']) assert(button(name)?.querySelector('svg') && !button(name).textContent.trim() && button(name).dataset.tip, `${name} has an icon, accessible name and tooltip without button text`);
   pick('APP-2').click(); await pause();
   button('Done selecting tickets').click(); await pause();
   assert(!root.querySelector('.next input[type=checkbox]') && !root.querySelector('.selection-bar'), 'Done restores the ordinary list');
@@ -351,7 +351,7 @@ async function compactRows() {
   assert(first.textContent.includes('Plan WEB-9') && !first.textContent.includes('from Plan'), 'session names have no from prefix');
   assert(!first.textContent.includes('created ') && !first.textContent.includes('checked '), 'rows omit created and checked labels');
   assert(first.textContent.includes('1h 52m ago'), 'creation age uses compact units');
-  assert(first.querySelector(`[title="${new Date(createdAt).toLocaleString()}"]`), 'creation age retains its absolute date tooltip');
+  assert(first.querySelector(`[data-tip="${new Date(createdAt).toLocaleString()}"]`), 'creation age retains its absolute date tooltip');
   assert(root.textContent.includes('tracker read failed') && !root.querySelectorAll('.next')[2].textContent.includes('checked '), 'failed reads retain a concise warning');
   const rects = [...first.querySelectorAll('.next-run')].filter(el => el.getClientRects().length).map(el => el.getBoundingClientRect());
   assert(rects.length === (folded() ? 2 : 3), 'a folded row shows Start and its menu while a wide one keeps all actions');
@@ -395,7 +395,7 @@ async function overflowEdges() {
 // The page shows the start provider and overrides as one icon button; its panel names each choice.
 async function startOptionsPanel() {
   const trigger = [...root.querySelectorAll('button')].find(b => b.getAttribute('aria-label')?.startsWith('Start options: '));
-  assert(trigger?.querySelector('svg') && !trigger.textContent.trim() && trigger.title === trigger.getAttribute('aria-label'), 'the start options are one icon button named by the current choices');
+  assert(trigger?.querySelector('svg') && !trigger.textContent.trim() && trigger.dataset.tip === trigger.getAttribute('aria-label'), 'the start options are one icon button named by the current choices');
   if (trigger.getAttribute('aria-expanded') !== 'true') { trigger.click(); await pause(); }
 }
 const touchTarget = control => !matchMedia('(pointer: coarse)').matches || (control.getBoundingClientRect().width >= 44 && control.getBoundingClientRect().height >= 44);
@@ -410,7 +410,7 @@ async function overrides() {
   assert(group()?.querySelectorAll('button').length === 4, 'the panel holds four override toggles');
   assert(toggle('provider limits').getAttribute('aria-pressed') === 'false', 'provider limits are respected by default');
   for (const control of group().querySelectorAll('button')) {
-    assert(control.querySelector('svg') && control.textContent.trim() && control.title === control.getAttribute('aria-label') && control.hasAttribute('aria-pressed'), 'each override has a glyph, its name, a tooltip and a pressed state');
+    assert(control.querySelector('svg') && control.textContent.trim() && control.dataset.tip === control.getAttribute('aria-label') && control.hasAttribute('aria-pressed'), 'each override has a glyph, its name, a tooltip and a pressed state');
     assert(touchTarget(control), 'override toggles have touch targets');
   }
   toggle('quota reserve').click(); await pause();
@@ -497,10 +497,10 @@ async function unavailableProjects() {
     const entry = [...root.querySelectorAll('.next')].find(el => el.querySelector('.key').textContent === ticket.key);
     const symbol = entry.querySelector('.icon-circleSlash[role="img"]');
     assert(symbol?.getAttribute('aria-label') === ticket.unavailable, `${ticket.key} shows a named circle-slash symbol`);
-    assert(symbol.closest('[title]')?.title === ticket.unavailable, `${ticket.key} retains its exact former text as the hover tooltip`);
+    assert(symbol.closest('[data-tip]')?.dataset.tip === ticket.unavailable, `${ticket.key} retains its exact former text as the hover tooltip`);
     assert(![...symbol.parentElement.childNodes].some(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim()), 'unavailable reasons have no inline text');
     assert(symbol.getBoundingClientRect().width <= 24, 'unavailable symbols stay compact');
-    assert(button(`Run ${ticket.key} now`).disabled && button(`Run ${ticket.key} now`).title === ticket.unavailable, 'Run stays disabled with its full reason');
+    assert(button(`Run ${ticket.key} now`).disabled && button(`Run ${ticket.key} now`).dataset.tip === ticket.unavailable, 'Run stays disabled with its full reason');
   }
   const symbols = () => root.querySelectorAll('.next .icon-circleSlash');
   assert(symbols().length === 2, 'only unavailable projects show the symbol');

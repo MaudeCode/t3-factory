@@ -320,38 +320,6 @@ input::placeholder {
   border-color: var(--ink);
   outline: none;
 }
-/* The tip exists only while shown, so hidden tips never widen the page. */
-.help::after {
-  position: absolute;
-  left: -6px;
-  top: calc(100% + 8px);
-  width: max-content;
-  max-width: 300px;
-  padding: 8px 11px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface-2);
-  color: var(--ink);
-  font-size: var(--text-sm);
-  font-weight: 400;
-  line-height: 1.45;
-  text-align: left;
-  white-space: normal;
-  pointer-events: none;
-  z-index: 25;
-  box-shadow: var(--shadow);
-}
-.help:hover::after,
-.help:focus-visible::after {
-  content: attr(data-tip);
-  animation: tip var(--fast) var(--ease);
-}
-@keyframes tip {
-  from {
-    opacity: 0;
-    transform: translateY(-4px);
-  }
-}
 h1 .help,
 h2 .help {
   margin-left: 8px;
@@ -1438,7 +1406,7 @@ body,
 .side-foot > :nth-last-child(2) {
   margin-left: auto;
 }
-/* Collapsed to a rail: each page keeps a small name under its icon. The connection dot never shows its label. */
+/* The icon rail and connection dot keep accessible text even when labels are clipped. */
 .start-btn > span,
 .conn-label {
   position: absolute;
@@ -3311,19 +3279,6 @@ h1 .crumb::after {
     --gutter-left: calc(var(--gutter) + env(safe-area-inset-left, 0px));
     --gutter-right: calc(var(--gutter) + env(safe-area-inset-right, 0px));
   }
-  /* A tip anchored to its glyph can run off a phone screen, so it sits above the bottom edge instead. */
-  .help::after {
-    position: fixed;
-    top: auto;
-    left: var(--gutter-left);
-    right: var(--gutter-right);
-    bottom: calc(var(--space-4) + env(safe-area-inset-bottom));
-    width: auto;
-    max-width: none;
-  }
-  body:has(.tabbar) .help::after {
-    bottom: calc(var(--tabbar) + var(--space-3) + env(safe-area-inset-bottom));
-  }
   .cols,
   .grid-2 {
     grid-template-columns: 1fr;
@@ -4583,41 +4538,34 @@ body:has(.split-panel[open]) .shell > .content > main {
     padding-right: calc(var(--gutter-right) + max(0px, var(--corner, 60px) - env(safe-area-inset-right, 0px)));
   }
 }
-/* The web navigation fits in one line on wide displays. The native rail owns its chrome. */
-@media (min-width: 1100px) {
-  html:not(.factory-rail) .shell:not(.rail) {
-    display: flex;
-    flex-direction: column;
-  }
-  html:not(.factory-rail) .shell:not(.rail) .side {
-    position: static;
-    flex-direction: row;
-    align-items: center;
-    overflow: visible;
-    padding: 0 max(var(--gutter), (100% - 1200px) / 2);
-    gap: clamp(10px, 1.5vw, 26px);
-    height: 68px;
-    border: 0;
-    border-bottom: 1px solid var(--line);
-  }
-  .shell:not(.rail) .side-head { gap: 10px; padding: 0; }
-  .shell:not(.rail) .side-run { order: 3; padding: 0; gap: 12px; }
-  .shell:not(.rail) .side-foot { order: 2; position: static; margin: 0; padding: 0; }
-  .shell:not(.rail) .side nav { display: flex; gap: 6px; }
-  .shell:not(.rail) .side nav[aria-label="Work"] { margin-right: auto; height: 100%; }
-  .shell:not(.rail) .side nav[aria-label="Work"] .icon { display: none; }
-  .shell:not(.rail) .side nav[aria-label="Work"] a[aria-current] {
-    box-shadow: inset 0 -2px var(--accent-text);
-    background: transparent;
-    border-radius: 0;
-  }
-  .shell:not(.rail) .side nav[aria-label="Upkeep"] a { justify-content:center; min-width:var(--control); }
-  .shell:not(.rail) .side nav[aria-label="Upkeep"] span {
-    position:absolute;
-    clip-path:inset(50%);
-    width:1px;
-  }
-  .shell:not(.rail) .side .auto-time { display:none; }
+/* A full-height navigation column on desktop. The wrapper owns its native rail. */
+.side { background:color-mix(in srgb,var(--surface) 68%,var(--bg)); gap:20px; }
+.side-head { min-height:44px; }
+.side-run { padding:12px 6px; border-block:1px solid var(--line); }
+.side nav { gap:4px; }
+.side nav a { min-height:42px; font-weight:500; gap:12px; padding-inline:12px; border-radius:8px; }
+.side nav a .icon { font-size:17px; }
+.side nav a[aria-current="page"] {
+  background:color-mix(in srgb,var(--accent) 17%,transparent);
+  color:var(--accent-text);
+  box-shadow:inset 3px 0 var(--accent-text);
+}
+.side nav + nav { padding-top:18px; border-top:1px solid var(--line); }
+.side-foot { background:inherit; border-top:1px solid var(--line); padding-top:14px; }
+.shell.rail .side-run { padding-inline:0; padding-block:8px; }
+.shell.rail .side nav a > span, .shell.rail .side-foot > a > span {
+  position:absolute;
+  width:1px;
+  height:1px;
+  overflow:hidden;
+  clip-path:inset(50%);
+  white-space:nowrap;
+}
+.shell.rail .side nav a { min-height:44px; }
+.shell.rail .side nav .badge { top:1px; left:auto; right:0; }
+.shell.rail .side nav + nav { padding-top:8px; }
+@media (pointer:coarse) {
+  .side nav a { min-height:44px; }
 }
 .wordmark { font-size: 18px; letter-spacing: -.04em; }
 .page.queue, .now { max-width:calc(1200px + var(--gutter-left) + var(--gutter-right)); margin-inline:auto; }
@@ -4865,3 +4813,217 @@ body:has(.split-panel[open]) .shell > .content > main {
   .meter-note:empty { display:none; }
   .meter i::before { background:repeating-linear-gradient(90deg,transparent 0 4px,var(--bg) 4px 6px); }
 }
+
+/* Match the active palette even when the hint is in the browser top layer. */
+#factory-tooltip {
+  position:fixed;
+  inset:auto;
+  margin:0;
+  width:max-content;
+  max-width:min(320px, 100vw - 16px);
+  max-height:calc(100dvh - 16px);
+  padding:7px 10px;
+  color:var(--ink);
+  background:color-mix(in srgb,var(--surface-2) 94%,var(--ink));
+  border:1px solid color-mix(in srgb,var(--ink) 14%,transparent);
+  border-radius:7px;
+  box-shadow:0 5px 18px #05061335;
+  font:500 12.5px/1.45 var(--font);
+  overflow-wrap:anywhere;
+  text-align:left;
+  white-space:pre-line;
+  animation:fade-in .12s var(--ease);
+}
+
+/* Destination headers share the factory horizon. It yields space to every tool
+   first, including when the list narrows beside an open detail. */
+.page[data-view]:not(.queue) > .page-head {
+  isolation:isolate;
+  position:relative;
+  top:auto;
+  align-items:center;
+  border-bottom:1px solid var(--line);
+}
+.page[data-view]:not(.queue) > .page-head .skyline {
+  position:static;
+  flex:0 1 auto;
+  min-width:0;
+  max-width:min(48%,560px);
+  height:calc(var(--control) + 1px);
+  align-self:flex-end;
+  margin:auto 0 calc(-1 * var(--space-2)) auto;
+  object-fit:cover;
+  object-position:70% bottom;
+}
+.page[data-view] > .page-head:has(.filter-chips) .skyline { display:none; }
+.page[data-view]:not(.queue) > .page-head h1 { font-size:var(--text-xl); font-weight:600; letter-spacing:-.045em; }
+.page[data-view]:not(.queue) > .page-head > div:first-child { flex:0 0 auto; max-width:100%; }
+.page[data-view]:not(.queue) > .page-head .title-meta small {
+  background:var(--surface-2);
+  border-radius:5px;
+  font:500 12px var(--mono);
+  color:var(--muted);
+  padding:2px 6px;
+}
+@container page (min-width:1061px) {
+  .page[data-view]:not(.queue) > .page-head {
+    min-height:clamp(108px,10cqi,132px);
+    margin-bottom:12px;
+  }
+  .page[data-view]:not(.queue) > .page-head h1 { font-size:clamp(32px,3.6cqi,44px); }
+  .page[data-view]:not(.queue) > .page-head .skyline { height:clamp(96px,9.5cqi,122px); }
+}
+@container page (max-width:900px) {
+  .page[data-view]:not(.queue) > .page-head .skyline { width:35%; flex:1 1 0; max-width:260px; }
+  .page[data-view="Sources"] > .page-head:has(.page-actions) .skyline { display:none; }
+  .settings-page .page-head .page-actions { mask-image:none; }
+  .settings-page .page-head:has(.page-actions) .skyline { max-width:38%; }
+}
+@container page (max-width:440px) {
+  .page[data-view="Storage"] > .page-head .skyline { display:none; }
+  .page[data-view="Storage"] > .page-head h1 { font-size:var(--text-lg); }
+  .page[data-view="Sources"] > .page-head .page-actions { mask-image:none; }
+  .page[data-view]:not(.queue) > .page-head > div:first-child { flex-shrink:1; }
+}
+.page[data-view] > .segmented:not(.counted-tabs) {
+  background:none;
+  border:0;
+  border-bottom:1px solid var(--line);
+  border-radius:0;
+  padding:0;
+  margin:0 0 16px;
+  max-width:100%;
+  gap:6px;
+  scrollbar-width:none;
+}
+.page[data-view] > .segmented:not(.counted-tabs) button {
+  border:0;
+  border-radius:0;
+  padding:8px 12px;
+  font-weight:500;
+  color:var(--muted);
+  background:none;
+  box-shadow:none;
+}
+.page[data-view] > .segmented:not(.counted-tabs) button[aria-checked=true] {
+  box-shadow:inset 0 -2px var(--accent-text);
+  color:var(--ink);
+}
+.page[data-view] > .segmented button:hover { color:var(--accent-text); }
+.page[data-view] > .segmented small { font:500 11px var(--mono); }
+@container page (max-width:550px) {
+  .page[data-view] > .segmented:not(.counted-tabs) {
+    display:grid;
+    width:100%;
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    gap:2px;
+  }
+  .page[data-view] > .segmented:not(.counted-tabs) button {
+    padding:6px 2px;
+    font-size:var(--text-sm);
+    white-space:normal;
+  }
+  .page[data-view="Settings"] > .segmented:not(.counted-tabs) { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .page[data-view="Log"] > .segmented:not(.counted-tabs) { grid-template-columns:repeat(5,minmax(0,1fr)); }
+  .page[data-view="Storage"] > .segmented:not(.counted-tabs) { grid-template-columns:repeat(4,minmax(0,1fr)); }
+  .page[data-view="Storage"] > .segmented button { flex-direction:column; }
+}
+
+/* The selected run and its steps, then the events that led to it. */
+.runs-split .runs-list .next {
+  border-bottom:1px solid color-mix(in srgb,var(--line) 76%,transparent);
+  border-radius:0;
+}
+.runs-list .next-ticket { min-height:56px; }
+.runs-list .next:has(.next-ticket[aria-current=true]) {
+  background:color-mix(in srgb,var(--accent) 11%,var(--bg));
+  box-shadow:-5px 0 color-mix(in srgb,var(--accent) 11%,var(--bg)), -8px 0 var(--accent-text);
+}
+.settings-page .item.current {
+  background:color-mix(in srgb,var(--accent) 11%,var(--bg));
+  box-shadow:inset 3px 0 var(--accent-text);
+}
+.run-detail > .page-head { border-bottom:1px solid var(--line); padding-block:18px; }
+.run-grid .facts > div:last-child { border-bottom:0; }
+.run-detail .page-head p { font-size:var(--text-lg); color:var(--ink); margin-top:6px; }
+.run-detail .run-actions { gap:8px; margin-block:12px 22px; }
+.run-track li { font-weight:500; }
+.run-track li.now { color:var(--accent-text); }
+.run-grid .facts > div, .ticket-panel .facts > div {
+  border-bottom:1px solid var(--line);
+  padding-block:10px;
+}
+@container page (min-width:600px) {
+  .runs-split .runs-detail { border-inline-start:1px solid var(--line); min-height:100dvh; }
+}
+.timeline h3 { color:var(--ink); font-size:var(--text-md); font-weight:550; padding-block:12px; }
+.timeline .event {
+  position:relative;
+  padding-block:10px;
+  column-gap:12px;
+  grid-template-columns:68px 9px minmax(0,1fr);
+}
+.timeline .event time { font:450 12px var(--mono); }
+.timeline .event .dot { background:var(--accent-text); box-shadow:0 0 0 4px var(--bg); z-index:1; }
+.timeline .event .dot.attention { background:var(--attention); }
+.timeline .event .dot.ok { background:var(--ok); }
+.timeline .event:not(:last-child)::after {
+  content:"";
+  position:absolute;
+  top:18px;
+  bottom:-18px;
+  left:83px;
+  border-left:1px solid var(--line);
+}
+.timeline .event > span { overflow-wrap:anywhere; }
+.page[data-view="Log"] .timeline { max-width:1000px; }
+.page[data-view="Log"] .event { font-size:var(--text-md); padding-block:13px; }
+.page[data-view="Log"] .event:has(a) { min-height:44px; }
+
+/* Source decisions and storage inventory are ordered lists, with controls on the trailing edge. */
+.page[data-view="Sources"] .section > header, .settings-page .section > header {
+  padding-bottom:10px;
+  margin-bottom:6px;
+  border-bottom:1px solid var(--line);
+}
+.page[data-view="Sources"] .next + .next, .cleanup-row-group + .cleanup-row-group {
+  border-top:1px solid color-mix(in srgb,var(--line) 78%,transparent);
+}
+.page[data-view="Sources"] .next-ticket, .cleanup-page .cleanup-open { min-height:56px; }
+.page[data-view="Sources"] .triage-inbox { padding:10px 0; }
+.cleanup-free { font:500 var(--text-sm) var(--mono); color:var(--accent-text); }
+.cleanup-page .cleanup-age { font:450 12px var(--mono); }
+.cleanup-page .cleanup-row-group.is-current { border-radius:0; box-shadow:inset 3px 0 var(--accent-text); }
+.cleanup-page .cleanup-open .key { color:var(--accent-text); }
+.cleanup-page .cleanup-inspector { padding-block:12px 18px; }
+.cleanup-page .cleanup-inspector .cleanup-path-line { padding-block:8px; }
+
+/* Settings keep compact controls aligned across every tab. */
+.settings-page .detail-head h2 { font-size:20px; line-height:1.3; letter-spacing:-.035em; }
+.settings-page .item { border-radius:0; min-height:52px; }
+.settings-page .item.current .row-body b, .settings-page .item.current .rank { color:var(--accent-text); }
+.settings-page .rank { font:500 12px var(--mono); }
+.settings-page .field-label, .settings-page .toggle b { letter-spacing:-.012em; }
+.settings-page .section .field, .settings-page .section .toggle { padding-block:11px; }
+.settings-page .section .field + .field, .settings-page .section .toggle + .toggle {
+  border-top:1px solid color-mix(in srgb,var(--line) 63%,transparent);
+}
+.settings-page .section .field:focus-within > .field-label { color:var(--accent-text); }
+.settings-page .slots button.chosen, .settings-page .chips button[aria-pressed=true] {
+  background:color-mix(in srgb,var(--accent) 18%,var(--bg));
+  color:var(--accent-text);
+  border-color:var(--accent);
+}
+@container page (min-width: 901px) {
+  .settings-page .split { grid-template-columns:minmax(250px, .85fr) minmax(0,2fr); gap:34px; }
+  .settings-page .split .detail { border-inline-start:1px solid var(--line); padding-inline-start:28px; }
+}
+.factory-control-row { min-height:72px; }
+.more-list :is(a,button) { min-height:54px; border-radius:0; border-bottom:1px solid var(--line); }
+.more-list .icon, .factory-control-row .auto-short { color:var(--accent-text); }
+.more-list a::after { content:""; margin-left:auto; width:7px; height:7px; transform:rotate(45deg); border-top:1.5px solid var(--muted); border-right:1.5px solid var(--muted); }
+.page[data-view="Start a run"] .start-pop { max-width:900px; margin-top:20px; }
+.login > div { width:min(420px,100%); }
+.login .skyline { position:static; display:block; width:100%; border-bottom:1px solid var(--line); }
+.login h1 { font-size:32px; font-weight:600; letter-spacing:-.055em; margin-top:24px; }
+.login .btn { min-height:44px; }

@@ -87,9 +87,9 @@ async function run() {
   assert(rows(s["Needs you"]).length === 4 && rows(s["Needs you"]).some(r => r.textContent.includes("PIN-6")), "the count opens every attention item including inbox reports");
   // A clock tick renders only the times, and a run's time and its tooltip still move.
   await checkTickRendersTimesOnly("Now");
-  const time = () => main.querySelector(".now-time"), before = [time().textContent, time().title];
+  const time = () => main.querySelector(".now-time"), before = [time().textContent, time().dataset.tip];
   await tickRenders(60 * 60_000);
-  assert(time().textContent !== before[0] && time().title !== before[1], `a run's time and tooltip follow the clock: ${before} -> ${time().textContent}, ${time().title}`);
+  assert(time().textContent !== before[0] && time().dataset.tip !== before[1], `a run's time and tooltip follow the clock: ${before} -> ${time().textContent}, ${time().dataset.tip}`);
   store.clock.value = Date.now();
   // Provider identity and state are not colour alone.
   for (const r of [...rows(s.Working), ...rows(s.CI)]) assert(["Claude", "Codex", "Antigravity"].includes(r.querySelector(".now-icon svg").getAttribute("aria-label")), "every run row names its provider");
@@ -191,7 +191,7 @@ async function blockedTicket() {
   await showBlockedTicket();
   const s = sections(), [row] = rows(s["Needs you"]);
   assert(keys(s["Needs you"]).join() === refusal.key && row.querySelector("a").getAttribute("href") === `?ticket=${refusal.key}`, "the blocked member has one linked row in Needs you");
-  assert(row.querySelector(".now-note").title === refusal.reason && row.querySelector('button[aria-label="Investigate and fix in T3"]'), "the row gives the refusal and its action");
+  assert(row.querySelector(".now-note").dataset.tip === refusal.reason && row.querySelector('button[aria-label="Investigate and fix in T3"]'), "the row gives the refusal and its action");
   const dismiss = row.querySelector(`button[aria-label="Dismiss ${refusal.key} from plan"]`);
   assert(dismiss && dismiss.textContent.trim() === "" && dismiss.querySelector(".icon-x"), "the blocked row offers an icon-only Dismiss action");
   assert(keys(s["Your queue"]).join() === "Billing v2", "the Epic stays queued");

@@ -1,5 +1,6 @@
 import { html, useState } from "../lib/h.js";
 import { auth, loginError, connect } from "../lib/store.js";
+import { Skyline } from "../ui/skyline.js";
 import { Button, Field } from "../ui/index.js";
 
 export function Login() {
@@ -12,7 +13,7 @@ export function Login() {
   };
   return html`<main class="login">
     <div>
-      <img src="/mark.png" width="40" height="40" alt="" />
+      <${Skyline} />
       <h1>T3 Factory</h1>
       <p>${sso ? "Sign in with an authorized account to control the factory." : "Pair this device with your Mac to control the factory."}</p>
       ${sso
