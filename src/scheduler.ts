@@ -1280,6 +1280,12 @@ export async function cycle(c: Config, store: Store, options: CycleOptions = {},
   return options.ticket ? store.exclusive([`manual-ticket:${options.ticket.trim().toUpperCase()}`], run) : run();
 }
 
+// A provider narrows automatic selection. Only naming a preset opts into manual-only models.
+function dispatchModels(c: Config, instances: Map<string, string>, { model, provider }: Pick<CycleOptions, 'model' | 'provider'>) {
+  if (model && model !== 'auto') return c.models.filter(preset => preset.id === model);
+  return c.models.filter(preset => preset.automatic && (!provider || instances.get(preset.model.instanceId) === provider));
+}
+
 async function queueManual(c: Config, store: Store, options: CycleOptions, clients: Clients): Promise<Decision> {
   const queued = (plan: Plan): Decision => {
     const result = { reason: 'plan-started', at: new Date().toISOString(), ticket: plan.target!.key, planId: plan.id, plan, message: `${plan.target!.key} queued: ${plan.target!.note ?? 'waiting for run limits'}` };
@@ -1309,7 +1315,7 @@ async function queueManual(c: Config, store: Store, options: CycleOptions, clien
     const [shell, providers] = await readAll([runtime.snapshot(), runtime.providers()]);
     const instances = new Map(providers.map(provider => [provider.instanceId, provider.driver]));
     const inventoryNow = await inventory(c, tracker, shell.runs, store.jobs(), store, options.ticket?.trim().toUpperCase());
-    const models = c.models.filter(model => options.model && options.model !== 'auto' ? model.id === options.model : (model.automatic || !!options.provider) && (!options.provider || instances.get(model.model.instanceId) === options.provider));
+    const models = dispatchModels(c, instances, options);
     // Provider capacity can refuse before quota is read; only existing hard allowance may become queued intent.
     const compatible = models.filter(model => inventoryNow.ready.some(ticket => acceptsDifficulty(model, ticket)));
     const quotas = (await readAll([...Map.groupBy(compatible, model => model.model.instanceId).values()].map(models => readModelQuotas(runtime, c, store.instanceReservations(models[0].model.instanceId), models.map(model => model.id))))).flat();
@@ -1366,9 +1372,10 @@ async function cycleNow(c: Config, store: Store, options: CycleOptions, clients:
     // Blocked only by provider idle time: reviews may still use these, ticket and discovery work may not.
     const idleModels: typeof readyModels = [];
     const activityCache = new Map<string, Awaited<ReturnType<typeof personalActivity>>>();
-    for (const preset of c.models.filter(p => (p.automatic || !!options.provider) && (!options.provider || instances.get(p.model.instanceId) === options.provider) && (!clients.providerDriver || instances.get(p.model.instanceId) === clients.providerDriver))) {
-      await backgroundCheckpoint();
+    for (const preset of dispatchModels(c, instances, options)) {
       const driver = instances.get(preset.model.instanceId);
+      if (clients.providerDriver && driver !== clients.providerDriver) continue;
+      await backgroundCheckpoint();
       const stream = streams.find(s => s.driver === driver);
       if (!stream || busy.has(driver!)) continue;
       let reason = 'ready';
@@ -2153,6 +2160,7 @@ async function dispatchPlan(c: Config, store: Store, runtime: Runtime, tracker: 
   const pending: Promise<void>[] = [], planned = new Map<string, number>();
   const jobs = store.jobSummaries();
   const preview = dryRun ? { epic: !!plan.epic, jobs: [] as Parameters<typeof fullLabel>[1] } : undefined;
+  const candidates = dispatchModels(c, instances, plan);
   for (const t of chainReady(plan, jobs)) {
     if (preview) readContext()?.check();
     if (stored()?.state !== 'active') break;
@@ -2161,16 +2169,20 @@ async function dispatchPlan(c: Config, store: Store, runtime: Runtime, tracker: 
     if (!c.queue.enabled) { t.note = 'Queued runs are held'; continue; }
     if (providerDriver && plan.provider && providerDriver !== plan.provider) continue;
     if (!t.runnable) { t.note = 'Its project is not included in the factory'; continue; }
-    const models = c.models.filter(model => plan.model !== 'auto' ? model.id === plan.model
-      : (model.automatic || !!plan.provider) && (!plan.provider || instances.get(model.model.instanceId) === plan.provider) && acceptsDifficulty(model, t as Candidate) && (!providerDriver || instances.get(model.model.instanceId) === providerDriver));
+    const compatible = plan.model === 'auto' ? candidates.filter(model => acceptsDifficulty(model, t as Candidate)) : candidates;
+    const models = providerDriver ? compatible.filter(model => instances.get(model.model.instanceId) === providerDriver) : compatible;
+    if (!models.length && compatible.length) continue;
     const presets = plan.queued ? models : models.slice(0, 1);
     if (!presets.length) {
-      if (providerDriver && plan.model === 'auto' && c.models.some(model => model.automatic && acceptsDifficulty(model, t as Candidate))) continue;
       t.note = t.difficulty ? (plan.model === 'auto' ? 'No automatic model accepts this difficulty' : 'The chosen model is no longer configured') : 'Ticket needs a native difficulty before dispatch'; continue;
     }
     const busy = busyProviders(jobs, threads, instances, c.monitoringTimeoutMinutes, c.concurrency, planned, { manual: true, overrideLimits: plan.overrideLimits });
-    const available = presets.filter(preset => (!providerDriver || instances.get(preset.model.instanceId) === providerDriver) && !busy.has(instances.get(preset.model.instanceId) ?? 'claudeAgent'));
-    if (!available.length) { const driver = instances.get(presets[0].model.instanceId); if (providerDriver && driver !== providerDriver) continue; t.note = `Waiting for a free ${providerDisplayName(driver ?? 'claudeAgent')} slot`; continue; }
+    const available = presets.filter(preset => !busy.has(instances.get(preset.model.instanceId) ?? 'claudeAgent'));
+    if (!available.length) {
+      const driver = instances.get(presets[0].model.instanceId) ?? 'claudeAgent';
+      t.note = `Waiting for a free ${providerDisplayName(driver)} slot`;
+      continue;
+    }
     if (store.isLocked(`ticket:${t.id}`)) continue;
     for (const driver of new Set(available.map(preset => instances.get(preset.model.instanceId) ?? 'claudeAgent'))) planned.set(driver, (planned.get(driver) ?? 0) + 1);
     const attempt = () => store.exclusive([`ticket:${t.id}`], async () => {

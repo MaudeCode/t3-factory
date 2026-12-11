@@ -185,6 +185,35 @@ async function labelModes() {
   assert(document.documentElement.scrollWidth <= innerWidth, 'Projects has no horizontal overflow');
   return { passed: true, viewport: [innerWidth, innerHeight], writes: writes.length };
 }
+async function showModels() {
+  const models = ['Sol', 'Astra'].map(name => ({
+    id: name.toLowerCase(), name, automatic: name === 'Astra', maxDifficulty: 'high',
+    model: { instanceId: 'codex', model: 'fixture-' + name.toLowerCase() },
+  }));
+  saved = { ...structuredClone(initial), models };
+  quotaStatus = { streams: [{ driver: 'codex', quota: { factoryRouting: { modelId: 'sol' } }, models: [{ id: 'sol', name: 'Sol', reason: 'ready' }] }] };
+  fixtureJobs = [{ id: 'existing', state: 'running', modelSelection: models[0].model }];
+  store.providers.value = [{ instanceId: 'codex', driver: 'codex', status: 'ready', models: models.map(m => ({ slug: m.model.model, name: m.name })) }];
+  await mount('/models');
+}
+async function manualModelStatus() {
+  await showModels();
+  assert(root.querySelector('.detail-head').textContent.includes('manual only'), 'a quota reading cannot mark a manual model as next');
+  await mount('/');
+  const reasons = root.querySelector('.model-reasons');
+  assert(reasons.textContent.includes('Sol') && reasons.textContent.includes('manual only') && !reasons.textContent.includes('next'), 'Now shows manual only despite stale quota');
+}
+async function modelRemoval() {
+  await showModels();
+  const remove = () => root.querySelector('.detail-head .btn-danger');
+  assert(!remove().disabled, 'an open Sol run must not prevent removing its preset');
+  remove().click();
+  await store.actions.save();
+  await mount('/models');
+  assert(store.config.value.models.length === 1 && store.config.value.models[0].id === 'astra', 'only Astra remains after reload');
+  assert(remove().disabled, 'the last preset must stay configured');
+  assert(store.jobs.value[0].modelSelection.model === 'fixture-sol', 'the open run keeps Sol');
+}
 async function settingsLayout() {
   const check = title => {
     assert(root.querySelector('h1')?.textContent.includes('Settings') && root.querySelector('[aria-label="Settings"] [aria-checked="true"]')?.textContent === title, `${title} renders its real settings tab`);
@@ -339,7 +368,7 @@ async function milestoneStatus() {
   assert(root.querySelector('a[href="/runs/run-1"]')?.textContent === 'APP-1', 'the receipt opens the run');
   assert(store.issues.value.some(issue => issue.href === '/settings/sources'), 'feed failure reaches the issue indicator');
 }
-window.capacityTests = { milestoneStatus, notificationsOff, notificationChoices, notificationTest, showNotifications, epicHold, run, liveEdit, show, mount, showLabels, labelModes, settingsLayout, allowances, showAllowance, showSchedule, schedule, scheduleStatus };
+window.capacityTests = { milestoneStatus, notificationsOff, notificationChoices, notificationTest, showNotifications, epicHold, run, liveEdit, show, mount, showLabels, labelModes, settingsLayout, showModels, manualModelStatus, modelRemoval, allowances, showAllowance, showSchedule, schedule, scheduleStatus };
 const labelFixture = new URLSearchParams(location.search).get('labels');
 if (labelFixture === 'run') {
   try { await labelModes(); document.body.dataset.result = 'passed'; }

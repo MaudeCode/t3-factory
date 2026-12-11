@@ -118,14 +118,15 @@ for (const model of ['auto', 'sol']) test(`manual ${model} rechecks provider cap
   assert.equal(f.store.plan(result.planId as string)?.target?.key, 'FIX-1');
 });
 
-for (const provider of ['codex', 'claudeAgent', 'antigravity'] as const) test(`manual provider choice selects only ${provider} presets and preserves difficulty`, async t => {
+for (const provider of ['codex', 'claudeAgent', 'antigravity'] as const) test(`manual provider choice selects only automatic ${provider} presets and preserves difficulty`, async t => {
   const f = dispatchFixture(t);
   f.c.concurrency = { claude: 0, codex: 0, antigravity: 0 };
   f.c.models = [
     { ...structuredClone(f.c.models[0]), id: 'too-small', maxDifficulty: 'low' },
     { ...structuredClone(f.c.models[0]), automatic: false },
-    { ...structuredClone(f.c.models[0]), id: 'claude', automatic: false, model: { instanceId: 'claudeAgent', model: 'fixture-claude', options: [] } },
-    { ...structuredClone(f.c.models[0]), id: 'neon', automatic: false, model: { instanceId: 'antigravity', model: 'gemini-4-neon', options: [] } },
+    { ...structuredClone(f.c.models[0]), id: 'astra', model: { instanceId: 'codex', model: 'fixture-astra', options: [] } },
+    { ...structuredClone(f.c.models[0]), id: 'claude', model: { instanceId: 'claudeAgent', model: 'fixture-claude', options: [] } },
+    { ...structuredClone(f.c.models[0]), id: 'neon', model: { instanceId: 'antigravity', model: 'gemini-4-neon', options: [] } },
   ];
   writeFileSync(process.env.T3_FACTORY_CONFIG!, JSON.stringify(f.c));
   t.mock.method(f.t3, 'providers', async () => [f.provider('claudeAgent'), f.provider('codex'), f.provider('antigravity')]);
@@ -133,7 +134,7 @@ for (const provider of ['codex', 'claudeAgent', 'antigravity'] as const) test(`m
   const result = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', model: 'auto', provider, overrideLimits: true }, { runtime: f.t3, tracker: f.kanvil });
   assert.equal(result.reason, 'dispatched');
   assert.equal((f.launches[0] as any).modelSelection.instanceId, provider);
-  assert.equal(f.store.jobs()[0].modelSelection?.model, provider === 'codex' ? 'fixture-sol' : provider === 'antigravity' ? 'gemini-4-neon' : 'fixture-claude');
+  assert.equal(f.store.jobs()[0].modelSelection?.model, provider === 'codex' ? 'fixture-astra' : provider === 'antigravity' ? 'gemini-4-neon' : 'fixture-claude');
 });
 
 for (const scenario of ['both', 'codex-busy', 'claude-waiting', 'claude-handoff', 'claude-tool-call', 'codex-exhausted', 'codex-offline', 'refresh-exhausted', 'ambiguous', 'unclassified', 'ceiling', 'discovery', 'parallel', 'parallel-partial', 'parallel-dry-run', 'parallel-quota', 'parallel-resumed', 'parallel-lowered', 'parallel-discovery', 'parallel-claude-zero', 'parallel-codex-zero', 'parallel-both-zero', 'parallel-label-limit', 'parallel-label-dry-run', 'manual-fable-empty', 'manual-five-hour-empty', 'manual-fable-refresh-empty', 'manual-fable-reserve', 'truncated-labels', 'native-ready-without-sf', 'label-ranked', 'label-blocked', 'label-ineligible', 'new-other-project-reference', 'new-project-reference', 'new-open-pr'] as const) {
