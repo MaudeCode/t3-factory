@@ -593,3 +593,33 @@ test('Stop surfaces a missing thread without dispatching any mutation', async t 
   assert.equal(dispatched, false);
   assert.deepEqual(requests.map(r => r.path), ['/api/orchestration/threads/missing%2Fthread/bounded']);
 });
+
+test('activity and recent conversation share only pending reads of the same generation', async t => {
+  const gate = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
+  let count = 0;
+  const { t3 } = fixtureT3(t, {
+    '/api/orchestration/threads/t/bounded': () => {
+      const turn = ++count;
+      entered.resolve();
+      return Object.assign(json({}), { json: async () => {
+        await gate.promise;
+        return { historyCursor: null, hasMoreHistory: false, projection: { messages: [], runtimeRequests: [], turnItems: [
+          { id: 'msg', threadId: 't', ordinal: turn, type: 'user_message', startedAt: '2026-01-01T00:00:00Z' },
+        ] } };
+      } });
+    },
+  }, true);
+  const reader = new ReadContext();
+  const cancelled = reader.run(() => t3.detail('t'));
+  await entered.promise;
+  const page = t3.readConversation('t');
+  reader.controller.abort();
+  const aborted = assert.rejects(cancelled, { name: 'AbortError' });
+  t3.invalidateShell();
+  const fresh = t3.readConversation('t');
+  gate.resolve();
+  const [first, second] = await Promise.all([page, fresh, aborted]);
+  assert.deepEqual([first.items[0].ordinal, second.items[0].ordinal], [1, 2]);
+  await t3.detail('t');
+  assert.equal(count, 3, 'settled reads expire immediately');
+});
