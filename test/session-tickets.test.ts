@@ -102,7 +102,7 @@ test('the scheduler collects a session-created ticket into status on its own and
 });
 
 // Direct collector coverage: synthetic sessions, history pages and tracker answers, with every read scriptable.
-const { collectSessionTickets, creationReports, dismissSessionTicket, sessionTicketStatus, sessionTicketsError } = await import('../src/session-tickets.ts');
+const { startedTickets, collectSessionTickets, creationReports, dismissSessionTicket, sessionTicketStatus, sessionTicketsError } = await import('../src/session-tickets.ts');
 // The notice's headline and each problem's affected tickets or sessions and raw causes, as one searchable text.
 const errorText = (error?: { message: string; problems?: { subjects: string[]; raw: string[] }[] } | null) => [error?.message, ...(error?.problems ?? []).flatMap(p => [...p.subjects, ...p.raw])].join('\n');
 const { T3: T3Client } = await import('../src/t3/clients.ts'), { Kanvil: KanvilClient } = await import('../src/kanvil.ts');
@@ -1157,12 +1157,22 @@ test('a ticket confirmed in a batch is consumed by its launched job in the same 
   f.bounded.set('s1', { items: [message('a1', 'assistant_message', 'Created FIX-7, FIX-8 and FIX-9.', 1, AT.reported, 's1')], cursor: null, more: false });
   const job = (taskId: string, n: number, reason: string) => ({ id: `job-${taskId}-${n}`, kind: 'ticket' as const, projectId: 'FIX', taskId, ticketKey: taskId, threadId: `thread-${n}`, messageId: 'message', createdAt: AT.reported, state: 'dispatching' as const, reason, lastPersonalActivity: null, reportPath: join(f.dir, 'report'), command: null, prUrls: [], completedAt: null });
   f.store.save(job('task-7', 2, 'T3 accepted dispatch'));
+  f.store.save({ ...job('task-7', 3, 'Finished'), state: 'dismissed' });
   f.store.save(job('task-8', 4, 'Dispatch prepared'));
   f.store.save(job('task-9', 5, 'Dispatch outcome unknown; retain the execution slot until T3 can be reconciled'));
   await f.collect();
   assert.equal(f.store.sessionTicket('task-7')?.consumed?.jobId, 'job-task-7-2', 'the launched job consumes the ticket confirmed in the same batch');
   assert.equal(f.store.sessionTicket('task-8')?.consumed, undefined, 'a prepared dispatch does not consume');
   assert.equal(f.store.sessionTicket('task-9')?.consumed, undefined, 'an unknown dispatch outcome does not consume');
+
+  let reads = 0;
+  const jobs = Array.from({ length: 500 }, (_, i) => ({
+    ...job('fixture', i, 'T3 accepted dispatch'),
+    get taskId() { reads++; return 'ticket-' + i; },
+  }));
+  const started = startedTickets({ jobSummaries: () => jobs, plans: () => [] });
+  for (let i = 0; i < jobs.length; i++) assert.equal(started('ticket-' + i), true);
+  assert.equal(reads, jobs.length, 'read each launch identity once for the whole list');
 });
 
 test('a row dismissed by another writer while its refresh reads the tracker is not rewritten', async t => {
