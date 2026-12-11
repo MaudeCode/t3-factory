@@ -20,9 +20,9 @@ function SourceSettings({ lead }) {
   const c = config.value;
   const milestones = statusSection("milestones").value;
   const feeds = Object.entries(milestones?.feeds ?? {});
-  const connected = feeds.filter(([, f]) => !f.error && ["webhook", "polling"].includes(f.mode)).length;
+  const connected = feeds.filter(([, f]) => !f.error && ["webhook", "streaming", "polling"].includes(f.mode)).length;
   const last = milestones?.lastEvent;
-  const modes = { starting: "Connecting", webhook: "Webhook", polling: "Polling", retrying: "Retrying" };
+  const modes = { starting: "Connecting", webhook: "Webhook", streaming: "Streaming", polling: "Polling", retrying: "Retrying" };
   return html`<${Page} class="settings-page" title="Settings" hint="How each source of new tickets is read. Switching a source on or off is on the Sources page.">
     ${lead}
     <${Section} title=${`${runtimeShortName()} session milestones`} aside=${html`<${Tag} tone=${feeds.length && connected === feeds.length ? "ok" : feeds.some(([, f]) => f.error) ? "attention" : ""}>${milestones?.disabled ? "Off" : feeds.length ? connected + " of " + feeds.length + " healthy" : "Status unavailable"}<//>`}>

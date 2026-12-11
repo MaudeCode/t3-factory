@@ -2,6 +2,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
+import { createParser } from 'eventsource-parser';
 import { z } from 'zod';
 import { jobLabel, type Store } from '../store.ts';
 import { milestoneGrant, provisionGrant } from './milestone-grant.ts';
@@ -18,8 +19,8 @@ const data = z.discriminatedUnion('type', [
   z.object({ type: z.literal('pr.watch_wake'), summary: z.string(), outcome: z.enum(['completed', 'failed', 'cancelled', 'updated', 'unknown']), watchEnded: z.boolean(), pullRequests: z.array(z.object({ repository: id, host: id, number: z.number().int().positive() })) }),
 ]).and(z.object({ id, threadId: id, projectId: id, occurredAt: z.iso.datetime({ offset: true }) }));
 const envelope = z.object({ name: z.enum(names), cursor: id, data });
-type Feed = { mode: 'starting' | 'webhook' | 'polling' | 'retrying'; checkedAt?: string; error?: string };
-const lastEventSchema = z.object({ name: z.enum(names), jobId: id, label: z.string(), receivedAt: z.iso.datetime(), transport: z.enum(['webhook', 'polling']) });
+type Feed = { mode: 'starting' | 'webhook' | 'streaming' | 'polling' | 'retrying'; checkedAt?: string; error?: string };
+const lastEventSchema = z.object({ name: z.enum(names), jobId: id, label: z.string(), receivedAt: z.iso.datetime(), transport: z.enum(['webhook', 'streaming', 'polling']) });
 const cursorKey = (name: string) => 'milestoneCursor:' + name;
 
 export function milestoneHooks(store: Store, config: () => Config, publicOrigin: string) {
@@ -70,7 +71,7 @@ export function milestoneHooks(store: Store, config: () => Config, publicOrigin:
     return ingest(body, saved.origin);
   }
 
-  function ingest(body: unknown, origin: string, advance = true) {
+  function ingest(body: unknown, origin: string, transport: 'polling' | 'streaming' | 'webhook' = 'webhook') {
     const parsed = envelope.safeParse(body);
     if (!parsed.success || parsed.data.name !== parsed.data.data.type) return { status: 400 };
     const { data: event, cursor } = parsed.data;
@@ -89,20 +90,61 @@ export function milestoneHooks(store: Store, config: () => Config, publicOrigin:
         }
         store.record(event.type, jobLabel(job) + ' ' + text, { ...event, projectId: job.projectId, ticketKey: job.ticketKey, milestoneId: event.id }, job.id, event.occurredAt);
       }
-      lastEvent = { name: event.type, jobId: job.id, label: jobLabel(job), receivedAt: new Date().toISOString(), transport: advance ? 'webhook' : 'polling' };
+      lastEvent = { name: event.type, jobId: job.id, label: jobLabel(job), receivedAt: new Date().toISOString(), transport };
       store.set('lastFactoryMilestone', JSON.stringify(lastEvent));
       snapshot = { feeds: { ...feeds }, lastEvent };
     }
-    if (advance) store.set(cursorKey(event.type), cursor);
+    if (transport !== 'polling') store.set(cursorKey(event.type), cursor);
     return { status: 204 };
+  }
+
+  const projectIds = (c: Config) => [...new Set(c.projects.map(p => p.runtimeProjectId))].sort();
+  // Each notification carries the position AFTER that notification. Stop at the first invalid frame.
+  async function stream(name: typeof names[number], response: Response, origin: string, arm: (ms: number) => void) {
+    if (!response.ok || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
+      await response.body?.cancel();
+      throw new Error('T3 milestone stream unavailable');
+    }
+    let heartbeat = 0, gap = false;
+    const parser = createParser({
+      maxBufferSize: 1_000_000,
+      onError() { throw new Error('Invalid milestone stream'); },
+      onEvent(message) {
+        const { method, params } = JSON.parse(message.data);
+        if (method === 'notifications/events/active') {
+          heartbeat = z.number().int().positive().max(120_000).parse(params.heartbeatMs);
+          gap = z.boolean().parse(params.truncated) || gap;
+        } else if (!heartbeat) throw new Error('Missing milestone stream handshake');
+        else if (method === 'notifications/events/event') {
+          if (params.name !== name || ingest(params, origin, 'streaming').status !== 204) throw new Error('Invalid streamed milestone');
+        } else if (method !== 'notifications/events/heartbeat') throw new Error('Milestone stream interrupted');
+        if (method !== 'notifications/events/event') {
+          const cursor = id.parse(params.cursor);
+          if (store.get(cursorKey(name)) !== cursor) store.set(cursorKey(name), cursor);
+        }
+        observe(name, { mode: 'streaming', checkedAt: new Date().toISOString(), ...(gap ? { error: 'T3 reported a gap in event history' } : {}) });
+        arm(heartbeat * 2);
+      },
+    });
+    const reader = response.body.getReader(), decoder = new TextDecoder();
+    try {
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) throw new Error('Milestone stream closed');
+        parser.feed(decoder.decode(chunk.value, { stream: true }));
+      }
+    } finally { await reader.cancel().catch(() => {}); }
   }
 
   async function follow(signal: AbortSignal) {
     // Each event type has its own lease and cursor. A failed renewal cannot starve another type.
     await Promise.all(names.map(async name => {
-      let retryWebhookAt = 0;
+      let retryWebhookAt = 0, retryStreamAt = 0;
       while (!signal.aborted) {
-        let next = 30_000;
+        let next = 30_000, streaming = false, renew = false;
+        const request = new AbortController();
+        let timeout: NodeJS.Timeout | undefined, refresh: NodeJS.Timeout | undefined;
+        const arm = (ms: number) => { clearTimeout(timeout); timeout = setTimeout(() => request.abort(), ms); };
         try {
           const c = config(), endpoint = new URL('/mcp', c.runtime.url);
           if (c.runtime.milestones === false) {
@@ -113,24 +155,41 @@ export function milestoneHooks(store: Store, config: () => Config, publicOrigin:
           }
           const { token, secret, origin, expiresAt } = await credential(c, signal);
           const webhook = Date.now() >= retryWebhookAt;
-          const method = webhook ? 'events/subscribe' : 'events/poll';
+          streaming = !webhook && Date.now() >= retryStreamAt;
+          const method = webhook ? 'events/subscribe' : streaming ? 'events/stream' : 'events/poll';
           const params = {
-            name, arguments: { projectIds: [...new Set(c.projects.map(p => p.runtimeProjectId))].sort() },
+            name, arguments: { projectIds: projectIds(c) },
             cursor: store.get(cursorKey(name)) ?? null,
-            ...(webhook ? { ttlMs: 900_000, delivery: { mode: 'webhook', url: new URL(hookPath, publicOrigin).href, secret } } : { maxEvents: 100 }),
+            ...(webhook ? { ttlMs: 900_000, delivery: { mode: 'webhook', url: new URL(hookPath, publicOrigin).href, secret } } : streaming ? { heartbeatMs: 30_000 } : { maxEvents: 100 }),
             _meta: {
               'io.modelcontextprotocol/protocolVersion': '2026-07-28',
               'io.modelcontextprotocol/clientCapabilities': { extensions: { 'io.modelcontextprotocol/events': {} } },
               'io.modelcontextprotocol/clientInfo': { name: 't3-factory', version: '1' },
             },
           };
-          const response = await fetch(endpoint, { method: 'POST', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+          arm(15_000);
+          const response = await fetch(endpoint, { method: 'POST', redirect: 'error', signal: AbortSignal.any([signal, request.signal]),
             headers: { authorization: 'Bearer ' + token, accept: 'application/json, text/event-stream', 'content-type': 'application/json', 'mcp-name': name, 'mcp-method': method, 'mcp-protocol-version': '2026-07-28' },
             body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
           if (!response.ok && response.status !== 400) {
             // Grants saved by the original interactive login did not record their expiry.
             if (response.status === 401 && saved?.token === token && !saved.expiresAt) saved = undefined;
             throw new Error('MCP returned HTTP ' + response.status);
+          }
+          if (streaming) {
+            refresh = setInterval(() => {
+              try {
+                const current = config();
+                if (current.runtime.milestones === false || new URL(current.runtime.url).origin !== origin ||
+                    JSON.stringify(projectIds(current)) !== JSON.stringify(params.arguments.projectIds) ||
+                    (expiresAt && expiresAt <= Date.now() + 30_000)) {
+                  renew = true;
+                  request.abort();
+                }
+              } catch { request.abort(); }
+            }, 15_000);
+            await stream(name, response, origin, arm);
+            continue;
           }
           const { result, error } = await response.json();
           if (webhook && (error?.code === -32027 || error?.code === -32602)) {
@@ -139,7 +198,7 @@ export function milestoneHooks(store: Store, config: () => Config, publicOrigin:
             subscriptions.delete(name);
             observe(name, { mode: 'starting' });
             retryWebhookAt = Date.now() + 600_000;
-            console.warn('T3 declined the milestone callback; using events/poll for', name);
+            console.warn('T3 declined the milestone callback. Trying authenticated push for', name);
             continue;
           }
           if (!result) throw new Error('MCP declined ' + method);
@@ -155,7 +214,7 @@ export function milestoneHooks(store: Store, config: () => Config, publicOrigin:
           } else {
             const page = z.object({ cursor: id, events: z.array(z.object({ data })), hasMore: z.boolean() }).parse(result);
             for (const event of page.events) {
-              if (ingest({ name, data: event.data, cursor: page.cursor }, origin, false).status !== 204)
+              if (ingest({ name, data: event.data, cursor: page.cursor }, origin, 'polling').status !== 204)
                 throw new Error('Invalid polled milestone');
             }
             store.set(cursorKey(name), page.cursor);
@@ -165,13 +224,24 @@ export function milestoneHooks(store: Store, config: () => Config, publicOrigin:
           }
           if (expiresAt) next = Math.min(next, Math.max(1000, expiresAt - Date.now() - 30_000));
         } catch (error) {
+          if (renew) continue;
           if (!signal.aborted) {
             const message = error instanceof Error ? error.message : '';
             const http = /HTTP (\d{3})/.exec(message)?.[1];
             // The UI exposes a classified cause. OAuth and transport errors can contain private details.
             observe(name, { mode: 'retrying', error: http ? 'T3 returned HTTP ' + http : 'Could not establish or refresh the T3 event feed' });
-            console.warn('T3 milestone subscription failed', name, message);
+            console.warn('T3 milestone subscription failed', name, http ?? 'transport or protocol error');
+            if (streaming) {
+              retryStreamAt = Date.now() + 600_000;
+              // Always repair from the last committed position before another push attempt.
+              retryWebhookAt = retryStreamAt;
+              continue;
+            }
           }
+        } finally {
+          clearTimeout(timeout);
+          clearInterval(refresh);
+          request.abort();
         }
         await delay(next, undefined, { signal }).catch(() => {});
       }

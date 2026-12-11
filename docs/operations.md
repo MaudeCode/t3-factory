@@ -184,7 +184,7 @@ The helper supplies review evidence, not the whole merge gate. Follow the suppli
 
 Deployer starts Factory web as part of the normal release installation. On startup the web service uses its configured T3 session to request a read-only app grant. T3 requires that session to have `access:write` and `orchestration:read`. Factory keeps the grant and signing key in the private state directory across upgrades and renews expiring grants automatically. To disable this integration set `t3.milestones` to `false` in Factory configuration.
 
-T3 attempts signed delivery to `/api/t3/milestones` at `FACTORY_PUBLIC_ORIGIN`. When T3 refuses the callback, including a private address, Factory reads the same milestones through authenticated MCP polling and periodically retries webhook delivery.
+T3 attempts signed delivery to `/api/t3/milestones` at `FACTORY_PUBLIC_ORIGIN`. When T3 refuses the callback, including a private address, Factory opens an authenticated MCP event stream for each feed. Streaming needs no inbound callback. When streaming is unavailable or stops, Factory polls from the last validated cursor and periodically retries push delivery.
 
 Open **Settings → Sources → T3 session milestones** to check delivery. Each of the four feeds shows its transport and latest successful check or retry reason. **Last event received** links to the Factory run that received the most recent matching milestone. It stays empty until an owned run produces an event. Feed failures also appear in Factory’s top-bar issues.
 

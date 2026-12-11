@@ -196,3 +196,49 @@ test('a fresh deployment provisions one read-only grant and consumes milestones 
     assert.equal(statSync(join(f.config.stateDir, 'milestone-grant.json')).mode & 0o777, 0o600);
   } finally { stop.abort(); await following; issuer.closeAllConnections(); issuer.close(); }
 });
+
+test('private callbacks use live milestone streams and resume polling at the last validated cursor', async t => {
+  using f = fixture();
+  const connected = Promise.withResolvers<void>(), recovered = Promise.withResolvers<void>();
+  const streams = new Map<string, import('node:http').ServerResponse>(), polls: (string | null)[] = [];
+  const name = 'thread.run_settled';
+  const send = (res: import('node:http').ServerResponse, method: string, params: object) =>
+    res.write('data: ' + JSON.stringify({ jsonrpc: '2.0', method: 'notifications/events/' + method, params }) + '\n\n');
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const { method, params } = JSON.parse(Buffer.concat(chunks).toString());
+    if (method === 'events/subscribe') return res.writeHead(400).end(JSON.stringify({ error: { code: -32602 } }));
+    if (method === 'events/stream') {
+      streams.set(params.name, res);
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      send(res, 'active', { cursor: 'start', truncated: false, heartbeatMs: 30000 });
+      if (streams.size === 4) connected.resolve();
+      return;
+    }
+    polls.push(params.cursor);
+    res.end(JSON.stringify({ result: { cursor: 'next', hasMore: false, events: [] } }));
+    recovered.resolve();
+  });
+  f.config.runtime.url = await listen(server);
+  const hooks = f.hooks(), stop = new AbortController(), following = hooks.follow(stop.signal);
+  try {
+    await Promise.race([connected.promise, recovered.promise]);
+    assert.equal(streams.size, 4, 'all four feeds must attempt push before polling');
+    const res = streams.get(name)!;
+    const event = { name, cursor: 'received', data: { type: name, id: 'settled', threadId: f.job.threadId,
+      projectId: f.config.projects[0].runtimeProjectId, runId: 'streamed', outcome: 'completed', occurredAt: new Date().toISOString() } };
+    const received = Promise.withResolvers<void>();
+    f.store.onEvent = e => { if (e.kind === name) received.resolve(); };
+    send(res, 'event', event);
+    await received.promise;
+    assert.equal(hooks.status.lastEvent?.transport, 'streaming');
+    assert.equal(polls.length, 0);
+    send(res, 'event', event);
+    send(res, 'heartbeat', { cursor: 'safe' });
+    send(res, 'event', { name, cursor: 'bad', data: {} });
+    await recovered.promise;
+    assert.deepEqual(polls, ['safe']);
+    assert.equal(f.store.events(10).filter(e => e.kind === name).length, 1);
+  } finally { stop.abort(); await following; server.closeAllConnections(); server.close(); }
+});
