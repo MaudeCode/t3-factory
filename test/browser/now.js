@@ -62,12 +62,16 @@ const noOverflow = () => assert(document.documentElement.scrollWidth <= innerWid
 async function run() {
   await show();
   const main = root.querySelector("main"), s = sections();
-  assert(root.querySelector('.shell [aria-current="page"]').textContent.trim() === "Now", "the home page is Now in the navigation");
+  assert(root.querySelector('.shell [aria-current="page"]')?.getAttribute("href") === "/" && root.querySelector('.shell [aria-current="page"] .badge')?.textContent === "4", "the home page is Now in the navigation");
   assert(Object.keys(s).join() === "Needs you,Working,CI,Your queue", "four sections follow the provider limits");
   const strip = main.querySelector(".strip"), grid = main.querySelector(".now-grid");
   // A phone-width column lists what needs the owner first and the limits after it.
-  const stacked = getComputedStyle(grid).gridTemplateColumns.split(" ").length === 1;
-  assert(strip.querySelectorAll(".machine").length === 3 && (stacked ? grid.getBoundingClientRect().bottom <= strip.getBoundingClientRect().top + 1 : strip.getBoundingClientRect().bottom <= grid.getBoundingClientRect().top + 1), "all three providers' limits sit above the sections, or under them in one column");
+  const placement = () => {
+    const providers = strip.getBoundingClientRect(), work = grid.getBoundingClientRect();
+    return width() > 1060 ? providers.left >= work.right - 1 :
+      width() > 700 ? providers.bottom <= work.top + 1 : providers.top >= work.bottom - 1;
+  };
+  assert(strip.querySelectorAll(".machine").length === 3 && placement(), "capacity sits beside wide lists, above medium lists and after phone lists");
   assert(!/Finished|Activity|Up next|Journal entry|APP-900|APP-9\b/.test(main.textContent), "no finished runs, activity log or automatic queue");
   // Needs you: two waiting runs, the two owner-stage reports. Working: active without a PR. CI: active with one.
   if (width() > 700) {
@@ -76,13 +80,16 @@ async function run() {
     assert(rows(s["Your queue"]).map((r) => `${r.querySelector(".key")?.textContent ?? "Epic"} ${r.querySelector(".now-title").textContent}`).join() === "APP-700 Queued by the owner,APP-701 Chain target,Epic Billing v2", "Your queue names the owner's queued run, chain and running Epic by key and title");
   }
   const counts = [...main.querySelectorAll(".now-counts a")].map((el) => `${el.textContent} ${el.getAttribute("href")}`);
-  assert(counts.join() === "3running /runs,4need you /runs?state=waiting,3in your queue /queue", `header counts match the sections and link to their lists: ${counts}`);
+  assert(counts.join() === "3running /runs,4need you #attention,3in your queue /queue", `header counts match the sections and link to their lists: ${counts}`);
   assert([...main.querySelectorAll(".now-section h2 small")].map((el) => el.textContent).join() === "4,2,1,3", "each section title carries its full count");
+  main.querySelector('a[href="#attention"]').click();
+  await new Promise(requestAnimationFrame);
+  assert(rows(s["Needs you"]).length === 4 && rows(s["Needs you"]).some(r => r.textContent.includes("PIN-6")), "the count opens every attention item including inbox reports");
   // A clock tick renders only the times, and a run's time and its tooltip still move.
   await checkTickRendersTimesOnly("Now");
-  const time = () => main.querySelector(".now-time"), before = [time().textContent, time().title];
+  const time = () => main.querySelector(".now-time"), before = [time().textContent, time().dataset.tip];
   await tickRenders(60 * 60_000);
-  assert(time().textContent !== before[0] && time().title !== before[1], `a run's time and tooltip follow the clock: ${before} -> ${time().textContent}, ${time().title}`);
+  assert(time().textContent !== before[0] && time().dataset.tip !== before[1], `a run's time and tooltip follow the clock: ${before} -> ${time().textContent}, ${time().dataset.tip}`);
   store.clock.value = Date.now();
   // Provider identity and state are not colour alone.
   for (const r of [...rows(s.Working), ...rows(s.CI)]) assert(["Claude", "Codex", "Antigravity"].includes(r.querySelector(".now-icon svg").getAttribute("aria-label")), "every run row names its provider");
@@ -92,7 +99,9 @@ async function run() {
   const [claude, codex] = strip.querySelectorAll(".machine");
   assert(!claude.querySelector("header .btn") && claude.querySelector(".load").textContent.replace(/\s+/g, " ").trim() === "2 of 16 slots", "a provider that is not held back shows its slots as text and no override");
   assert(codex.querySelector(".reason").textContent.includes("waiting for budget"), "a held provider shows its reason beside its name");
-  codex.querySelector("header .btn").click(); await pause();
+  codex.querySelector("header .btn").click();
+  assert(confirmation.value && !store.operations.value.length, "an all-limit start asks before enqueueing");
+  finishConfirmation(true); await pause();
   const dispatch = posts.find((p) => p.url === "/api/dispatch")?.body;
   assert(dispatch && dispatch.provider === "codex" && dispatch.overrideLimits === true && dispatch.model === "auto" && !dispatch.ticket, `Start anyway dispatches on that provider with limits overridden: ${JSON.stringify(dispatch)}`);
   assert(rows(sections()["Your queue"]).some((r) => r.textContent.includes("Next eligible ticket")), "the pending request joins Your queue");
@@ -137,7 +146,7 @@ async function load() {
   assert(rows(needs).length === limit, "the section collapses again");
   assert([...root.querySelectorAll(".now-counts a")].map((el) => el.textContent).join() === "16running,13need you,3in your queue", "header counts include rows behind N more");
   const grid = root.querySelector(".now-grid"), tops = new Set([...grid.children].map((el) => Math.round(el.getBoundingClientRect().top)));
-  assert(tops.size === (width() > 1060 ? 1 : width() > 700 ? 2 : 4), `sections use four, two or one column by content width: ${tops.size} rows at ${width()}px`);
+  assert(tops.size === 4, `sections stay ordered in one column: ${tops.size} rows at ${width()}px`);
   if (matchMedia("(pointer: coarse)").matches) assert(rows(s.Working).every((r) => r.getBoundingClientRect().height >= 44), "rows are touch targets");
   noOverflow();
   return { passed: true, viewport: [innerWidth, innerHeight], content: width(), coarse: matchMedia("(pointer: coarse)").matches };
@@ -182,7 +191,7 @@ async function blockedTicket() {
   await showBlockedTicket();
   const s = sections(), [row] = rows(s["Needs you"]);
   assert(keys(s["Needs you"]).join() === refusal.key && row.querySelector("a").getAttribute("href") === `?ticket=${refusal.key}`, "the blocked member has one linked row in Needs you");
-  assert(row.querySelector(".now-note").title === refusal.reason && row.querySelector('button[aria-label="Investigate and fix in T3"]'), "the row gives the refusal and its action");
+  assert(row.querySelector(".now-note").dataset.tip === refusal.reason && row.querySelector('button[aria-label="Investigate and fix in T3"]'), "the row gives the refusal and its action");
   const dismiss = row.querySelector(`button[aria-label="Dismiss ${refusal.key} from plan"]`);
   assert(dismiss && dismiss.textContent.trim() === "" && dismiss.querySelector(".icon-x"), "the blocked row offers an icon-only Dismiss action");
   assert(keys(s["Your queue"]).join() === "Billing v2", "the Epic stays queued");

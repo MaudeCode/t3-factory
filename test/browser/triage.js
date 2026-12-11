@@ -266,7 +266,7 @@ async function triageNow() {
   await show(); runs = 0;
   const now = () => button('Triage waiting reports now'), streams = state.status.triageStreams, saved = streams.map((s) => ({ ...s }));
   try {
-    assert(now()?.disabled && now().title === 'Triage is running', 'a running triage disables Triage now');
+    assert(now()?.disabled && now().dataset.tip === 'Triage is running', 'a running triage disables Triage now');
     streams[0].running = null; applyState(state, true); await pause();
     assert(!now().disabled, 'waiting reports enable Triage now');
     const head = section('Inboxes').querySelector('h2').getBoundingClientRect(), play = now().getBoundingClientRect(), cog = button('Triage settings').getBoundingClientRect();
@@ -276,7 +276,7 @@ async function triageNow() {
     state.status.triageEnabled = false; state.config.triage.enabled = false; applyState(state, true); await pause();
     assert(!now().disabled, 'Triage now works while triage is paused');
     streams[0].untriaged = 0; applyState(state, true); await pause();
-    assert(now().disabled && now().title === 'No reports are waiting', 'no waiting reports disables Triage now');
+    assert(now().disabled && now().dataset.tip === 'No reports are waiting', 'no waiting reports disables Triage now');
     // A report triaged but not yet a ticket: Triage now covers it, and its row says what the last pass waited on.
     const reports = state.status.triageReports, row = (key) => [...section('In progress').querySelectorAll('.next')].find((el) => el.querySelector('.key')?.textContent === key);
     reports.push({ id: 0, time: ago(20), kind: 'triage', text: 'PIN-14 waiting for promotion', data: { ticket: 'PIN-14', ticketId: 't14', inboxId: 'pin', projectId: 'p', project: 'Example', stage: 'working', outcome: 'awaiting-promotion' } });

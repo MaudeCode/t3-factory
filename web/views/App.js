@@ -1,7 +1,7 @@
 import { html, signal, useState, useEffect, useRef } from "../lib/h.js";
-import { authenticated, auth, version, connection, unavailable, retryConnection, config, statusSection, live, jobs, notice, dirty, changes, busy, blocked, actions, runChain, message, issues, issuesOpen } from "../lib/store.js";
-import { route, NAV, TABS, CONTROLS, follow, pageScroller } from "../lib/router.js";
-import { Page as PageFrame, Button, Dialog, Confirmation, Toast, Segmented, Switch, Icon, Tag, Meta, RowBody, Popover, RelativeTime } from "../ui/index.js";
+import { authenticated, auth, version, connection, unavailable, retryConnection, config, statusSection, live, jobs, dashboard, notice, dirty, changes, busy, blocked, actions, runChain, message, issues, issuesOpen } from "../lib/store.js";
+import { route, NAV, TABS, CONTROLS, follow, visitTab, forgetViews } from "../lib/router.js";
+import { Page as PageFrame, useTooltips, Button, Dialog, Confirmation, Toast, Segmented, Switch, Icon, Tag, Meta, RowBody, Popover, RelativeTime } from "../ui/index.js";
 import { ago, until, moment, span } from "../lib/format.js";
 import { confirmAction } from "../lib/confirmation.js";
 import { THEMES, APPEARANCES, theme, choose, appearance } from "../lib/theme.js";
@@ -179,12 +179,13 @@ function Automation({ bare, named }) {
 function Start({ beside }) {
   const anchor = useRef(), [open, setOpen] = useState(false);
   return html`<span ref=${anchor} class="start">
-    <${Button} variant="primary" icon="play" class="start-btn" aria-label="Start a run" title="Start a run" aria-expanded=${open} onClick=${() => setOpen(!open)}><span>Start a run</span><//>
+    <${Button} variant="primary" icon="plus" class="start-btn" aria-label="Start a run" title="Start a run" aria-expanded=${open} onClick=${() => setOpen(!open)}><span>Start a run</span><//>
     <${Popover} class="start-pop" beside=${beside} open=${open} onClose=${() => setOpen(false)} anchor=${anchor} label="Start a run" width=${440}><${Composer} /><//>
   </span>`;
 }
 
 function Shell() {
+  useEffect(() => forgetViews, []);
   const { page, param } = route.value;
   const [picking, setPicking] = useState(false);
   const controls = page === CONTROLS[0];
@@ -196,12 +197,15 @@ function Shell() {
   const Page = pages[underlying];
   const waiting = jobs.value.filter((j) => j.state === "waiting").length;
   const current = (path) => page === path || (path === "/" && page === "/start") || (path === "/runs" && page === "/runs/:id");
-  const badge = (path) => path === "/runs" && waiting > 0 && html`<b class="badge" title="Runs that need you">${waiting}</b>`;
+  const badge = (path) => {
+    const count = path === "/" ? dashboard.value.needs.length : path === "/runs" ? waiting : 0;
+    return count > 0 && html`<b class="badge" title=${path === "/" ? "Needs you" : "Runs that need you"}>${count}</b>`;
+  };
   const signOut = auth.value.mode === "oidc" ? "Sign out" : "Disconnect";
   const leave = () => dirty.value ? confirmAction({ title: "Discard unsaved changes?", message: "Your unsaved settings will be lost.", label: auth.value.mode === "oidc" ? "Discard and sign out" : "Discard and disconnect" }, () => actions.logout()) : actions.logout();
   const versionTag = version.value && html`<${Tag} tone="label" class="version" title="Version">${version.value}<//>`;
-  const wordmark = html`<a class="wordmark" href="/" onClick=${follow} aria-label="Factory: Now"><img src="/mark.png" width="24" height="24" alt="" /><span>Factory</span></a>`;
-  const link = ([path, name, icon], groupCurrent = false) => html`<a key=${path} href=${path} title=${name} onClick=${(e) => { if (route.value.path === path && !location.search && !(e.metaKey || e.ctrlKey || e.shiftKey || e.button)) { e.preventDefault(); pageScroller().scrollTo({ top: 0, behavior: "smooth" }); } else follow(e); }} aria-current=${current(path) ? "page" : groupCurrent === true ? "location" : undefined}>
+  const wordmark = html`<a class="wordmark" href="/" onClick=${follow} aria-label="Factory: Now"><svg viewBox="0 0 28 26" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M1 24V9h3v2h3v2h2V9h3v2h3v2h3V3h7v21zm3-4h4v-3H4zm7 0h4v-3h-4zm7 0h4v-3h-4zM17 0h9v2h-9z"/></svg><span>T3 Factory</span></a>`;
+  const link = ([path, name, icon], groupCurrent = false) => html`<a key=${path} href=${path} title=${name} onClick=${(e) => { if (TABS.some(([key]) => key === path) && !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button)) { e.preventDefault(); visitTab(path); } else follow(e); }} aria-current=${current(path) ? "page" : groupCurrent === true ? "location" : undefined}>
     <${Icon} name=${icon} /><span>${name}</span>${badge(path)}
   </a>`;
   const tabbed = new Set(TABS.map(([path]) => path));
@@ -308,6 +312,7 @@ function useEditGuards() {
 
 export function App() {
   useEditGuards();
+  useTooltips();
   const offline = unavailable.value && html`<${Dialog} open dismissible=${false} title="Factory is unreachable"
     actions=${html`<${Button} icon="sync" label="Retry connection" onClick=${retryConnection} />`}>
     <p>Connect to your home network or VPN, such as Tailscale. Factory will reconnect automatically.</p>

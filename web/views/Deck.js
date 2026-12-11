@@ -1,7 +1,7 @@
 // Pieces shared by the pages that list runs and tickets: provider meters, the start bar, requests, rows.
-import { html, useRef, useState } from "../lib/h.js";
+import { html, useLayoutEffect, useRef, useState } from "../lib/h.js";
 import { config, statusSection, needSection, live, busy, jobs, launchOperations, quotaFor, actions, startRun, pendingRun, retryRequest, showBlockedChoice, sessionOverrides, setSessionOverrides, sessionProvider, setSessionProvider, runtimeName, runtimeShortName } from "../lib/store.js";
-import { follow, followRun, ticketClick, ticketPanel } from "../lib/router.js";
+import { useViewState, nativeOptionsEnabled, useRailCommand, route, follow, followRun, ticketClick, ticketPanel } from "../lib/router.js";
 import { confirmAction } from "../lib/confirmation.js";
 import {
   ago,
@@ -39,7 +39,24 @@ import {
   operationText,
   RUN_KINDS,
 } from "../lib/format.js";
-import { Button, Select, Segmented, Chips, Meter, Icon, Tag, Mark, Empty, Meta, RowBody, Section, More, Popover, Switch, RelativeTime } from "../ui/index.js";
+import { Button, Page, Select, Segmented, Chips, Meter, Icon, Tag, Mark, Empty, Meta, RowBody, Section, More, Popover, Switch, RelativeTime } from "../ui/index.js";
+
+// UI confirmation belongs before enqueueing. Keep the store's replay and idempotency
+// boundary unchanged. A selection is one decision, even if it starts several tickets.
+export function requestStart(input, origin, accepted, tickets) {
+  const { overrideLimits: limits, provider } = input;
+  const submit = () => {
+    const inputs = tickets
+      ? tickets.filter(t => !startHold(t) && !t.unavailable).map(t => ({ ...input, ticket: t.key }))
+      : [input];
+    const ids = inputs.map(item => startRun(item, origin));
+    if (ids.some(Boolean)) accepted?.();
+  };
+  if (limits !== true && !OVERRIDES.every(([id]) => Array.isArray(limits) && limits.includes(id))) return submit();
+  const target = tickets ? tickets.map(t => t.key).join(", ") : input.ticket || input.upstream || (input.epic ? "the Epic" : "the next eligible ticket");
+  confirmAction({ title: "Override all limits?", label: "Override and start",
+    message: `Start ${target}${provider ? " on " + providerName(provider) : ""} without idle, quota reserve, label or provider limits. This includes providers set to Off.` }, submit);
+}
 
 // The switch of a section with its own pause (queued runs, inbox triage, upstream reviews, CI repairs), for its page's actions.
 export const SectionSwitch = ({ kind, label, on, off }) => html`<label class="automation"><${Switch} label=${label} checked=${live.value[kind]} disabled=${busy.value} onChange=${() => actions.toggle(kind)} /><b>${live.value[kind] ? on : off}</b></label>`;
@@ -65,7 +82,7 @@ export function Machine({ provider }) {
     <header>
       <h2><${Icon} name=${providerIcon(provider.driver)} /> ${provider.name} <span class="load" title="Running now of the automatic limit"><span class="pips" aria-hidden="true">${Array.from({ length: Math.min(limit || 0, 12) }, (_, i) => html`<i class=${i < active ? "on" : ""}></i>`)}</span><b>${active}</b>${limit ? ` of ${limit}` : ""} ${limit === 1 ? "slot" : "slots"}</span></h2>
       <span class=${`reason${held ? " tone-attention" : ""}`}>${reason}${quota?.capturedAt && html`<${RelativeTime} class="muted" text=${(now) => ` · ${ago(quota.capturedAt, now)}`} title=${(now) => `Allowance read ${ago(quota.capturedAt, now)}`} />`}</span>
-      ${held && html`<${Button} size="sm" icon="play" label=${`Start the next eligible ticket on ${provider.name} anyway, overriding its limits`} disabled=${busy.value} onClick=${() => startRun(anyway)} />`}
+      ${held && html`<${Button} size="sm" icon="play" label=${`Start the next eligible ticket on ${provider.name} anyway, overriding its limits`} disabled=${busy.value} onClick=${() => requestStart(anyway)} />`}
     </header>
     ${windows.length
       ? windows.map((w) => html`<${Meter} key=${w.label} label=${w.label} value=${w.value} marker=${w.marker} note=${w.reset ? html`<${RelativeTime} at=${w.reset} form="in" title=${(now) => `Resets ${until(w.reset, now)}`} />` : ""} />`)
@@ -122,7 +139,7 @@ export function Composer({ initialTicket } = {}) {
   const submit = (e) => {
     e.preventDefault();
     if (invalid || pending) return;
-    if (startRun({ ticket: key, model, overrideLimits: overrides.length === OVERRIDES.length || overrides }) && !linked) setNumber("");
+    requestStart({ ticket: key, model, overrideLimits: overrides.length === OVERRIDES.length || overrides }, undefined, () => { if (!linked) setNumber(""); });
   };
   const options = [...new Set([project, ...keys].filter(Boolean))].map((k) => [k, k]);
   return html`${invalid && html`<p class="alert" role="alert">Invalid ticket link. Enter a ticket key to continue.</p>`}<form class="composer" onSubmit=${submit}>
@@ -173,8 +190,8 @@ export function PlanRows({ plan, show = () => true }) {
     const waiting = label === "Next" && !t.done && !dismissed && !job && plan.state === "active" && !blocked;
     // The short reason is the row's; hovering or opening the ticket gives the scheduler's own words.
     const full = [blocked?.reason ?? t.note, ...(t.done || dismissed || job ? [] : reasons(t))].filter(Boolean).join(" · ");
-    return html`<a class="chain-row" key=${t.id} href=${ticketLink(config.value, { taskId: t.id, projectId: t.projectId })} target="_blank" rel="noopener noreferrer" onClick=${ticketClick(ticketKey(t.key))}>
-      <${Mark} tone=${label ? tone : ""} label=${label || "Queued"} /><${RowBody} title=${html`<b class="key">${t.key}</b> ${t.title}`}>${html`<${Meta} automationReady=${t.automationReady}><span class="row-key" aria-hidden="true">${t.key}</span>${label && html`<${Tag} tone=${tone}>${label}<//>`}${detail && html`<span class="meta-detail" title=${full || undefined}>${detail}</span>`}<//>`}<//>
+    return html`<a class="chain-row" data-anchor=${t.key} aria-current=${ticketPanel.value === t.key ? "true" : undefined} key=${t.id} href=${ticketLink(config.value, { taskId: t.id, projectId: t.projectId })} target="_blank" rel="noopener noreferrer" onClick=${ticketClick(ticketKey(t.key))}>
+      <${Mark} tone=${label ? tone : ""} label=${label || "Queued"} /><${RowBody} title=${html`<b class="key">${t.key}</b> ${t.title}`}>${html`<${Meta} automationReady=${t.automationReady}><span class="row-key">${t.key}</span>${label && html`<${Tag} tone=${tone}>${label}<//>`}${detail && html`<span class="meta-detail" title=${full || undefined}>${detail}</span>`}<//>`}<//>
     <//>${(blocked || waiting) && html`<span class=${`chain-fix${blocked && t.runnable !== false ? " multi" : ""}`} key=${`${t.id}-fix`}>${blocked
       ? html`${t.runnable !== false && html`<${Investigate} held=${{ ...blocked, key: t.key, id: t.id }} />`}<${DismissPlanTicket} planIds=${[plan.id]} ticket=${t} class="next-run" />`
       : html`<${Button} size="sm" icon="play" class="next-run" label=${`Start ${t.key} now: any model, every limit overridden`} disabled=${busy.value || pendingRun(t.key)} onClick=${() => startNow(t)} />`}</span>`}`;
@@ -209,6 +226,39 @@ export const PanelBar = ({ tone, progress, label, detail, children }) => html`<d
 
 // The actions that follow a row's main one: beside it where the row has room, behind one More button where it has not.
 // Each action carries a `.next-action-label`, which the menu shows beside its icon.
+// One gesture for all actionable rows. Swiping discloses the existing controls, never
+// executes a command. Keep vertical scrolling, drag handles and the system edge gesture.
+export function swipeActions(event) {
+  if (event.touches.length !== 1 || event.target.closest("button, input, .grip, .next-actions")) return;
+  const row = event.currentTarget;
+  if (row.querySelector('input[type="checkbox"]')) return;
+  const start = event.touches[0];
+  if (start.clientX < 24) return;
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  const move = e => {
+    const finger = e.touches[0];
+    if (e.touches.length !== 1 || Math.abs(finger.clientY - start.clientY) > 18) return stop();
+    const distance = start.clientX - finger.clientX;
+    if (distance < -12) return stop();
+    if (distance < 48) return;
+    stop();
+    if (e.cancelable) e.preventDefault();
+    const menu = row.querySelector(".next-more button");
+    if (menu?.getClientRects().length) {
+      if (menu.getAttribute("aria-expanded") !== "true") menu.click();
+      return;
+    }
+    const action = row.querySelector(".next-actions > button:not(:disabled)");
+    if (!action) return;
+    action.focus({ preventScroll: true });
+    row.classList.add("swiped");
+    action.addEventListener("blur", () => row.classList.remove("swiped"), { once: true });
+  };
+  row.addEventListener("touchmove", move, { signal: controller.signal, passive: false });
+  for (const name of ["touchend", "touchcancel"]) row.addEventListener(name, stop, { signal: controller.signal });
+}
+
 export function RowActions({ label, children }) {
   const [open, setOpen] = useState(false), button = useRef();
   return html`<div class="next-secondary">${children}</div>
@@ -244,9 +294,9 @@ export function TicketRow({ ticket: t, project, children, actions, secondaryActi
   // A ticket or an inbox report opens in Factory's own panel; a modified or middle click keeps the link's tracker tab.
   const key = ticketKey(t.key ?? ""), panel = ticketClick(key);
   const body = html`<${RowBody} tip=${typeof t.title === "string" ? t.title : undefined} title=${t.key ? html`<b class="key">${t.key}</b> ${t.title}` : t.title}>
-    <${Meta} project=${project?.name ?? t.project ?? t.projectId} automationReady=${t.automationReady} priority=${t.priority} difficulty=${plain ? undefined : t.difficulty || false} labels=${t.labels ?? []} highlight=${(project?.priorityLabels ?? []).flat()} ...${meta}>${t.key && html`<span class="row-key" aria-hidden="true">${t.key}</span>`}${badge}${children}<//>
+    <${Meta} project=${project?.name ?? t.project ?? t.projectId} automationReady=${t.automationReady} priority=${t.priority} difficulty=${plain ? undefined : t.difficulty || false} labels=${t.labels ?? []} highlight=${(project?.priorityLabels ?? []).flat()} ...${meta}>${t.key && html`<span class="row-key">${t.key}</span>`}${badge}${children}<//>
   <//>`;
-  return html`<div class="next" key=${t.id}>
+  return html`<div class="next" onTouchStart=${actions || secondaryActions ? swipeActions : undefined} key=${t.id} data-anchor=${link?.href ?? t.key ?? t.id}>
     ${selection}
     ${toggle && link
       ? html`<button type="button" class="next-toggle next-chevron" aria-label=${toggle.label} title=${toggle.label} aria-expanded=${toggle.expanded} disabled=${toggle.disabled} onClick=${toggle.onClick}><${Icon} name="chevronRight" /></button>${mark}<a class="next-ticket next-wrap" ...${link}>${body}</a>`
@@ -272,19 +322,82 @@ export function OverrideChips({ value, onChange, limits, disabled }) {
   const all = OVERRIDES.map(([key]) => key).filter((key) => value === true || value?.includes(key));
   return html`<${Chips} label="Override limits" disabled=${disabled} value=${all.filter((key) => keys.includes(key))} onChange=${(next) => onChange([...all.filter((key) => !keys.includes(key)), ...next])} options=${shown.map(([key, name, icon]) => [key, html`<${Icon} name=${icon} /> ${name}`, `Override ${name.toLowerCase()}${key === "providers" ? ", including providers set to Off" : ""}`])} />`;
 }
-// `limits` drops the provider choice with the overrides a page's actions do not use.
-// The page shows one button with the chosen provider's glyph. Its panel names each choice.
-// The panel stays mounted while closed, so its controls are always the page's one source of the choice.
-export function StartOptions({ limits } = {}) {
+// All Queue views have the same heading, view switch and start controls. Use the
+// width of the list beside an open ticket, not the width of the whole display.
+export function QueuePage({ tabs, tools, children, ...props }) {
+  const frame = useRef();
+  const [wide, setWide] = useState(false);
+  useLayoutEffect(() => {
+    // Docking changes the observed height. Measure once before paint and keep later
+    // layout writes outside ResizeObserver delivery, as in SaveBar.
+    const element = frame.current;
+    const measure = () => setWide(element.clientWidth > 1060);
+    let pending;
+    measure();
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(pending);
+      pending = requestAnimationFrame(measure);
+    });
+    observer.observe(element);
+    return () => { observer.disconnect(); cancelAnimationFrame(pending); };
+  }, []);
+  const dock = wide && !nativeOptionsEnabled.value;
+  const up = statusSection("upNext").value;
+  const queued = (statusSection("plans").value ?? []).filter(p => p.state === "active");
+  const summary = up && html`<span class="queue-summary">
+    <span><b>${queued.length}</b> queued</span>
+    <span><b>${(up.tickets ?? []).filter(t => !startHold(t)).length}</b> ready</span>
+    <span><b>${(up.held ?? []).filter(t => !startHold(t)).length}</b> held</span>
+  </span>`;
+  return html`<div ref=${frame}>
+    <${Page} ...${props} title="Queue" lead=${summary} tools=${html`${tools}${!dock && html`<${StartOptions} />`}`}>
+      ${tabs}
+      <div class=${dock ? "queue-columns" : "queue-body"}>
+        <div class="queue-list">${children}</div>
+        ${dock && html`<aside><h2>Start options</h2><${StartOptions} dock /></aside>`}
+      </div>
+    <//>
+  </div>`;
+}
+
+// Share the native filter sheet's preview/apply contract. Only a wrapper that supports a
+// search-free form takes ownership. Details and old wrappers keep the web control.
+function editStartOptions({ values, apply } = {}) {
+  const choices = [["auto", "Auto"], ...PROVIDERS.map(p => [p.driver, p.name])];
+  const provider = values?.provider?.[0] ?? sessionProvider.value;
+  const selected = values?.limits ?? sessionOverrides.value;
+  if (!choices.some(([id]) => id === provider) || !Array.isArray(selected)) return null;
+  const limits = OVERRIDES.map(([id]) => id).filter(id => selected.includes(id));
+  if (apply) {
+    setSessionProvider(provider);
+    setSessionOverrides(limits);
+  }
+  const options = list => list.map(([id, title]) => ({ id, title }));
+  return { title: "Start options", text: "", searchLabel: "", fields: [
+    { key: "provider", label: "Provider", options: options(choices), multiple: false, selected: [provider], reset: ["auto"] },
+    { key: "limits", label: "Override limits", options: options(OVERRIDES), multiple: true, selected: limits, reset: [] },
+  ] };
+}
+// Details keep their own start control while the rail is showing Back.
+export function StartOptions({ limits, detail = false, dock = false } = {}) {
   const anchor = useRef(), [open, setOpen] = useState(false);
-  if (limits) return html`<${OverrideChips} value=${sessionOverrides.value} onChange=${setSessionOverrides} limits=${limits} />`;
   const provider = sessionProvider.value;
+  const name = provider === "auto" ? "Auto" : providerName(provider);
+  const inRail = useRailCommand(!limits && !detail && nativeOptionsEnabled.value && route.value.path === "/queue",
+    "options", "Start options · " + name, "slider.horizontal.3", () => setOpen(true),
+    { value: name, badge: sessionOverrides.value.length, editFilters: editStartOptions });
+  if (inRail) return null;
+  if (limits) return html`<${OverrideChips} value=${sessionOverrides.value} onChange=${setSessionOverrides} limits=${limits} />`;
   const summary = `${provider === "auto" ? "Auto" : providerName(provider)}, ${overrideText(sessionOverrides.value).toLowerCase()}`;
+  const fields = html`
+      <div class="field"><span class="field-label">Start on</span>
+        <${Segmented} icons=${Object.fromEntries([["auto", "zap"], ...PROVIDERS.map(p => [p.driver, providerIcon(p.driver)])])} named=${dock} label="Start provider" value=${provider} onChange=${setSessionProvider} options=${[["auto", "Auto"], ...PROVIDERS.map(p => [p.driver, p.name])]} /></div>
+      <div class="field"><span class="field-label">Override limits</span><${OverrideChips} value=${sessionOverrides.value} onChange=${setSessionOverrides} /></div>
+  `;
+  if (dock) return fields;
   return html`<span ref=${anchor} class="start-options"><${Button} size="sm" icon=${provider === "auto" ? "zap" : providerIcon(provider)} label=${`Start options: ${summary}`} aria-expanded=${open} onClick=${() => setOpen(!open)} /></span>
     <${Popover} mounted class="start-options-panel" open=${open} onClose=${() => setOpen(false)} anchor=${anchor} label="Start options" width=${320}>
-      <div class="field"><span class="field-label">Start on</span>
-        <${Segmented} icons=${Object.fromEntries([["auto", "zap"], ...PROVIDERS.map(p => [p.driver, providerIcon(p.driver)])])} label="Start provider" value=${provider} onChange=${setSessionProvider} options=${[["auto", "Auto"], ...PROVIDERS.map(p => [p.driver, p.name])]} /></div>
-      <div class="field"><span class="field-label">Override</span><${OverrideChips} value=${sessionOverrides.value} onChange=${setSessionOverrides} /></div>
+      ${fields}
     <//>`;
 }
 
@@ -294,8 +407,11 @@ export const OrderChoice = ({ label, value, onChange, disabled }) => html`<${Seg
 
 // Icon-only start of one ticket through the ordinary checks; `hold` names why it is disabled, `origin` the page that started it.
 // A named start that passes every limit, for a ticket its queue, chain or Epic keeps waiting; the page's provider choice applies.
-export const forceStart = (key) => { const { provider } = startOptions(); return startRun({ ticket: key, model: "auto", ...(provider ? { provider } : {}), overrideLimits: true }); };
-export const runNow = (t, hold, origin, { overrideLimits = true, provider } = {}) => !startHold(t) && !hold ? startRun({ ticket: t.key, model: "auto", overrideLimits, ...(provider ? { provider } : {}) }, origin) : null;
+export const forceStart = (key) => { const { provider } = startOptions(); return requestStart({ ticket: key, model: "auto", ...(provider ? { provider } : {}), overrideLimits: true }); };
+export const runNow = (t, hold, origin, { overrideLimits = true, provider } = {}) => !startHold(t) && !hold ? requestStart({ ticket: t.key, model: "auto", overrideLimits, ...(provider ? { provider } : {}) }, origin) : null;
+export function runSelected(tickets, origin, { overrideLimits, provider }, accepted) {
+  requestStart({ model: "auto", provider, overrideLimits }, origin, accepted, tickets);
+}
 export const RunNow = ({ ticket: t, hold, origin, overrideLimits = true, provider }) => html`<${Button} size="sm" icon class="next-run" aria-label=${`Run ${t.key} now`} disabled=${!!hold}
   title=${hold ?? `${overrideText(overrideLimits)} and start this ticket now.`}
   onClick=${() => runNow(t, hold, origin, { overrideLimits, provider })}><${Icon} name="play" /><//>`;
@@ -313,7 +429,7 @@ export const Investigate = ({ held: h, quiet, onStart }) => html`<${Button} size
 // The whole list renders a page of rows at a time: a phone should not lay out hundreds it has not scrolled to.
 const UP_NEXT_PAGE = 60;
 export function UpNext({ limit = 5, children, filters, query = "", start }) {
-  const [pages, setPages] = useState(1);
+  const [pages, setPages] = useViewState("next.pages", 1);
   const c = config.value,
     q = needSection("upNext").value,
     visible = t => !startHold(t) && matchesRunFilters(t, filters, query),
@@ -333,7 +449,7 @@ export function UpNext({ limit = 5, children, filters, query = "", start }) {
     ${all && held.length > 0 && html`<h3 class="held-title">Held back<small>${held.length}</small></h3>
       ${Object.entries(Object.groupBy(held, (h) => h.reason)).map(([reason, list]) => html`<div class="held-group" key=${reason}>
         <p class="held-reason">${reason}<small>${list.length}</small></p>
-        ${list.map((h) => html`<div class="held" key=${h.key}><a class="held-ticket" href=${`?ticket=${encodeURIComponent(ticketKey(h.key))}`} onClick=${ticketClick(ticketKey(h.key))}><${RowBody} tip=${h.title} title=${html`<b class="key">${h.key}</b> ${h.title}`}><${Meta} automationReady=${h.automationReady} priority=${h.priority} difficulty=${h.difficulty} labels=${h.labels ?? []}><span class="row-key" aria-hidden="true">${h.key}</span><//><//></a>${h.conflict === "artifacts" && html`<${Investigate} held=${h} quiet />`}</div>`)}
+        ${list.map((h) => html`<div class="held" key=${h.key}><a class="held-ticket" data-anchor=${h.key} aria-current=${ticketPanel.value === h.key ? "true" : undefined} href=${`?ticket=${encodeURIComponent(ticketKey(h.key))}`} onClick=${ticketClick(ticketKey(h.key))}><${RowBody} tip=${h.title} title=${html`<b class="key">${h.key}</b> ${h.title}`}><${Meta} automationReady=${h.automationReady} priority=${h.priority} difficulty=${h.difficulty} labels=${h.labels ?? []}><span class="row-key">${h.key}</span><//><//></a>${h.conflict === "artifacts" && html`<${Investigate} held=${h} quiet />`}</div>`)}
       </div>`)}`}
     ${q && html`<p class="hint">Queue read <${RelativeTime} at=${q.at} />${!all && held.length ? `. ${held.length} held back` : ""}.</p>`}
   <//>`;

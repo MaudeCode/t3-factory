@@ -1,21 +1,46 @@
 // Every run the factory has made, and one run in full.
 import { html, useEffect, useMemo, useRef, useState } from "../lib/h.js";
 import { config, status, jobs, journal, history, busy, loadHistory, loadRun, actions, message, runtimeName, runtimeShortName } from "../lib/store.js";
-import { route, nativeFiltersEnabled, useRailCommand, backFromRun, follow, openTicket, runParentHref } from "../lib/router.js";
+import { useViewState, search, route, nativeFiltersEnabled, useRailCommand, backFromRun, follow, openTicket, runParentHref } from "../lib/router.js";
 import { confirmAction } from "../lib/confirmation.js";
 import { duration, clockTime, PROVIDERS, stateLabel, toneOf, providerOf, providerName, providerIcon, isOpen, ticketLink, factoryTicket, projectLink, safeLink, prLabel, threadLink, modelName, projectOf, difficultyLabel, PENDING_KINDS, matchesRunFilters, runsList, STOPS, stopOf, RUN_KINDS, runTitle } from "../lib/format.js";
 import { Button, Select, Segmented, Field, Dialog, Popover, Chips, Tag, Icon, Bars, Empty, Facts, Timeline, Page, Section, RelativeTime } from "../ui/index.js";
 import { RunList, OrderChoice, runOrderOptions } from "./Deck.js";
 
-// Search and Filter popovers for any ticket or run list. `rows` are everything the list could
+// Shared by ticket, session, report and run lists. Keep only filter fields in the
+// address. Never carry panel parameters or view choices across destinations.
+const facetsInAddress = ["projects", "tags", "tagsNot", "sessions", "priorities", "difficulties", "providers"];
+export function useListFilters() {
+  const [filters, setFilters] = useState(() => {
+    const params = new URLSearchParams(location.search);
+    const initial = Object.fromEntries(facetsInAddress.filter(k => params.has(k)).map(k => [k, params.getAll(k)]));
+    if (params.get("tagMode") === "and") initial.tagMode = "and";
+    return initial;
+  });
+  const [query, setQuery] = useState(() => new URLSearchParams(location.search).get("q") ?? "");
+  function write(values) {
+    const url = new URL(location.href);
+    for (const [key, list] of Object.entries(values)) {
+      url.searchParams.delete(key);
+      for (const item of list) if (item) url.searchParams.append(key, item);
+    }
+    window.history.replaceState(window.history.state, "", url);
+    search.value = url.search;
+  }
+  return [filters, value => {
+    setFilters(value);
+    write({ ...Object.fromEntries(facetsInAddress.map(k => [k, value[k] ?? []])), tagMode: [value.tagMode] });
+  }, query, value => { setQuery(value); write({ q: [value] }); }];
+}
+
+// One filter with search for every ticket and run list. `rows` are everything the list could
 // show, so project and tag choices narrow each other to combinations that exist; `providers` adds the provider facet.
 // Tags are picked twice: the ones a row must carry, and the ones that hide a row.
 // `order` is the list's sort control; it leads the filter panel, which stays mounted so the choice is always in the page.
 export function RunFilters({ rows, filters, query, onFilters, onQuery, providers = false, sessions = false, facets, order, searchLabel = "Find a ticket", filterLabel = "Filter runs", activeCount }) {
   const [open, setOpen] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
   const button = useRef();
-  const searchButton = useRef(), searchInput = useRef();
+  const searchInput = useRef();
   const change = (key, value) => onFilters({ ...filters, [key]: value });
   const active = activeCount ?? ["projects", "tags", "tagsNot", "difficulties", "priorities", ...(providers ? ["providers"] : []), ...(sessions ? ["sessions"] : [])].filter(key => filters[key]?.length).length;
   const badge = active + Number(!!query.trim());
@@ -90,13 +115,18 @@ export function RunFilters({ rows, filters, query, onFilters, onQuery, providers
   const searchField = (close, focus) => html`<input ref=${searchInput} autofocus=${!inRail} class="mono search" value=${query} onInput=${e => onQuery(e.target.value)}
     onKeyDown=${e => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); close(); focus?.(); } }} placeholder=${searchLabel} aria-label=${searchLabel} />
     <${Button} size="sm" variant="ghost" icon="x" label="Clear search" disabled=${!query} onClick=${() => { onQuery(""); searchInput.current.focus(); }} />`;
-  return html`${!inRail && html`<span ref=${searchButton}><${Button} size="sm" icon="search" label="Search" title=${query ? `${searchLabel}: ${query}` : searchLabel} aria-expanded=${searchOpen} aria-pressed=${!!query.trim()} onClick=${() => setSearchOpen(v => !v)} /></span>
-    <${Popover} class="search-panel" open=${searchOpen} onClose=${() => setSearchOpen(false)} anchor=${searchButton} label=${searchLabel} width=${380}>
-      ${searchField(() => setSearchOpen(false), () => searchButton.current.querySelector("button").focus())}
-    <//>
-    <span ref=${button}><${Button} size="sm" icon="filter" label=${`${filterLabel}${active ? `, ${active} active` : ""}`} aria-expanded=${open} aria-pressed=${active > 0} onClick=${() => setOpen((v) => !v)}>${active || null}<//></span>`}
-    <${FilterPanel} title="Filters" mounted=${!!order} open=${open} onClose=${() => setOpen(false)} anchor=${button} label="Filters" width=${340}>
-      ${inRail && html`<div class="rail-search">${searchField(() => setOpen(false))}</div>`}
+  const activeFields = badge ? editFilters().fields.filter(f => f.key !== "order" && f.key !== "tagMode") : [];
+  const chip = (text, clear) => html`<button type="button" title=${"Remove " + text} aria-label=${"Remove " + text} onClick=${clear}><span>${text}</span><${Icon} name="x" /></button>`;
+  return html`${!inRail && html`<span ref=${button}><${Button} size="sm" icon="filter" class="list-filter" label=${`${filterLabel}${badge ? `, ${badge} active` : ""}`} aria-expanded=${open} aria-pressed=${badge > 0} onClick=${() => setOpen(v => !v)}>${badge || null}<//></span>`}
+    ${badge > 0 && html`<span class="filter-chips">
+      ${query && chip(query, () => onQuery(""))}
+      ${activeFields.map(f => f.selected.filter(id => id && !f.reset.includes(id)).map(id => {
+        const title = (f.key === "tagsNot" ? "Without " : "") + (f.options.find(o => o.id === id)?.title ?? id);
+        return chip(title, () => change(f.key, f.multiple ? f.selected.filter(other => other !== id) : f.reset[0]));
+      }))}
+    </span>`}
+    <${FilterPanel} title="Filters" mounted=${!!order} open=${open} onClose=${() => setOpen(false)} anchor=${button} label="Filters" width=${380}>
+      ${open && html`<div class="rail-search">${searchField(() => setOpen(false), () => button.current?.querySelector("button")?.focus())}</div>`}
       ${order && html`<${Field} group label="Order"><${OrderChoice} ...${order} /><//>`}
       ${facets ? facets.map(({ key, label, options }) => html`<${Field} group label=${key === "sort" ? "Order" : label}>
         <${Select} label=${label} value=${filters[key]} onChange=${v => change(key, v)} options=${options} /><//>`) : html`
@@ -117,7 +147,7 @@ export function RunFilters({ rows, filters, query, onFilters, onQuery, providers
       ${chips("priorities", "Priority", priorities.map(([id, title, icon]) => glyph(id, icon, title)))}
       ${providers && chips("providers", "Provider", drivers.map(([id, title]) => glyph(id, providerIcon(id), title)))}
       `}
-      ${(inRail ? badge : active) > 0 && html`<${Button} variant="ghost" size="sm" icon="x" label="Clear all filters" onClick=${() => { onFilters({}); onQuery(""); }} />`}
+      ${badge > 0 && html`<${Button} variant="ghost" size="sm" icon="x" label="Clear all filters" onClick=${() => { onFilters({}); onQuery(""); }} />`}
     <//>`;
 }
 
@@ -143,15 +173,14 @@ export function Runs({ id } = {}) {
   useEffect(() => {
     loadHistory().catch((e) => message(e.message, true));
   }, []);
-  const [state, setState] = useState(new URLSearchParams(location.search).get("state") ?? "open");
-  const [filters, setFilters] = useState({});
-  const [query, setQuery] = useState("");
-  const [order, setOrder] = useState("newest");
+  const [state, setState] = useViewState("runs.state", new URLSearchParams(location.search).get("state") ?? "open");
+  const [filters, setFilters, query, setQuery] = useListFilters();
+  const [order, setOrder] = useViewState("runs.order", "newest");
   // The list is built only when one of these inputs changes.
   const { all, counts, list } = useMemo(() => runsList(history.value, jobs.value, { state, filters, query, order }), [history.value, jobs.value, state, filters, query, order]);
   // The list renders a window of rows; a new tab, filter, search or order starts it again.
-  const view = [state, filters, query, order];
-  const [shown, setShown] = useState({ view, size: RUNS_PAGE });
+  const view = [state, JSON.stringify(filters), query, order];
+  const [shown, setShown] = useViewState("runs.shown", { view, size: RUNS_PAGE });
   const same = shown.view.every((v, i) => v === view[i]);
   if (!same) setShown({ view, size: RUNS_PAGE });
   const size = same ? shown.size : RUNS_PAGE;

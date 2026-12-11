@@ -73,7 +73,7 @@ async function run() {
   assert(current.join() === "Sources", `navigation marks Sources: ${current}`);
   const names = [...root.querySelectorAll(".side nav a span, .tabbar a, .tabbar button")].map((el) => el.textContent.trim());
   assert(!names.includes("Triage") && !names.includes("Upstream") && names.includes("Sources"), "Triage and Upstream are no longer pages of their own");
-  if (root.querySelector(".tabbar")) assert([...root.querySelectorAll(".tabbar a, .tabbar button")].map((el) => el.textContent.trim().replace(/\d+$/, "")).join() === "Now,Queue,Runs,Sources,More", "the phone tab bar reads Now, Queue, Runs, Sources, More");
+  if (root.querySelector(".tabbar")) assert([...root.querySelectorAll(".tabbar a, .tabbar button")].map((el) => el.textContent.trim().replace(/\d+$/, "")).join() === "Now,Queue,Runs,Sources,Controls", "the phone tab bar reads Now, Queue, Runs, Sources, Controls");
   // Inbox triage: the inboxes, what waits on the owner, and the same decisions as before.
   assert(main().querySelector(".triage-inbox").textContent.includes("2 need you") && [...section("Needs you").querySelectorAll(".key")].map((k) => k.textContent).join() === "PIN-12,PIN-6", "a needs-info report older than the recent results stays under Needs you");
   // Each view's times follow the clock without re-rendering the page.

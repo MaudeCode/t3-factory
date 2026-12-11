@@ -10,7 +10,7 @@ import { confirmation, finishConfirmation } from "../lib/confirmation.js";
 // A `mounted` panel keeps its content in the page while closed, for controls other parts of the page read.
 export function Popover({ open, onClose, anchor, label, width = 300, children, class: extra = "", beside, mounted }) {
   const ref = useRef();
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     const panel = ref.current, trigger = anchor.current;
     const position = () => {
@@ -144,4 +144,90 @@ export function Toast({ notice, onDone, ttl = 4000 }) {
     <div class="toast-content" tabindex="0" role="region" aria-label="Notification text">${notice.text}</div>
     <${Button} variant="ghost" icon="x" label="Dismiss" class="toast-dismiss" onClick=${onDone} />
   </div>`;
+}
+
+// One floating hint follows the active control across live updates, dialogs and
+// popovers. Delegate from the document so a long list needs no per-row listeners.
+export function useTooltips() {
+  useEffect(() => {
+    const tip = document.createElement("div");
+    tip.id = "factory-tooltip";
+    tip.setAttribute("role", "tooltip");
+    tip.popover = "manual";
+    let owner, timer;
+    const events = new AbortController();
+    const listen = (node, name, handler) => node.addEventListener(name, handler, { capture: true, signal: events.signal });
+    const clear = () => {
+      clearTimeout(timer);
+      changes.disconnect();
+      if (!owner) return;
+      const ids = owner.getAttribute("aria-describedby")?.split(/\s+/).filter(id => id !== tip.id);
+      if (ids?.length) owner.setAttribute("aria-describedby", ids.join(" "));
+      else owner.removeAttribute("aria-describedby");
+      tip.remove();
+      owner = null;
+    };
+    const show = () => {
+      const rect = owner?.getClientRects()[0], text = owner?.dataset.tip;
+      if (!rect || !text) return clear();
+      if (tip.textContent !== text) tip.textContent = text;
+      if (!tip.isConnected) {
+        (owner.closest("dialog[open]") ?? document.body).append(tip);
+        tip.showPopover();
+        if (owner.getAttribute("aria-label") !== text) {
+          const other = owner.getAttribute("aria-describedby");
+          owner.setAttribute("aria-describedby", other ? other + " " + tip.id : tip.id);
+        }
+        changes.observe(owner, { attributes: true, attributeFilter: ["data-tip"] });
+        changes.observe(document.body, { childList: true, subtree: true });
+      }
+      const { width, height } = tip.getBoundingClientRect();
+      const beside = owner.closest(".side") && rect.right + width + 16 < innerWidth;
+      const left = beside ? rect.right + 8 : rect.left + (rect.width - width) / 2;
+      const top = beside ? rect.top + (rect.height - height) / 2 : rect.top >= height + 16 ? rect.top - height - 8 : rect.bottom + 8;
+      tip.style.left = Math.max(8, Math.min(left, innerWidth - width - 8)) + "px";
+      tip.style.top = Math.max(8, Math.min(top, innerHeight - height - 8)) + "px";
+    };
+    const changes = new MutationObserver(() => {
+      if (!owner?.isConnected || !owner.getClientRects().length) clear();
+      else if (owner.dataset.tip !== tip.textContent) show();
+    });
+    const enter = e => {
+      if (e.pointerType === "touch" || (e.type === "focusin" && !e.target.matches(":focus-visible"))) return;
+      const target = e.target.closest?.("[data-tip]");
+      if (e.target === tip || (!target && tip.isConnected && e.type === "pointerover")) return;
+      if (target === owner && tip.isConnected) { clearTimeout(timer); return; }
+      clear();
+      if (!target) return;
+      owner = target;
+      if (e.type === "focusin") show();
+      else timer = setTimeout(show, 320);
+    };
+    listen(document, "pointerover", enter);
+    listen(document, "focusin", enter);
+    listen(document, "focusout", e => { if (owner?.contains(e.target)) clear(); });
+    listen(document, "click", e => {
+      const help = e.target.closest?.(".help[data-tip]");
+      if (!help) return;
+      clear();
+      owner = help;
+      show();
+    });
+    listen(document, "pointerout", e => {
+      if (!owner || owner.contains(e.relatedTarget) || e.relatedTarget === tip) return;
+      if (!tip.isConnected) return clear();
+      clearTimeout(timer);
+      timer = setTimeout(clear, 100);
+    });
+    listen(tip, "pointerenter", () => clearTimeout(timer));
+    listen(document, "keydown", e => {
+      if (e.key !== "Escape") return;
+      if (tip.isConnected) { e.preventDefault(); e.stopPropagation(); }
+      clear();
+    });
+    for (const name of ["pointerdown", "scroll", "resize", "blur"]) listen(window, name, e => {
+      if (e.target !== tip && (e.type !== "blur" || e.target === window)) clear();
+    });
+    return () => { events.abort(); clear(); };
+  }, []);
 }

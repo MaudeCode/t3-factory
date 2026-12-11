@@ -2,7 +2,7 @@
 // router and store so switching native tabs keeps one page and one event stream.
 (async () => {
   const router = await import(new URL("/lib/router.js", location.origin).href);
-  const { authenticated, jobs, issues, unavailable } = await import(new URL("/lib/store.js", location.origin).href);
+  const { authenticated, dashboard, jobs, issues, unavailable } = await import(new URL("/lib/store.js", location.origin).href);
   const { theme } = await import(new URL("/lib/theme.js", location.origin).href);
   const tabs = router.TABS.map(([path, name]) => ({ path, name }));
   const more = router.NAV.flatMap(([, rows]) => rows)
@@ -40,9 +40,9 @@
       const selected = tabs.find(tab => tab.path === path || (tab.path !== "/" && path.startsWith(tab.path + "/")));
       const ticket = router.ticketPanel.value, epic = router.epicPanel.value;
       send.postMessage({ signedIn: authenticated.value === true, tabs, more,
-        actions: pageActions().map(({ path, name, symbol, badge, disabled, editFilters }) => ({ path, name, symbol, nativeFilters: !!editFilters, badge: badge ?? 0, disabled: !!disabled })),
+        actions: pageActions().map(({ path, name, symbol, value, badge, disabled, editFilters }) => ({ path, name, symbol, value, nativeFilters: !!editFilters, badge: badge ?? 0, disabled: !!disabled })),
         tab: selected?.path ?? history.state?.railParent ?? (path.startsWith("/start") ? "/" : controls?.path ?? "/"),
-        waiting: jobs.value.filter(job => job.state === "waiting").length, issues: issues.value.length, title: ticket || (epic ? "Epic" : ""),
+        attention: dashboard?.value.needs.length, waiting: jobs.value.filter(job => job.state === "waiting").length, issues: issues.value.length, title: ticket || (epic ? "Epic" : ""),
         appearance: theme.value.appearance, hasOptions: Boolean(accountButton()),
         back: Boolean(ticket || epic || router.route.value.page === "/runs/:id" || (!selected && path !== "/")),
       });
@@ -50,7 +50,7 @@
   }
   window.factoryRail = {
     navigate(path) {
-      if ([...tabs, ...more].some(item => item.path === path)) router.navigate(path);
+      if ([...tabs, ...more].some(item => item.path === path)) (router.visitTab ?? router.navigate)(path);
     },
     openAction(path) {
       const action = pageActions().find(item => item.path === path);
@@ -79,6 +79,7 @@
     }
   };
   // Keep the web navigation available if the deployed router cannot be loaded.
+  if (controls && router.nativeOptionsEnabled) router.nativeOptionsEnabled.value = true;
   if (controls && router.nativeFiltersEnabled) router.nativeFiltersEnabled.value = true;
   if (controls && router.railCommandsEnabled) router.railCommandsEnabled.value = true;
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, style];
@@ -86,5 +87,5 @@
   document.addEventListener("toggle", refresh, true);
   const root = document.getElementById("root");
   if (root) new MutationObserver(refresh).observe(root, { childList: true });
-  for (const signal of [theme, authenticated, jobs, issues, unavailable, router.railCommands, router.route, router.ticketPanel, router.epicPanel]) signal?.subscribe(refresh);
+  for (const signal of [theme, authenticated, dashboard, jobs, issues, unavailable, router.railCommands, router.route, router.ticketPanel, router.epicPanel]) signal?.subscribe(refresh);
 })();

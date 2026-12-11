@@ -1,4 +1,5 @@
 // Real Upstream view and request queue, synthetic dispatch only.
+import { finishConfirmation } from "../../web/lib/confirmation.js";
 import { html, render } from '../../web/lib/h.js';
 import '../../web/lib/theme.js';
 import { applyState, operations } from '../../web/lib/store.js';
@@ -31,7 +32,7 @@ async function run() {
   const button = root.querySelector('[aria-label="Review Example upstream now"]');
   assert(button && button.textContent.trim() === '' && button.querySelector('.icon-play'), 'a due release has an icon-only review action');
   assert(!root.querySelector('[aria-label="Review Current upstream now"]'), 'current releases have no launch action');
-  button.click(); await pause();
+  button.click(); finishConfirmation(true); await pause();
   assert(calls.length === 1 && calls[0].id, 'one durable request is submitted');
   assert(JSON.stringify(calls[0].input) === JSON.stringify({ upstream: 'example/project', model: 'auto', overrideLimits: true }), 'the repository target uses automatic models');
   assert(button.disabled, 'the same repository is disabled while pending');

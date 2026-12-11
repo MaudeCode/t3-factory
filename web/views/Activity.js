@@ -1,6 +1,6 @@
-import { html, useState, useEffect } from "../lib/h.js";
+import { html, useEffect } from "../lib/h.js";
 import { journal, jobs, history, loadHistory } from "../lib/store.js";
-import { follow } from "../lib/router.js";
+import { useViewState, follow } from "../lib/router.js";
 import { Segmented, Empty, Timeline, Page } from "../ui/index.js";
 
 const KINDS = [
@@ -12,7 +12,7 @@ const KINDS = [
 ];
 
 export function Activity() {
-  const [kind, setKind] = useState("all");
+  const [kind, setKind] = useViewState("activity.kind", "all");
   useEffect(() => {
     if (!history.value) loadHistory().catch(() => {});
   }, []);
@@ -20,7 +20,8 @@ export function Activity() {
   const known = new Set([...jobs.value, ...(history.value ?? [])].map((j) => j.id));
   const text = (e) =>
     e.jobId && known.has(e.jobId) ? html`<a href=${`/runs/${e.jobId}`} onClick=${follow}>${e.text}</a>` : e.text;
-  return html`<${Page} narrow title="Log" hint="A check is recorded when its outcome changes." actions=${html`<${Segmented} label="Kind" value=${kind} onChange=${setKind} options=${KINDS} />`}>
+  return html`<${Page} title="Log" hint="A check is recorded when its outcome changes." count=${list.length}>
+    <${Segmented} label="Kind" value=${kind} onChange=${setKind} options=${KINDS} />
     ${list.length ? html`<${Timeline} events=${list} renderText=${text} />` : html`<${Empty}>Nothing recorded yet.<//>`}
   <//>`;
 }

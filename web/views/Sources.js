@@ -1,7 +1,7 @@
 // Where new tickets come from: inbox triage, discovery, upstream releases and T3 sessions. One view each, in the address.
 import { html } from "../lib/h.js";
 import { config, statusSection, sessionTicketCount, jobs, runtimeShortName } from "../lib/store.js";
-import { search, navigate, follow } from "../lib/router.js";
+import { search, visitView, follow } from "../lib/router.js";
 import { ago, until, byNewest, stateLabel, toneOf } from "../lib/format.js";
 import { Segmented, Tag, Icon, Empty, Page, Section, RowBody, RelativeTime } from "../ui/index.js";
 import { Triage } from "./Triage.js";
@@ -57,7 +57,7 @@ export function Sources() {
   const requested = sourcesView(search.value), view = requested === "triage" && !inboxes ? "discovery" : requested;
   const owed = (statusSection("triageReports").value || []).filter((event) => event.data.stage === "owner").length;
   const due = (statusSection("upstreams").value || []).filter((r) => r.pending).length;
-  const tabs = html`<${Segmented} label="Source" value=${view} onChange=${(v) => navigate(PATHS[v])}
+  const tabs = html`<${Segmented} label="Source" value=${view} onChange=${(v) => visitView("sources." + view, "sources." + v, PATHS[v])}
     options=${[...(inboxes ? [["triage", "Inbox triage", owed]] : []), ["discovery", "Discovery"], ["upstream", "Upstream releases", due], ["sessions", `${runtimeShortName()} sessions`, sessionTicketCount()]]} />`;
   return view === "triage" ? html`<${Triage} lead=${tabs} />`
     : view === "upstream" ? html`<${Upstream} lead=${tabs} />`

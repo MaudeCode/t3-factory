@@ -69,6 +69,7 @@ private struct Destination: Decodable, Equatable {
     let badge: Int?
     let disabled: Bool?
     let nativeFilters: Bool?
+    let value: String?
 
     var icon: String {
         if let symbol { return symbol }
@@ -92,6 +93,7 @@ private struct RailState: Decodable, Equatable {
     let title: String
     let appearance: String
     let hasOptions: Bool
+    let attention: Int?
     let waiting: Int
     let issues: Int
     let back: Bool
@@ -235,6 +237,10 @@ final class FactoryController: UITabBarController, UITabBarControllerDelegate, W
                     self?.command("openAction", path: action.path)
                 }
             })
+            if let value = action.value {
+                item.image = nil
+                item.title = value
+            }
             item.isEnabled = action.disabled != true
             if let count = action.badge, count > 0 { item.badge = .count(count) }
             item.accessibilityLabel = action.name
@@ -315,7 +321,12 @@ final class FactoryController: UITabBarController, UITabBarControllerDelegate, W
             setTabBarHidden(false, animated: false)
         }
         for (tab, controller) in zip(next.tabs, viewControllers ?? []) {
-            let count = tab.path == "/runs" ? next.waiting : (tab.path == "/controls" ? next.issues : 0)
+            let count = switch tab.path {
+            case "/": next.attention ?? 0
+            case "/runs": next.waiting
+            case "/controls": next.issues
+            default: 0
+            }
             controller.tabBarItem.badgeValue = count > 0 ? String(count) : nil
         }
         rail = next

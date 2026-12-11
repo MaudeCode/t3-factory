@@ -45,6 +45,15 @@ final class RailNavigationTests: XCTestCase {
         tap(app.buttons["Back"].firstMatch)
         XCTAssertTrue(start.waitForExistence(timeout: timeout))
         tap(queue)
+        let options = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Start options")).firstMatch
+        tap(options)
+        XCTAssertTrue(app.navigationBars["Start options"].waitForExistence(timeout: timeout))
+        XCTAssertFalse(app.textFields["Find a ticket"].exists)
+        tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Provider")).firstMatch)
+        tap(app.buttons["Codex"].firstMatch)
+        tap(app.buttons["BackButton"].firstMatch)
+        tap(app.buttons["Apply options"].firstMatch)
+        XCTAssertTrue(app.buttons["Start options · Codex"].firstMatch.waitForExistence(timeout: timeout))
         tap(app.buttons["Filter"].firstMatch)
         let search = app.textFields["Find a ticket"].firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: timeout))

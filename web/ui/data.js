@@ -1,4 +1,5 @@
 // Read-only display pieces: gauges, tags, tables, timelines.
+import { Skyline } from "./skyline.js";
 import { markdown } from "../lib/markdown.js";
 import { html, useEffect, useState } from "../lib/h.js";
 import { clockTime, dayLabel, stateLabel, toneOf, formatBytes, ago, duration, until } from "../lib/format.js";
@@ -45,7 +46,7 @@ export const RelativeTime = ({ at, form = "ago", compact, text, title, class: ex
 // An inline glyph from the vendored set. With a `label` it is announced; without one it is decoration.
 export const Icon = ({ name, label }) => {
   const icon = ICONS[name];
-  return html`<svg class=${`icon icon-${name}`} viewBox=${`0 0 ${icon.box} ${icon.box}`} width="1em" height="1em" fill="currentColor" role=${label ? "img" : undefined} aria-label=${label} aria-hidden=${label ? undefined : "true"}>${label && html`<title>${label}</title>`}<path d=${icon.d} /></svg>`;
+  return html`<svg class=${`icon icon-${name}`} viewBox=${`0 0 ${icon.box} ${icon.box}`} width="1em" height="1em" fill="currentColor" role=${label ? "img" : undefined} aria-label=${label} aria-hidden=${label ? undefined : "true"} data-tip=${label}><path d=${icon.d} /></svg>`;
 };
 
 // Four-stop track of a run; the first `n` stops are lit.
@@ -108,8 +109,8 @@ export const Section = ({ title, hint, count, aside, children, class: extra, col
 // and the icon buttons that act on it (`tools`). Desktop shows all of them on the title line; phones keep
 // the tools beside the title and give the actions one scrolling strip underneath.
 export const Page = ({ title, count, hint, lead, actions, tools, narrow, class: extra, children }) =>
-  html`<div class=${`page ${narrow ? "narrow" : ""} ${extra ?? ""}`}>
-    ${title && html`<div class="page-head"><div><h1>${title}${(count != null || hint) && html`<span class="title-meta">${count != null && html`<small>${count}</small>`}<${Help} text=${hint} /></span>`}</h1>${lead && html`<p>${lead}</p>`}</div>${actions && html`<div class="page-actions">${actions}</div>`}${tools && html`<div class="page-tools">${tools}</div>`}</div>`}
+  html`<div data-view=${typeof title === "string" ? title : undefined} class=${`page ${narrow ? "narrow" : ""} ${extra ?? ""}`}>
+    ${title && html`<div class="page-head"><div><h1>${title}${(count != null || hint) && html`<span class="title-meta">${count != null && html`<small>${count}</small>`}<${Help} text=${hint} /></span>`}</h1>${lead && html`<p>${lead}</p>`}</div>${typeof title === "string" && html`<${Skyline} scene=${title} />`}${actions && html`<div class="page-actions">${actions}</div>`}${tools && html`<div class="page-tools">${tools}</div>`}</div>`}
     ${children}
   </div>`;
 
