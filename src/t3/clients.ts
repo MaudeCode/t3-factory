@@ -111,7 +111,8 @@ export class T3 implements Runtime {
   private admissionRows = new Map<string, string>();
   private admissionProjects = '';
   private admissionCount = 0;
-  private shellView?: { epoch: number; sequence: number; value: z.infer<typeof shellSchema> };
+  private readonly inventories = new WeakMap<z.infer<typeof shellSchema>, readonly Thread[]>();
+  private shellView?: { archiveComplete: boolean; epoch: number; sequence: number; value: z.infer<typeof shellSchema> };
   private providerView?: { epoch: number; value: z.infer<typeof providerPayloadSchema>['providers'] };
   private streams?: Promise<void>;
   private connectionCredentialStamp?: string;
@@ -143,7 +144,7 @@ export class T3 implements Runtime {
   async close() { this.readLifetime.controller.abort(new Error('T3 client closed')); this.notifyProviderWaiters(); await this.rpc.close(); await Promise.allSettled([this.streams, this.orphanProbe]); }
   get liveProviders() { if (!this.persistent) return false; this.authenticateRpc(); return !!this.providerView && this.rpc.isLive(this.providerView.epoch); }
   peekProvider(instanceId: string) { return this.liveProviders ? structuredClone(this.providerView!.value.find(provider => provider.instanceId === instanceId)) : undefined; }
-  invalidateShell() { this.shellEpoch++; }
+  invalidateShell() { this.shellEpoch++; if (this.shellView) this.shellView.archiveComplete = false; }
   /** Changes when a live shell or provider field admission reads changes, not on every streamed event; undefined unless both views are live. */
   admissionRevision() {
     if (!this.liveProviders) return;
@@ -232,6 +233,16 @@ export class T3 implements Runtime {
     const shell = await this.shell(includeArchived, fresh);
     return { runs: projectRuns(shell.threads), projects: shell.projects };
   }
+  async inventorySnapshot() {
+    const live = this.peekShell();
+    if (!live || !this.shellView?.archiveComplete) return this.snapshot(true, true);
+    let threads = this.inventories.get(live);
+    if (!threads) {
+      threads = Object.freeze(this.withArchive(live));
+      this.inventories.set(live, threads);
+    }
+    return { runs: projectRuns(threads), projects: live.projects };
+  }
   peekSnapshot() {
     const shell = this.peekShell();
     return shell && { runs: projectRuns(shell.threads), projects: shell.projects };
@@ -263,8 +274,11 @@ export class T3 implements Runtime {
     const shell = await readPhase('t3.shell', signal => waitFor(pending, signal));
     if (this.persistent) { this.authenticateRpc(); if (generation !== this.credentialGeneration) return this.shell(includeArchived, fresh); }
     if (!includeArchived) return shell;
+    return { ...shell, threads: this.withArchive(shell) };
+  }
+  private withArchive(shell: z.infer<typeof shellSchema>) {
     const active = new Set(shell.threads.map(thread => thread.id));
-    return { ...shell, threads: [...shell.threads, ...shell.archivedThreads.filter(thread => !active.has(thread.id))] };
+    return [...shell.threads, ...shell.archivedThreads.filter(thread => !active.has(thread.id))];
   }
   peekShell() {
     if (!this.persistent) return;
@@ -333,12 +347,17 @@ export class T3 implements Runtime {
         }
         return;
       }
-      if (!this.shellView || this.shellView.epoch !== epoch || value.snapshotSequence >= this.shellView.sequence) { this.shellView = { epoch, sequence: value.snapshotSequence, value: immutableProjection(value) }; this.trackShell(value); }
+      if (!this.shellView || this.shellView.epoch !== epoch || value.snapshotSequence >= this.shellView.sequence) {
+        const archiveComplete = Array.isArray(Reflect.get(event.snapshot as object, 'archivedThreads'));
+        this.shellView = { archiveComplete, epoch, sequence: value.snapshotSequence, value: immutableProjection(value) };
+        this.trackShell(value);
+      }
       return;
     }
     const sequence = z.number().int().nonnegative().parse(event.sequence), view = this.shellView;
     if (!view || view.epoch !== epoch) return;
     if (sequence < view.sequence) return;
+    if (sequence > view.sequence + 1) view.archiveComplete = false;
     const next = { ...view.value };
     if (event.kind === 'thread.updated') {
       const thread = threadSchema.parse(event.thread), location = z.enum(['active', 'archive']).parse(event.location);
@@ -561,7 +580,7 @@ export class T3 implements Runtime {
       const kind = item && typeof item === 'object' && 'kind' in item ? String(item.kind) : '';
       if (kind === 'providers.updated') { callback('providers'); return; }
       if (kind === 'snapshot' || kind === 'synchronized') return;
-      this.invalidateShell();
+      this.shellEpoch++; // applyShell has already incorporated this event in the live view.
       if (kind === 'thread.removed' && item && typeof item === 'object' && 'threadId' in item) threadWork.delete(String(item.threadId));
       if (kind === 'thread.updated' && item && typeof item === 'object' && 'thread' in item) {
         const thread = item.thread;

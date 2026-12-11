@@ -823,7 +823,7 @@ export async function personalActivity(runtime: Runtime, threads: readonly Runti
 // lists, active or archived. A thread that returns costs one more detail read, like a new one. A failed read retries next wake.
 export async function pruneActivityMarkers(runtime: Runtime, store: Store) {
   if (Date.now() - (Date.parse(store.get('activityMarkersPrunedAt') ?? '') || 0) < 86_400_000) return;
-  const listed = (await backgroundRead(() => runtime.snapshot(true))).runs.map(thread => thread.id);
+  const listed = (await backgroundRead(() => runtime.inventorySnapshot())).runs.map(thread => thread.id);
   for (const prefix of ['seenOwned:', 'seenPersonal.v3:']) store.deleteUnlisted(prefix, listed);
   store.set('activityMarkersPrunedAt', new Date().toISOString());
 }

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { pruneActivityMarkers } from '../src/scheduler.ts';
+import { Store } from '../src/store.ts';
 import { ReadContext } from '../src/read-context.ts';
 import { T3 } from '../src/t3/clients.ts';
 import { Kanvil } from '../src/kanvil.ts';
@@ -216,7 +218,10 @@ test('persistent RPC reconnects for the next caller without replaying a submitte
 });
 
 test('connected shell snapshots and updates serve warm reads without HTTP scans', async t => {
-  const shell = v2Shell([v2Thread({ id: 'live', title: 'Before' })]);
+  const shell = { ...v2Shell([v2Thread({ id: 'live', title: 'Before' })]), archivedThreads: [v2Thread({ id: 'old' })] };
+  const dir = mkdtempSync(join(tmpdir(), 'factory-inventory-')), store = new Store(dir);
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  store.set('seenOwned:old', 'before');
   let shellRequest = '';
   const f = fixtureRpc(t, request => {
     if (request.tag === 'orchestration.subscribeShell') { shellRequest = request.id; return [{ _tag: 'Chunk', requestId: request.id, values: [{ kind: 'snapshot', snapshot: shell }] }]; }
@@ -229,6 +234,10 @@ test('connected shell snapshots and updates serve warm reads without HTTP scans'
   try {
     await seen.promise;
     assert.equal((await f.t3.shell(false, true)).threads[0].title, 'Before');
+    await pruneActivityMarkers(f.t3, store);
+    assert.equal(store.get('seenOwned:old'), 'before');
+    const previous = await f.t3.inventorySnapshot();
+    assert.equal((await f.t3.inventorySnapshot()).runs, previous.runs);
     f.respond(shellRequest, { kind: 'thread.updated', sequence: shell.snapshotSequence + 1, location: 'active', thread: v2Thread({ id: 'live', title: 'After' }) }, true);
     await new Promise(resolve => setImmediate(resolve));
     assert.equal((await f.t3.shell(false, true)).threads[0].title, 'After');
@@ -239,7 +248,20 @@ test('connected shell snapshots and updates serve warm reads without HTTP scans'
     f.respond(shellRequest, { kind: 'thread.removed', sequence: shell.snapshotSequence + 2, location: 'active', threadId: 'live' }, true);
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual((await f.t3.shell()).threads.map(thread => thread.id), ['same-sequence']);
+    assert.deepEqual((await f.t3.inventorySnapshot()).runs.map(t => t.id), ['same-sequence', 'old']);
+    assert.deepEqual(previous.runs.map(t => t.id), ['live', 'old']);
     assert.equal(f.connections(), 1, 'streams and requests share the owning RPC connection');
+    const fallback = t.mock.method(f.t3, 'request', async () => v2Shell([v2Thread({ id: 'direct' })]));
+    await f.t3.snapshot(true, true);
+    assert.equal(fallback.mock.callCount(), 1, 'owner checks still read the server');
+    f.respond(shellRequest, { kind: 'thread.removed', sequence: shell.snapshotSequence + 4, threadId: 'old' }, true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal((await f.t3.inventorySnapshot()).runs[0].id, 'direct', 'a sequence gap loses archive trust');
+    const { archivedThreads, ...partial } = shell;
+    f.respond(shellRequest, { kind: 'snapshot', snapshot: { ...partial, snapshotSequence: shell.snapshotSequence + 5 } }, true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal((await f.t3.inventorySnapshot()).runs[0].id, 'direct', 'an omitted archive cannot restore trust');
+    assert.equal(fallback.mock.callCount(), 3);
   } finally { controller.abort(); await stream; }
 });
 

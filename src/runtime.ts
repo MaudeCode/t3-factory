@@ -73,6 +73,8 @@ export interface PreparedRun {
 
 export interface Runtime {
   snapshot(includeArchived?: boolean, fresh?: boolean): Promise<RuntimeSnapshot>;
+  /** Observational only. Ownership checks always use snapshot. */
+  inventorySnapshot(): Promise<RuntimeSnapshot>;
   peekSnapshot(): RuntimeSnapshot | undefined;
   admissionRevision(): string | undefined;
   subscribeChanges(callback: (change: 'providers' | 'runs') => void, signal: AbortSignal, onError?: (error: unknown) => void): Promise<void>;
