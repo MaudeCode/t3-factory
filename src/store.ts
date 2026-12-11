@@ -496,9 +496,28 @@ export class Store {
   }
   private orderedPlans(rows: { data?: unknown }[]) {
     const plans = rows.map(r => JSON.parse(r.data as string) as Plan);
+    return this.inPlanOrder(plans);
+  }
+  private inPlanOrder<T extends { id: string }>(plans: T[]) {
     if (plans.length < 2) return plans;
     const rank = new Map((JSON.parse(this.get('planOrder') || '[]') as string[]).map((id, i) => [id, i]));
     return rank.size ? plans.map((plan, i) => ({ plan, at: rank.get(plan.id) ?? rank.size + i })).sort((a, b) => a.at - b.at).map(row => row.plan) : plans;
+  }
+  // Legacy runs borrow session titles first, then plan tickets and targets in the scheduler's order.
+  runTitles() {
+    const titles = new Map<string, string>();
+    for (const row of this.statement("SELECT task_id, json_extract(data,'$.title') AS title FROM session_tickets").iterate()) {
+      titles.set(row.task_id as string, row.title as string);
+    }
+    const plans = this.statement(`SELECT id,
+      json_extract(data,'$.target.id') AS target, json_extract(data,'$.target.title') AS title,
+      (SELECT json_group_array(json_array(json_extract(value,'$.id'),json_extract(value,'$.title')))
+       FROM json_each(plans.data,'$.tickets')) AS tickets FROM plans ORDER BY rowid`).all();
+    for (const row of this.inPlanOrder(plans as { id: string; target: string | null; title: string; tickets: string }[])) {
+      for (const [id, title] of JSON.parse(row.tickets) as [string, string][]) titles.set(id, title);
+      if (row.target) titles.set(row.target, row.title);
+    }
+    return titles;
   }
   plan(id: string): Plan | undefined { const row = this.statement('SELECT data FROM plans WHERE id=?').get(id); return row ? JSON.parse(row.data as string) : undefined; }
   savePlan(plan: Plan) {

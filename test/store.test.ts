@@ -178,6 +178,21 @@ test('request recovery uses indexed matches in stored order', t => {
   assert.match(String(store.db.prepare('EXPLAIN QUERY PLAN ' + sql).get('same')?.detail), /SEARCH jobs USING .*INDEX/);
 });
 
+test('legacy run title reads project only IDs and titles across both sources', t => {
+  const store = new Store(fixture(t));
+  t.after(() => store.close());
+  const note = 'x'.repeat(100_000);
+  for (const id of ['one', 'two']) store.db.prepare('INSERT INTO session_tickets VALUES(?,?)').run(id, JSON.stringify({ taskId: id, title: id, note }));
+  store.db.prepare('INSERT INTO plans VALUES(?,?)').run('plan', JSON.stringify({
+    id: 'plan', tickets: [{ id: 'one', title: 'ticket', note }], target: { id: 'one', title: 'target', note },
+  }));
+  const prepare = t.mock.method(store.db, 'prepare');
+  assert.deepEqual(store.runTitles(), new Map([['one', 'target'], ['two', 'two']]));
+  const queries = prepare.mock.calls.map(call => call.arguments[0]);
+  assert.equal(queries.length, 2);
+  for (const sql of queries) assert.ok(JSON.stringify(store.db.prepare(sql).all()).length < 500, 'omit unrelated large fields');
+});
+
 test('request recovery ranks only matching plans, including saved plan IDs', t => {
   const dir = fixture(t), store = new Store(dir);
   t.after(() => store.close());

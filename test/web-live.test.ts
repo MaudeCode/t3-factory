@@ -88,6 +88,17 @@ test("the web CLI exposes filterable snapshot metadata through state, history an
     const history = await (await fetch(`${url}/api/history`, { headers })).json();
     const report = await (await fetch(`${url}/api/jobs/metadata/report`, { headers })).json();
     assert.equal(history.length, 5, 'the actual Runs API must retain the archived backend history');
+    const target = { id: 'root', key: 'FIX-1', title: 'Early plan', projectId: 'FIX', status: 'todo', priority: 'none',
+      createdAt: job.createdAt, runnable: true, blockedBy: [], done: false };
+    const plan = { id: 'early', state: 'cancelled' as const, tickets: [], model: 'auto', overrideLimits: [], createdAt: job.createdAt, target };
+    f.store.savePlan(plan);
+    f.store.savePlan({ ...plan, id: 'late', target: { ...target, title: 'Late plan' } });
+    const current = async () => (await (await fetch(`${url}/api/state`, { headers })).json()).status.jobs[0].title;
+    assert.equal(await current(), 'Late plan', 'another writer supplied a missing title');
+    f.store.set('planOrder', JSON.stringify(['late', 'early']));
+    const reordered = await (await fetch(`${url}/api/history`, { headers })).json();
+    assert.equal(reordered.find((j: any) => j.id === job.id).title, 'Early plan');
+    assert.equal(await current(), 'Early plan');
     const since = async (after: string) => fetch(`${url}/api/history?after=${encodeURIComponent(after)}`, { headers });
     const delta = await (await since('2025-02-05T00:00:00Z')).json();
     assert.deepEqual(delta.jobs?.map((row: any) => row.id).sort(), ['archived-late', 'metadata', 'settled'], 'only jobs whose latest change is after the cursor, from both tables');
