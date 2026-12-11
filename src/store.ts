@@ -331,7 +331,22 @@ export class Store {
       } catch (error) { if (this.db.isTransaction) this.db.exec('ROLLBACK'); throw error; }
     }
     // task_id is the live claim. Completed and dismissed history retain their ticket IDs in data.
-    this.db.exec("UPDATE jobs SET task_id = NULL WHERE task_id IS NOT NULL AND state IN ('complete', 'dismissed')");
+    // Store.save already clears these claims. A legacy writer can make repair necessary again.
+    if (this.get('finishedClaimsVersion') !== '1') {
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        if (this.get('finishedClaimsVersion') !== '1') {
+          for (const action of ['INSERT', 'UPDATE']) {
+            this.db.exec(`CREATE TRIGGER IF NOT EXISTS finished_claim_${action} AFTER ${action} ON jobs
+              WHEN new.task_id IS NOT NULL AND new.state IN ('complete', 'dismissed')
+              BEGIN DELETE FROM metadata WHERE key='finishedClaimsVersion'; END`);
+          }
+          this.db.exec("UPDATE jobs SET task_id = NULL WHERE task_id IS NOT NULL AND state IN ('complete', 'dismissed')");
+          this.set('finishedClaimsVersion', '1');
+        }
+        this.db.exec('COMMIT');
+      } catch (error) { if (this.db.isTransaction) this.db.exec('ROLLBACK'); throw error; }
+    }
   }
   // List reads return jobs without their commands, which stay in job_commands; `job(id)` returns one with its command.
   jobs(): Omit<Job, 'command'>[] { return this.jobSummaries(); }
