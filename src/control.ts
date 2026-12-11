@@ -143,14 +143,14 @@ export function dispatchOptions(args: string[]): { manual: true; requestId?: str
 // is that run's. A run may not lift limits or choose a model for the work it queues, and an upstream review may not
 // queue an Epic (the owner starts those; a dry run starts nothing). A run launched since the last reconcile has no
 // snapshot yet, so live T3 bindings come first; a checked run whose worktree is still unknown refuses, and so does a failed read.
-export async function refuseRunCaller(command: ControlCommand, jobs: Job[], threads: () => Promise<readonly { id: string; worktreePath: string | null }[]>): Promise<ControlResult | undefined> {
+export async function refuseRunCaller(command: ControlCommand, jobs: () => Job[], threads: () => Promise<readonly { id: string; worktreePath: string | null }[]>): Promise<ControlResult | undefined> {
   if (command.type !== 'dispatch' || typeof command.callerCwd !== 'string') return undefined;
   // Only owner requests omit `agent`; judge by that, not by which override options survived parsing.
   const options = command.options, overrides = !options.agent;
   const rule = overrides ? 'Factory runs cannot override limits or choose a model or provider' : options.epic !== undefined && !options.dryRun ? 'Upstream reviews cannot queue an Epic' : undefined;
   if (!rule) return undefined;
   const advice = overrides ? 'Dispatch without those arguments, or try again.' : 'Report the Epic for the owner to start.';
-  const cwd = canonicalPath(command.callerCwd), checked = jobs.filter(j => j.state !== 'complete' && j.state !== 'dismissed' && (overrides || j.kind === 'upstream'));
+  const cwd = canonicalPath(command.callerCwd), checked = jobs().filter(j => j.state !== 'complete' && j.state !== 'dismissed' && (overrides || j.kind === 'upstream'));
   const live = checked.length ? await threads() : [];
   const refuse = (why: string) => ({ code: 1, data: { message: `${rule}: ${why}. ${advice}` } });
   for (const job of checked) {
