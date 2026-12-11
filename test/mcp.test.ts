@@ -33,7 +33,7 @@ type Live = { id: string; worktreePath: string | null }[];
 async function scheduler(t: import('node:test').TestContext, jobs: Job[] = [], threads: () => Promise<Live> = async () => []) {
   const dir = mkdtempSync(join(tmpdir(), 'factory-mcp-')), seen: ControlCommand[] = [];
   // The service's own refusal runs before anything is queued; only accepted commands reach `seen`.
-  const server = serveControl(dir, async command => await refuseRunCaller(command, jobs, threads) ?? (seen.push(command), { code: 0, data: { reason: 'dispatched' } }));
+  const server = serveControl(dir, async command => await refuseRunCaller(command, () => jobs, threads) ?? (seen.push(command), { code: 0, data: { reason: 'dispatched' } }));
   t.after(() => { server.close(); rmSync(dir, { recursive: true, force: true }); });
   await new Promise(resolve => server.once('listening', resolve));
   return { dir, seen };
@@ -69,7 +69,7 @@ test('a factory run cannot override from its worktree, symlinked paths included'
   const job = (id: string, state: Job['state'], worktreePath?: string) => ({ id, threadId: `thread-${id}`, state, ...worktreePath ? { thread: { worktreePath } } : {} }) as Job;
   const { dir, seen } = await scheduler(t, [job('run-1', 'running', link), job('old', 'complete', root)]);
   const dispatch = { type: 'dispatch' as const, callerCwd: owner, options: { manual: true, ticket: 'FIX-7', overrideLimits: true } };
-  const refusal = async (jobs: Job[], live: Live | Error) => ((await refuseRunCaller(dispatch, jobs, async () => { if (live instanceof Error) throw live; return live; }))?.data as { message: string } | undefined)?.message;
+  const refusal = async (jobs: Job[], live: Live | Error) => ((await refuseRunCaller(dispatch, () => jobs, async () => { if (live instanceof Error) throw live; return live; }))?.data as { message: string } | undefined)?.message;
 
   for (const cwd of [worktree, join(link, 'src')]) {
     t.mock.method(process, 'cwd', () => cwd);
@@ -116,7 +116,7 @@ test('an upstream review cannot queue an Epic from its worktree; dry runs, other
     { type: 'dispatch', options: { manual: true, agent: true, ticket: 'FIX-7' } },
   ]);
   const epic = { type: 'dispatch' as const, callerCwd: owner, options: { manual: true, agent: true, epic: 'epic-1' } };
-  assert.match(((await refuseRunCaller(epic, [job('pending', 'upstream')], async () => []))?.data as { message: string } | undefined)?.message ?? '',
+  assert.match(((await refuseRunCaller(epic, () => [job('pending', 'upstream')], async () => []))?.data as { message: string } | undefined)?.message ?? '',
     /Upstream reviews cannot queue an Epic: run pending's worktree is not known yet/, 'an upstream run with an unknown worktree fails closed');
 });
 

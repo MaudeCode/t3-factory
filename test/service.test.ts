@@ -455,3 +455,18 @@ test('reconcile, cleanup, quota refresh, the pass tail and the source lanes read
   assert.deepEqual([...lanes.keys()], ['reconcile', 'upstream-sources', 'repair-sources']);
   await Promise.all(lanes.values());
 });
+
+test('manual caller checks read only active jobs and only for restricted commands', async t => {
+  const f = serviceFixture(t);
+  t.mock.method(f.internal, 'pass', async () => ({ reason: 'preview' }));
+  const jobs = t.mock.method(f.store, 'jobs'), active = t.mock.method(f.store, 'activeJobs');
+  const shell = t.mock.method(f.t3, 'snapshot');
+  const preview = { type: 'dispatch', options: { manual: true, dryRun: true } };
+  await f.internal.handle(preview);
+  await f.internal.handle({ ...preview, callerCwd: f.dir, options: { ...preview.options, agent: true, epic: 'plan' } });
+  assert.equal(jobs.mock.callCount() + active.mock.callCount(), 0, 'unrestricted calls need no job list');
+  await f.internal.handle({ ...preview, callerCwd: f.dir });
+  assert.equal(jobs.mock.callCount(), 0);
+  assert.equal(active.mock.callCount(), 1);
+  assert.equal(shell.mock.callCount(), 0, 'an empty active set needs no binding check');
+});
