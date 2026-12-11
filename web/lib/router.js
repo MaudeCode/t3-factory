@@ -124,13 +124,17 @@ export function visitTab(path) {
   visitView(TABS.some(([key]) => key === from) ? from : null, path);
 }
 
-// Remember an address only for explicit tab changes. Deep links always open as supplied.
+// Snapshot the list while its rows are still visible. Never store the detail URL
+// as a tab destination, even when the detail and its list share a split pane.
+function rememberView(key, row) {
+  const url = new URL(location.href);
+  for (const param of ["ticket", "epic", "open"]) url.searchParams.delete(param);
+  tabs.set(key, { href: url.pathname + url.search, position: readingPosition(row) });
+}
+
+// Only explicit tab changes restore an address. Deep links always open as supplied.
 export function visitView(from, to, href = to) {
-  if (from) {
-    const url = new URL(location.href);
-    for (const param of ["ticket", "epic", "open"]) url.searchParams.delete(param);
-    tabs.set(from, { href: url.pathname + url.search, position: readingPosition() });
-  }
+  if (from) rememberView(from);
   const saved = tabs.get(to), target = saved?.href ?? href;
   navigate(target);
   if (saved) requestAnimationFrame(() => { if (current() === target) restorePosition(saved.position); });
@@ -203,6 +207,8 @@ export function navigate(href, replace = false, keepScroll = false, runLink) {
     const parent = route.peek().path;
     const railAction = RAIL_ACTIONS[parent]?.some(action => action.path === target);
     if (!replace && (next.page === "/runs/:id" || railAction)) {
+      // A tab switch from the run or composer skips Back, so remember its parent here.
+      if (TABS.some(([path]) => path === parent)) rememberView(parent, runLink);
       const runReturn = { detail: target, top: scrollTop(pageScroller()) };
       if (runLink) runReturn.rowY = runLink.getBoundingClientRect().top;
       history.replaceState({ ...history.state, runReturn }, "", here);

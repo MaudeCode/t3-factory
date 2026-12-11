@@ -76,6 +76,30 @@ for (const [name, engine] of [["Chromium", chromium], ["WebKit", webkit]]) {
         await working.waitFor();
         assert(await working.getByRole("button", { name: "Show fewer" }).isVisible());
       }],
+      ["switching tabs from a run restores its filtered list and row", "runs", "runsTests", 382, async page => {
+        const address = "/runs?state=all&q=APP-&projects=p";
+        await page.evaluate(path => runsTests.show(path), address);
+        await installRail(page);
+        const row = page.locator('.runs-list a[href="/runs/run-20"]');
+        const top = await row.evaluate(link => {
+          link.scrollIntoView({ block: "center" });
+          return link.getBoundingClientRect().top;
+        });
+        assert(await page.evaluate(() => scrollY > 0));
+        await row.tap();
+        await page.waitForURL("**/runs/run-20");
+        await page.evaluate(() => factoryRail.navigate("/queue"));
+        await page.locator(".queue").first().waitFor();
+        await page.evaluate(() => factoryRail.navigate("/runs"));
+        await row.waitFor();
+        const url = new URL(page.url());
+        assert.equal(url.pathname + url.search, address);
+        await page.waitForFunction(y => {
+          const link = document.querySelector('.runs-list a[href="/runs/run-20"]');
+          return link && Math.abs(link.getBoundingClientRect().top - y) <= 1;
+        }, top);
+        assert.equal(await page.locator(".runs-list .filter-chips button").count(), 2);
+      }],
       ["native composer Back restores the filtered Runs list", "runs", "runsTests", 382, async page => {
         await page.evaluate(() => runsTests.showLong());
         await installRail(page);

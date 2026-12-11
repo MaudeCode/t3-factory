@@ -324,9 +324,18 @@ export function QueuePage({ tabs, tools, children, ...props }) {
   const frame = useRef();
   const [wide, setWide] = useState(false);
   useLayoutEffect(() => {
-    const observer = new ResizeObserver(([entry]) => setWide(entry.contentRect.width > 1060));
-    observer.observe(frame.current);
-    return () => observer.disconnect();
+    // Docking changes the observed height. Measure once before paint and keep later
+    // layout writes outside ResizeObserver delivery, as in SaveBar.
+    const element = frame.current;
+    const measure = () => setWide(element.clientWidth > 1060);
+    let pending;
+    measure();
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(pending);
+      pending = requestAnimationFrame(measure);
+    });
+    observer.observe(element);
+    return () => { observer.disconnect(); cancelAnimationFrame(pending); };
   }, []);
   const dock = wide && !nativeOptionsEnabled.value;
   const up = statusSection("upNext").value;
