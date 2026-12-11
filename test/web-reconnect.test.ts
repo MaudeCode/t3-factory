@@ -217,3 +217,14 @@ test('a view that needs an on-demand section reads it once and widens the stream
   assert.equal(h.streams.at(-1)!.url, '/api/events?with=upNext', 'a reconnect keeps the widened set');
   assert.equal(reads.at(-1), '/api/state?with=upNext', 'the fallback read asks for the held set too');
 });
+
+test('session metadata preserves the subscribed rows until a full replacement', () => {
+  const rows = [{ taskId: 'first' }];
+  store.applyState({ ...state(), status: { sessionTickets: { rows, at: 'a', error: null } } });
+  const section = store.statusSection('sessionTickets');
+  store.applyState({ delta: true, status: {}, sessionMeta: { at: 'b', error: 'offline', total: 1 } });
+  assert.equal(section.value.rows, rows);
+  assert.deepEqual(section.value, { rows, at: 'b', error: 'offline' });
+  store.applyState({ ...state(), status: { sessionTickets: { rows: [], at: 'c', error: null } } });
+  assert.deepEqual(section.value.rows, []);
+});

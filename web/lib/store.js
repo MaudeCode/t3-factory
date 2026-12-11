@@ -162,7 +162,9 @@ export function update(mutate) {
 // Server state ----------------------------------------------------------
 export function applyState(data, reset = false) {
   batch(() => {
-    writeStatus(data.status, data.delta);
+    const update = data.delta && data.sessionMeta;
+    const rows = update && statusSection("sessionTickets").peek()?.rows;
+    writeStatus(rows ? { ...data.status, sessionTickets: { at: update.at, error: update.error, rows } } : data.status, data.delta);
     if (data.now) serverOffset = Date.parse(data.now) - Date.now();
     if (!data.delta || Object.hasOwn(data, "version")) version.value = data.version ?? "";
     if (data.runtimeName && data.runtimeShortName) runtimeLabels.value = { name: data.runtimeName, shortName: data.runtimeShortName };
@@ -689,7 +691,7 @@ export function subscribe() {
   };
   const open = () => {
     if (source || typeof EventSource === "undefined" || Date.now() < nextStream) return;
-    const current = source = new EventSource(`/api/events?with=${[...held]}`);
+    const current = source = new EventSource(`/api/events?with=${[...held]}${held.has("sessionTickets") ? "&sessionMeta=1" : ""}`);
     current.addEventListener("heartbeat", () => {
       if (source === current) lastEvent = Date.now();
     });

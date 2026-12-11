@@ -193,8 +193,14 @@ test('status revisions track source writes and rebuild only the affected section
   const events = t.mock.method(f.store, 'events');
   const active = t.mock.method(f.store, 'activeJobs');
   const plans = t.mock.method(f.store, 'plans');
+  const rows = t.mock.method(f.store, 'sessionTickets');
+  writer.set('sessionTickets:at', '2026-01-01T00:00:00Z');
+  const updated = readCachedStatus(f.c, f.store, before);
+  assert.equal(updated.status.sessionTickets.at, '2026-01-01T00:00:00Z');
+  assert.equal(rows.mock.callCount(), 0, 'a timestamp change reads no ticket rows');
+  assert.equal(updated.status.sessionTickets.rows, before.status.sessionTickets.rows);
   writer.set('unused-status-fixture', '1');
-  assert.equal(readCachedStatus(f.c, f.store, before).status, before.status);
+  assert.equal(readCachedStatus(f.c, f.store, updated).status, updated.status);
   writer.record('fixture', 'journal changed');
   const after = readCachedStatus(f.c, f.store, before);
   assert.equal(after.status.journal[0].text, 'journal changed');
@@ -227,7 +233,7 @@ test('status revisions track source writes and rebuild only the affected section
     lastDecision: ['decision'], chainDecision: ['decision'], upstreamDecision: ['decision'], upNext: ['upNext'],
     planOrder: ['epics', 'plans'], epics: ['epics'], epicDetailsRevision: ['epicDetailsRevision'], epicsError: ['epicsError'],
     triageStreams: ['triageStreams'], triageDecision: ['triageDecision'], triageReports: ['triageReports'], triagePromoted: ['triageResults'],
-    sessionCatalog: ['sessionTickets'], 'sessionTickets:error': ['sessionTickets'],
+    sessionCatalog: ['sessionTickets'], 'sessionTickets:error': ['sessionMeta'],
     'upstreamCheckedAt:repo': ['upstreams'], 'upstreamReviewed:repo': ['upstreams'], 'upstreamLatest:repo': ['upstreams'],
     'upstreamCandidate:repo': ['upstreams'], 'upstreamCheckError:repo': ['upstreams'], 'repairWatch:project:ci': ['repairs'],
     'discoveryLast:project': ['discovery'], 'discoveryAfter:project': ['discovery'],
