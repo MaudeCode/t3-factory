@@ -19,7 +19,8 @@ import { ReadContext, readPhase, waitFor, backgroundRead } from './read-context.
 import { GitHub } from './github-client.ts';
 import { CowtailNotifier, cowtailSettings, type CowtailSettings } from './cowtail.ts';
 import { applySchedule } from './settings.ts';
-import { admitTriage, inboxes, openReports, resolveReport, promotedTickets, triagePass, triageQueue } from './triage.ts';
+import { admitTriage, inboxes, openReports, resolveReport, promotedTickets, triagePass, triageQueue, type Admission } from './triage.ts';
+import { triageVerifier } from './triage-sandbox.ts';
 
 const EVENT_SETTLE_MS = 25;
 /** Quota recovery retries after these delays, then every 30 seconds until a fresh reading arrives. */
@@ -74,6 +75,7 @@ export class FactoryService {
   private stopped = false;
   private shutdown?: Promise<void>;
   private readonly abort = new AbortController();
+  private readonly verifyTriage = triageVerifier(this.abort.signal);
   private stateDir = '';
   private readonly configPath: string;
   private pollSeconds = 60;
@@ -213,8 +215,15 @@ export class FactoryService {
         // ponytail: a result older than the newest 500 triage entries loses its reason and shows its label alone.
         this.store.set('triageReports', JSON.stringify(openReports(c, tracker, this.store.events(500, undefined, 'triage'), running)));
       };
-      const results = await triagePass(c, this.store, tracker, { force, budget: inFlight => admitTriage(this.configure(), this.runtime, this.store, inFlight, force), signal: this.abort.signal, onRun: publish });
-      if (results.length) { this.store.set('triageDecision', JSON.stringify({ at: new Date().toISOString(), results })); }
+      const active = new Map<string, number>();
+      let providers: Admission['providers'];
+      const budget = async () => {
+        const admission = await admitTriage(this.configure(), this.runtime, this.store, active, force, this.verifyTriage);
+        providers = admission.providers;
+        return admission;
+      };
+      const results = await triagePass(c, this.store, tracker, { force, budget, signal: this.abort.signal, onRun: publish });
+      if (results.length) { this.store.set('triageDecision', JSON.stringify({ at: new Date().toISOString(), results, providers })); }
       // What the owner sent by hand goes on to promotion past the same limits: a forced pass that leaves an actionable report forces the next.
       if (force && results.some(r => r.outcome === 'triaged' && r.verdict === 'actionable')) { this.forceTriage = true; this.triage(); }
     });

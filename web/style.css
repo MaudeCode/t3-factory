@@ -3151,6 +3151,10 @@ h1 .crumb::after {
     flex-basis: 100%;
     white-space: normal;
   }
+  .triage-provider > .muted {
+    flex: 1;
+    overflow-wrap: anywhere;
+  }
 }
 .triage-inbox-settings {
   border-top: 1px solid var(--line);

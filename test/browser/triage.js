@@ -295,6 +295,25 @@ async function triageNow() {
     return { runs, viewport: [innerWidth, innerHeight] };
   } finally { streams.splice(0, streams.length, ...saved); }
 }
+// The provider status and the provider recorded on the finished report update independently.
+async function showProviders() {
+  await show();
+  state.status.triageDecision = {
+    at: ago(1), results: [],
+    providers: [{ provider: "claudeAgent", reason: "quota-budget" }, { provider: "codex", reason: "selected" },
+      { provider: "antigravity", reason: "CLI persisted a conversation" }],
+  };
+  state.status.triageResults[0].data.provider = "codex";
+  applyState(state, true); await pause();
+}
+async function providers() {
+  await showProviders();
+  const inboxes = section("Inboxes"), history = section("History");
+  assert(inboxes.textContent.includes("Claude") && inboxes.textContent.includes("waiting for budget"), "Claude shows why it is waiting");
+  assert(inboxes.textContent.includes("CLI persisted a conversation"), "sandbox refusal is visible");
+  assert(history.textContent.includes("Codex"), "history names the provider that ran");
+  assert(document.documentElement.scrollWidth <= innerWidth, "provider reasons stay within the viewport");
+}
 async function phoneHeader() { await showReady(); return checkPageHead(); }
-window.triageTests = { phoneHeader, show, showReady, run, ready, promotion, triageNow };
+window.triageTests = { phoneHeader, show, showReady, run, ready, promotion, triageNow, showProviders, providers };
 await show();
