@@ -629,6 +629,22 @@ test('background inventory indexes an immutable shell instead of rescanning it p
   assert.ok(scans <= 4, `candidate count must not amplify full-shell scans; observed ${scans}`);
 });
 
+test('inventory reads repository artifacts once and only for surviving candidates', async t => {
+  const f = dispatchFixture(t), { inventory } = await import('../src/scheduler.ts');
+  const log = join(f.dir, 'reads');
+  writeFileSync(log, '');
+  for (const name of ['git', 'gh']) {
+    writeFileSync(join(f.dir, name), `#!/bin/sh\necho ${name} >> '${log}'\n${name === 'gh' ? 'echo "[]"' : 'exec /usr/bin/git "$@"'}\n`, { mode: 0o755 });
+  }
+  f.tasks[1].status = 'in_progress';
+  const read = () => inventory(f.c, f.kanvil, [], [], f.store);
+  assert.deepEqual((await read()).skipped[0].blockedBy, ['blocker']);
+  assert.equal(readFileSync(log, 'utf8'), '', 'blocked projects need no repository reads');
+  for (let i = 3; i < 13; i++) f.tasks.push(f.task('ready-' + i, i, 'todo'));
+  assert.equal((await read()).ready.length, 10);
+  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n').sort(), ['gh', 'git']);
+});
+
 test('a warm service uses its GitHub connection instead of spawning the CLI for PR checks', async t => {
   const f = dispatchFixture(t); let reads = 0;
   writeFileSync(join(f.dir, 'gh'), '#!/bin/sh\necho "Unexpected GitHub CLI process on warm dispatch" >&2\nexit 1\n', { mode: 0o755 });
