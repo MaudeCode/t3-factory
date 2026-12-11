@@ -10,10 +10,10 @@ import { ReadContext, ManualDeadline, readFailure } from './read-context.ts';
 
 type Enqueue = (work: (queueWaitMs: number) => Promise<void>, foreground: boolean, metadata: { reason: string; context: ReadContext; id: string }) => Promise<void>;
 
-export function recoverOperation(stateDir: string, store: Store, operation: Operation) {
-  const job = store.jobByRequest(operation.id);
+export function recoverOperation(stateDir: string, store: Store, operation: Operation, observed?: { job: ReturnType<Store['jobByRequest']> }) {
+  const job = observed ? observed.job : store.jobByRequest(operation.id);
   const confirmed = job && (job.reason === 'T3 accepted dispatch' || job.thread);
-  const plan = store.plans().find(p => p.requestId === operation.id || p.id === operation.progress?.planId);
+  const plan = store.planByRequest(operation.id, operation.progress?.planId);
   if (plan) {
     operation.state = 'done'; operation.result = { code: 0, data: { reason: 'plan-started', planId: plan.id } }; saveOperation(stateDir, operation); return operation.result;
   }
