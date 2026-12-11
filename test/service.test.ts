@@ -332,6 +332,11 @@ async function catalogFixture(t: import('node:test').TestContext) {
 test('job lifecycle changes coalesce cleanup catalog refreshes to one every 30 seconds', { timeout: 10000 }, async t => {
   const f = await catalogFixture(t);
   assert.deepEqual(f.refreshes, [0], 'the first refresh after start runs at once');
+  const store: Store = f.internal.store;
+  const get = t.mock.method(store, 'get');
+  f.internal.wake('timer');
+  assert.equal(get.mock.calls.filter(call => call.arguments[0] === 'cleanupCatalog').length, 0, 'a wake must not load the catalog payload');
+  get.mock.restore();
   assert.equal(f.refreshing(), false);
   await f.advance(1000);
   for (let i = 0; i < 10; i++) f.internal.store.save({ ...f.job, state: i === 9 ? 'complete' : i % 2 ? 'waiting' : 'running' });

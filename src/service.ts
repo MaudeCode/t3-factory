@@ -197,7 +197,7 @@ export class FactoryService {
     this.scheduleCleanup(true); this.scheduleCollection();
     const now = reason === 'start' || reason === 'config';
     if (reason === 'config') this.scheduleQuota(undefined, true);
-    if (now || !this.store.get('cleanupCatalog') || Date.now() - (Date.parse(this.store.get('cleanupCatalogAttempt') ?? '') || 0) >= this.pollSeconds * 1000) this.scheduleInventory(now);
+    if (now || !this.store.hasValue('cleanupCatalog') || Date.now() - (Date.parse(this.store.get('cleanupCatalogAttempt') ?? '') || 0) >= this.pollSeconds * 1000) this.scheduleInventory(now);
   }
 
   // One pass owns the bounded triage workers. Publish the queue even while triage is off.
