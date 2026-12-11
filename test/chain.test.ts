@@ -178,9 +178,22 @@ const finishBlocker = (f: ReturnType<typeof dispatchFixture>) => {
 const advance = (f: ReturnType<typeof dispatchFixture>) => runPlans(f.c, f.store, f.t3, f.kanvil, new Map([['codex', 'codex']]), projectRuns(f.threads));
 const setConfig = (f: ReturnType<typeof dispatchFixture>, change: () => void) => { change(); writeFileSync(process.env.T3_FACTORY_CONFIG!, JSON.stringify(f.c)); };
 
-test('a chain with the provider override runs every launch past provider capacity, and its forced provider survives', async t => {
+test('a provider hold cannot queue a ticket on manual-only presets', async t => {
   const f = dispatchFixture(t);
   setConfig(f, () => { f.c.models[0].automatic = false; f.c.concurrency.codex = 0; });
+  const result = await cycle(f.c, f.store, { manual: true, ticket: 'FIX-1', provider: 'codex', model: 'auto', overrideLimits: ['idle'] }, { runtime: f.t3, tracker: f.kanvil });
+  assert.equal(result.reason, 'no-ready-model');
+  assert.equal(f.store.plans().length, 0);
+});
+
+test('a chain with the provider override runs every launch past provider capacity, and its forced provider survives', async t => {
+  const f = dispatchFixture(t);
+  setConfig(f, () => {
+    const [sol] = f.c.models;
+    f.c.models.push({ ...sol, id: 'astra', name: 'Astra', model: { ...sol.model, model: 'fixture-astra' } });
+    sol.automatic = false;
+    f.c.concurrency.codex = 0;
+  });
   const planId = await startChain(f, { provider: 'codex', overrideLimits: true });
   assert.equal(f.store.plan(planId)!.provider, 'codex');
   assert.equal(f.launches.length, 1, 'the first blocker starts with its provider set to Off');
@@ -188,6 +201,7 @@ test('a chain with the provider override runs every launch past provider capacit
   await advance(f);
   assert.equal(f.launches.length, 2, 'the target starts later under the same override');
   assert.equal((f.launches[1] as any).modelSelection.instanceId, 'codex');
+  assert.deepEqual(f.launches.map((launch: any) => launch.modelSelection.model), ['fixture-astra', 'fixture-astra']);
 });
 
 test('a held queue starts nothing, whatever the chain overrides, until it is released', async t => {

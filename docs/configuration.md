@@ -32,6 +32,8 @@ Changes to the JSONC file are read on later cycles. Running jobs retain their or
 
 The order of `models` is the ranking order, highest first. Each entry has a unique local `id`, a display `name`, a T3 `model` selection, an `automatic` flag, and a `maxDifficulty` of `low`, `med`, or `high`.
 
+You can remove a preset while a run is using it. Keep at least one preset. Existing runs keep their model, and automatic starts use the saved list. A plan that names a removed preset waits for that ID to be configured again.
+
 Use `model-catalog` to discover provider instance IDs, model slugs, and supported options. New presets default to manual-only. Difficulty ceilings apply to manual runs too. A missing native difficulty or conflicting difficulty labels make a ticket ineligible; the scheduler never changes difficulty to fit an available model.
 
 `quotaWindowId` optionally associates a Claude preset with a dedicated allowance reported by T3. The current budget schema names this pool `quota.claude.fable`. Leave the field absent for general Claude models. Do not assign an arbitrary window ID to bypass the provider's applicable budget.

@@ -1,17 +1,17 @@
 import { html, useEffect } from "../lib/h.js";
-import { config, statusSection, providers, jobs, selectedModel, actions, chooseModel, setModelOption, instanceDriver } from "../lib/store.js";
-import { DIFFICULTIES, difficultyLabel, providerName, providerIcon, streamReason, isOpen } from "../lib/format.js";
+import { config, statusSection, providers, selectedModel, actions, chooseModel, setModelOption, instanceDriver } from "../lib/store.js";
+import { DIFFICULTIES, difficultyLabel, providerName, providerIcon, modelStatus } from "../lib/format.js";
 import { Button, Field, Input, Select, Segmented, Toggle, Tag, Meta, Icon, SortableList, Page, RowBody } from "../ui/index.js";
 
 // What the scheduler thinks of each model right now.
 function liveState(m) {
   const streams = statusSection("streams").value || [];
   for (const s of streams) {
-    if (s.quota?.factoryRouting?.modelId === m.id) return { text: "next automatic run", tone: "ok", next: true };
     const entry = (s.models || []).find((x) => x.id === m.id);
-    if (entry) return { text: streamReason(entry.reason), tone: entry.reason === "provider-running" ? "on" : "" };
+    const status = modelStatus(m, s.quota, entry?.reason);
+    if (entry || status.next) return status;
   }
-  return m.automatic ? { text: "not considered on the last check", tone: "" } : { text: "manual only", tone: "" };
+  return modelStatus(m);
 }
 
 function Editor({ index }) {
@@ -30,11 +30,11 @@ function Editor({ index }) {
     ...available.map((x) => [x.slug, x.name || x.slug]),
   ];
   const live = liveState(m);
-  const inUse = jobs.value.some((j) => isOpen(j) && j.modelSelection?.model === m.model.model && j.modelSelection?.instanceId === m.model.instanceId);
+  const last = config.value.models.length === 1;
   return html`<div class="detail">
     <div class="detail-head">
-      <div><h2><${Icon} name=${providerIcon(instanceDriver(m.model.instanceId))} /> ${m.name}</h2><p class="muted">${live.text}${provider && provider.status && provider.status !== "ready" ? `. Provider ${provider.status}` : ""}</p></div>
-      <${Button} variant="danger" size="sm" disabled=${inUse || config.value.models.length === 1} icon="trash" label=${inUse ? "A run is still using this model" : "Remove model"} onClick=${() => actions.removeModel(index)} />
+      <div><h2><${Icon} name=${providerIcon(instanceDriver(m.model.instanceId))} /> ${m.name}</h2><p class="muted">${live.next ? "next automatic run" : live.text}${provider && provider.status && provider.status !== "ready" ? `. Provider ${provider.status}` : ""}</p></div>
+      <${Button} variant="danger" size="sm" disabled=${last} icon="trash" label=${last ? "Keep at least one model" : "Remove model"} onClick=${() => actions.removeModel(index)} />
     </div>
     <${Toggle} path=${[...p, "automatic"]} label="Takes tickets automatically" hint=${m.automatic ? "The scheduler may pick this model when it is next in priority and inside its allowance." : "Only used when you start a run and choose it."} />
     <div>
@@ -78,7 +78,7 @@ export function Models({ lead } = {}) {
             <${RowBody} title=${html`<b>${m.name}</b>`}>
               <${Icon} name=${providerIcon(instanceDriver(m.model.instanceId))} label=${providerName(instanceDriver(m.model.instanceId))} /> ${m.model.model || "no model"}
               <${Meta} difficulty=${m.maxDifficulty} difficultyTitle=${`Hardest ticket it may take: ${difficultyLabel(m.maxDifficulty).toLowerCase()}`} />
-              ${live.next ? html`<${Tag} tone="on" title="The next automatic run uses this model">next<//>` : live.tone === "on" ? html`<${Tag} tone="on">working<//>` : null}
+              ${live.next ? html`<${Tag} tone="on" title="The next automatic run uses this model">next<//>` : live.working ? html`<${Tag} tone="on">working<//>` : null}
             <//>
             <${Icon} name=${m.automatic ? "zap" : "person"} label=${m.automatic ? "Automatic: the scheduler may pick it" : "Manual: only when you choose it"} />
           </div>`;

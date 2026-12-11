@@ -262,6 +262,12 @@ export const prLabel = (url) => {
 export const threadLink = (job) => (job.threadId ? `/api/threads/${encodeURIComponent(job.threadId)}/open` : "");
 
 export const projectOf = (config, job) => config.projects.find((p) => p.trackerProjectId === job.projectId);
+// A quota reading can belong to a manual preset or predate a settings change.
+export function modelStatus(preset, quota, reason) {
+  if (!preset.automatic) return { text: "manual only" };
+  const next = quota?.factoryRouting?.modelId === preset.id;
+  return { next, text: reason ? streamReason(reason) : "not considered on the last check", working: reason === "provider-running" };
+}
 export const modelName = (config, job) => {
   const slug = job.modelSelection?.model;
   return slug ? (config.models.find((m) => m.model.model === slug)?.name ?? slug) : "Factory";

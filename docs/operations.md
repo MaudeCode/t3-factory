@@ -38,7 +38,7 @@ t3-factory dispatch --override-limits
 t3-factory dispatch --override labels
 ```
 
-Use your own ticket key and configured model ID. With `--model auto`, `--provider codex` or `--provider claudeAgent` restricts selection to that provider and also permits its manual-only presets. Add `--override-limits` to intentionally exceed scheduler thresholds. A provider choice cannot be combined with an explicit model ID. Omitting the ticket selects the next eligible one. `--model auto` selects from eligible automatic presets; an explicit model ID can select a manual-only preset. Manual dispatch starts ticket work, never discovery.
+Use your own ticket key and configured model ID. With `--model auto`, choosing a provider such as `--provider codex` restricts selection to that provider’s automatic presets, even with limit overrides. Add `--override-limits` to intentionally exceed scheduler thresholds. A provider choice cannot be combined with an explicit model ID. Omitting the ticket selects the next eligible one. To run a manual-only preset, specify its model ID. Manual dispatch starts ticket work, never discovery.
 
 `--dry-run` previews the dispatch, including `--chain first`, `--chain all`, and `--epic`. Its result has `dryRun: true`, `wouldStart` and `wouldWait` ticket keys. The preview uses the current dependencies and run limits. It creates no plan, job reservation, or journal event and returns no `planId`. The MCP `dispatch` tool uses the same preview when `dryRun` is true.
 
