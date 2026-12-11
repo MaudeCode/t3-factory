@@ -2412,14 +2412,9 @@ export function triageResults(c: Config, store: Store) {
 }
 const iso = (ms: string | null) => (ms && Number(ms) ? new Date(Number(ms)).toISOString() : null);
 // Factory status, read from the Store on demand by the web page, factory_status and `t3-factory status`.
-// Only the requested fields are built. Sections that use the same job subset share a read.
+// Only requested fields are built. Session tickets and triage share the Store's launch projection.
 export function readStatus<K extends keyof ReturnType<typeof statusFields>>(c: Config, store: Store, fields?: readonly K[]) {
-  const jobs = new Map<Parameters<Store['jobSummaries']>[0], ReturnType<Store['jobSummaries']>>();
-  const shared: Store = Object.create(store, { jobSummaries: { value: (filter: Parameters<Store['jobSummaries']>[0]) => {
-    if (!jobs.has(filter)) jobs.set(filter, store.jobSummaries(filter));
-    return jobs.get(filter);
-  } } });
-  const builders = statusFields(c, shared);
+  const builders = statusFields(c, store);
   return Object.fromEntries((fields ?? Object.keys(builders) as K[]).map(key => [key, builders[key]()])) as { [P in K]: ReturnType<ReturnType<typeof statusFields>[P]> };
 }
 type StatusSnapshot = ReturnType<typeof readStatus>;
