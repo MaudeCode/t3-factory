@@ -415,8 +415,13 @@ test('an Epic plan follows membership, and a failed member read keeps its last l
   assert.deepEqual(titles(f), ['FIX-1', 'FIX-3'], 'a ticket added mid-run joins on the next pass');
   assert.deepEqual(plan(f).tickets.map(ticket => ticket.id).toSorted(), ['a', 'late'], 'a removed ticket without a run leaves');
   f.epics[0].members.splice(0, 1);
+  const seed = f.store.jobs()[0];
+  for (let i = 0; i < 100; i++) f.store.save({ ...seed, id: 'retired-' + i, state: 'dismissed', reason: 'Retired', taskId: 'old-' + i, threadId: 'old-' + i });
+  const reads = t.mock.method(f.store, 'jobSummaries');
   await advance(f);
   assert.deepEqual(plan(f).tickets.map(ticket => ticket.id).toSorted(), ['a', 'late'], 'a removed ticket with a run stays until it finishes');
+  assert.equal(reads.mock.calls.filter(call => !call.arguments[0]).length, 0, 'a plan-only pass must not load all job history');
+  reads.mock.restore();
   f.epics[0].members.unshift('a');
   f.hooks.epics = async () => { throw new Error('Kanvil unavailable'); };
   finishTicket(f, 'a'); finishTicket(f, 'late'); await advance(f);

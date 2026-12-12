@@ -159,7 +159,9 @@ const planFinished = "julianday(coalesce(json_extract(data, '$.finishedAt'), jso
 const excludedSession = "json_extract(data,'$.upstreamReview') = 1 OR instr(lower(json_extract(data,'$.title')), 'factory discovery:') = 1";
 const listedSessionTicket = ["archived", "missing", "dismissedAt", "consumed"].map(key =>
   `coalesce(json_extract(data, '$.${key}'), 0) IN (0, '')`).join(' AND ');
+export const UNCONFIRMED_LAUNCH = 'Dismissed because T3 could not confirm the launch';
 const statusJobs = {
+  capacity: `json_extract(data, '$.state') IN (${LIVE_STATES}) OR (json_extract(data, '$.state') = 'dismissed' AND json_extract(data, '$.reason') = '${UNCONFIRMED_LAUNCH}')`,
   upstream: "json_extract(data, '$.upstream') IS NOT NULL",
   repair: "json_extract(data, '$.kind') = 'repair'",
   tickets: "json_extract(data, '$.taskId') IS NOT NULL",
@@ -322,6 +324,7 @@ export class Store {
       CREATE INDEX IF NOT EXISTS plans_request ON plans(json_extract(data,'$.requestId')) WHERE json_extract(data,'$.requestId') IS NOT NULL;
       CREATE INDEX IF NOT EXISTS jobs_request ON jobs(json_extract(data,'$.requestId')) WHERE json_extract(data,'$.requestId') IS NOT NULL;
       CREATE INDEX IF NOT EXISTS jobs_instance ON jobs(${jobInstance}, ${jobCreated});
+      CREATE INDEX IF NOT EXISTS jobs_completed_at ON jobs(${jobCreated}) WHERE json_extract(data,'$.state')='complete';
       CREATE INDEX IF NOT EXISTS jobs_changed ON jobs(${jobChanged});
       CREATE INDEX IF NOT EXISTS history_changed ON job_history(${jobChanged});`);
     // One position per changed identity, including deletions. No event history or payload copies.
@@ -379,6 +382,13 @@ export class Store {
   instanceReservations(instanceId: string): Reservations {
     const row = this.statement(`SELECT count(*) AS count, max(round(unixepoch(${jobCreated}, 'subsec') * 1000)) AS last FROM jobs WHERE ${jobInstance} = ?`).get(instanceId)!;
     return { count: row.count as number, ...row.last !== null ? { lastCreatedAt: row.last as number } : {} };
+  }
+  // A removed Epic member stays if it is active or ran since the plan began.
+  planTaskIds(createdAt: string) {
+    const rows = this.statement(`SELECT json_extract(data,'$.taskId') AS id FROM jobs WHERE state IN (${LIVE_STATES})
+      UNION ALL SELECT json_extract(data,'$.taskId') AS id FROM jobs
+      WHERE json_extract(data,'$.state')='complete' AND ${jobCreated} >= ?`).all(createdAt);
+    return new Set(rows.map(row => row.id as string | null));
   }
   jobByRequest(requestId: string): Omit<Job, 'command'> | undefined {
     const row = this.statement("SELECT data FROM jobs WHERE json_extract(data, '$.requestId') = ? ORDER BY rowid LIMIT 1").get(requestId);
