@@ -529,8 +529,7 @@ export class FactoryService {
           if (this.stopped) return;
           if (!event || /^(project|workspace|workflow)\./.test(event.type)) this.store.set('sessionCatalog', 'null');
           // Refresh a collected row as soon as its native ticket changes.
-          const rows = !event ? this.store.sessionTickets() : event.ticketId ? [this.store.sessionTicket(event.ticketId)].filter(row => !!row) : this.store.sessionTickets().filter(row => row.projectId === event.projectId);
-          for (const row of rows) { row.refreshAfter = new Date(0).toISOString(); this.store.saveSessionTicket(row); }
+          this.store.invalidateSessionTickets(event);
           this.wake('kanvil');
         }, this.abort.signal, error => log('kanvil-stream-error', { message: safeError(error) }));
         return client;
