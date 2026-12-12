@@ -12,7 +12,13 @@ const exec = promisify(execFile);
 const workspaceGit = async (repo: string, args: string[], signal?: AbortSignal) => readPhase('git.workspace', async scoped =>
   (await exec('git', ['-C', repo, ...args], { timeout: 20_000, maxBuffer: 4_000_000, signal: signal && scoped ? AbortSignal.any([signal, scoped]) : signal ?? scoped, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } })).stdout);
 export function canonicalPath(path: string): string {
-  return existsSync(path) ? realpathSync(path) : join(canonicalPath(dirname(path)), basename(path));
+  // A sampled process directory can disappear before or during resolution.
+  try { return realpathSync(path); }
+  catch (error) {
+    const parent = dirname(path);
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === path) throw error;
+    return join(canonicalPath(parent), basename(path));
+  }
 }
 export async function worktrees(repo: string, signal?: AbortSignal) {
   const text = await workspaceGit(repo, ['worktree', 'list', '--porcelain', '-z'], signal);
