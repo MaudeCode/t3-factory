@@ -423,6 +423,8 @@ Cleanup discovery and page projection are separate. The scheduler coalesces `Sto
 
 The scheduler reconciles unaccepted launches after the configured `launchWindowMinutes` (default 30). It requires an authoritative missing-thread response and reuses the manual dismissal path's ticket reset. It keeps the original thread ID for late-arrival Stop requests and records the automatic dismissal in the journal.
 
+Cleanup page requests use `actions=0` to omit the action history from list responses. The default response retains it. Filter and page changes reuse the ownership overlay until jobs, actions, catalog state or repository identity change. Each page evaluates its own retry dates. Inspections and removals still verify ownership independently.
+
 ## macOS control-service resource class
 
 Both installers use the shared `writeControlAgent` definition writer. It assigns `ProcessType=Interactive` to the scheduler and web control plane, whose RPC deadlines and user-facing state must remain responsive while build workers are busy. The optional one-shot DNS updater keeps its existing policy. The shared writer owns this key and rejects a caller-supplied duplicate, so reinstalling either control service cannot silently restore Background or unspecified resource throttling. Builds remain in their isolated runners; this setting does not add CPU or memory capacity and does not patch system daemons.

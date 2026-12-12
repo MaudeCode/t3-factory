@@ -665,8 +665,13 @@ export function createFactoryWeb(options: {
         if (path === "/api/cleanup" && req.method === "GET") {
           const query = new URL(req.url!, localOrigin).searchParams;
           const input = cleanupRequestSchema.parse({ type: "inventory", ...query.has("refresh") ? { refresh: z.enum(["true", "false"]).parse(query.get("refresh")) === "true" } : {}, offset: Number(query.get("offset") ?? 0), limit: Number(query.get("limit") ?? 50), ...Object.fromEntries(["query", "repository", "ownership", "state", "view", "sort", "inspectionId"].filter(k => query.has(k)).map(k => [k, query.get(k)])) });
-          if (options.cleanupInventory) return json(res, 200, options.cleanupInventory(input as Extract<import("./cleanup.ts").CleanupRequest, { type: "inventory" }>));
-          const result = await run(["cleanup"], input);
+          const result = options.cleanupInventory
+            ? { code: 0, data: options.cleanupInventory(input as Extract<import("./cleanup.ts").CleanupRequest, { type: "inventory" }>) }
+            : await run(["cleanup"], input);
+          if (!result.code && query.get("actions") === "0" && result.data && typeof result.data === "object") {
+            const { actions, ...page } = result.data as Record<string, unknown>;
+            return json(res, 200, page);
+          }
           return json(res, result.code ? 503 : 200, result.data);
         }
         if (path === "/api/cleanup/cancel" && req.method === "POST") {

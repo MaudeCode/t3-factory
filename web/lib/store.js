@@ -799,7 +799,7 @@ async function cleanupRead(path, input, signal, get = false) {
       { signal, ...get ? {} : { method: "POST", body: JSON.stringify({ ...input, inspectionId }) } });
   } finally { signal?.removeEventListener("abort", cancel); }
 }
-export const loadCleanup = (filters = {}, signal) => cleanupRead("/api/cleanup", filters, signal, true);
+export const loadCleanup = (filters = {}, signal) => cleanupRead("/api/cleanup", { ...filters, actions: 0 }, signal, true);
 export async function inspectCleanup(target, review = false, signal) {
   const detail = await cleanupRead("/api/cleanup/" + (review ? "review" : "inspect"), target, signal);
   for (const action of detail.actions ?? []) {

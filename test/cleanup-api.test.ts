@@ -79,15 +79,18 @@ test('cleanup HTTP reads use the maintained snapshot even when the command runne
   const dir = mkdtempSync(join(tmpdir(), 'cleanup-api-catalog-')); const inputs: any[] = [];
   const server = createFactoryWeb({ config: webConfigSchema.parse({}), secret: 'a'.repeat(64), dataDir: dir,
     oidc: { authenticated: async () => true } as any, readState: () => ({}),
-    cleanupInventory: input => { inputs.push(input); return { items: [], total: 0, checkedAt: '2026-01-01T00:00:00Z' }; },
+    cleanupInventory: input => { inputs.push(input); return { items: [], total: 0, actions: [{ id: 'example' }], checkedAt: '2026-01-01T00:00:00Z' }; },
     run: async () => { assert.fail('inventory must bypass command execution'); },
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
     const port = (server.address() as { port: number }).port;
-    const result = await new Promise<{ code: number; data: any }>((resolve, reject) => {
-      const req = request(`http://127.0.0.1:${port}/api/cleanup?limit=6&view=retained&refresh=true`, { headers: { Host: '127.0.0.1:3848' } }, res => { let text = ''; res.on('data', chunk => { text += chunk; }); res.on('end', () => resolve({ code: res.statusCode!, data: JSON.parse(text) })); }); req.on('error', reject); req.end();
+    const load = (suffix: string) => new Promise<{ code: number; data: any }>((resolve, reject) => {
+      const req = request(`http://127.0.0.1:${port}/api/cleanup?limit=6&view=retained&refresh=true${suffix}`, { headers: { Host: '127.0.0.1:3848' } }, res => { let text = ''; res.on('data', chunk => { text += chunk; }); res.on('end', () => resolve({ code: res.statusCode!, data: JSON.parse(text) })); }); req.on('error', reject); req.end();
     });
+    const result = await load('');
+    assert.deepEqual(result.data.actions, [{ id: 'example' }]);
+    assert.equal(Object.hasOwn((await load('&actions=0')).data, 'actions'), false);
     assert.equal(result.code, 200); assert.equal(result.data.checkedAt, '2026-01-01T00:00:00Z');
     assert.equal(inputs[0].refresh, true); assert.equal(inputs[0].limit, 6);
   } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); rmSync(dir, { recursive: true }); }
