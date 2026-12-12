@@ -56,6 +56,20 @@ test('list reads omit the command that a read by ID returns, for live and histor
   assert.equal(assignedBranch(store.history().find(row => row.id === 'archived')!), 'fix/FIX-2-factory-old');
 });
 
+test('ticket history searches both task indexes and respects live ownership across task changes', t => {
+  const store = new Store(fixture(t));
+  t.after(() => store.close());
+  store.save({ ...job('duplicate'), taskId: 'current' });
+  store.archiveJob({ ...job('duplicate'), taskId: 'previous' });
+  store.archiveJob({ ...job('prior'), taskId: 'previous' });
+  const prepared = t.mock.method(store.db, 'prepare');
+  assert.deepEqual(store.history('previous').map(j => j.id), ['prior']);
+  const sql = prepared.mock.calls[0]!.arguments[0];
+  const plan = store.db.prepare('EXPLAIN QUERY PLAN ' + sql).all('previous', 'previous').map(r => r.detail).join(' ');
+  assert.match(plan, /SEARCH job_history USING INDEX archived_task_history/);
+  assert.match(plan, /SEARCH jobs USING INDEX jobs_task_history/);
+});
+
 test('saving a progress change leaves the stored command alone', t => {
   const store = new Store(fixture(t));
   t.after(() => store.close());

@@ -201,7 +201,7 @@ export function createFactoryWeb(options: {
   dataDir: string;
   readState: () => { status?: object; config?: object; now?: string; version?: unknown; [key: string]: unknown };
   // `after` is a cursor in milliseconds: only jobs changed later, with the newest change they cover.
-  history?: (after?: number) => unknown;
+  history?: (after?: number, taskId?: string) => unknown;
   cleanupInventory?: (input: Extract<import("./cleanup.ts").CleanupRequest, { type: "inventory" }>) => unknown;
   report?: (id: string) => unknown;
   threadLink?: (id: string) => Promise<string>;
@@ -555,8 +555,10 @@ export function createFactoryWeb(options: {
           return;
         }
         if (path === "/api/history" && req.method === "GET") {
-          const after = new URL(req.url!, localOrigin).searchParams.get("after");
-          if (after === null) return json(res, 200, options.history?.() ?? []);
+          const after = query.get("after"), task = query.get("taskId");
+          if (task !== null && (after !== null || !task.trim() || task.length > 256 || query.getAll("taskId").length !== 1))
+            return json(res, 400, { message: "Use one task ID or a history cursor." });
+          if (after === null) return json(res, 200, options.history?.(undefined, task ?? undefined) ?? []);
           const cursor = z.iso.datetime({ offset: true }).safeParse(after);
           if (!cursor.success) return json(res, 400, { message: "after must be an ISO time" });
           return json(res, 200, options.history?.(Date.parse(cursor.data)) ?? { jobs: [], cursor: after });

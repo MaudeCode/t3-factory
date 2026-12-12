@@ -325,6 +325,8 @@ export class Store {
       CREATE INDEX IF NOT EXISTS session_tickets_visible ON session_tickets((${listedSessionTicket}));
       ${Object.entries(statusJobs).map(([kind, where]) => `CREATE INDEX IF NOT EXISTS jobs_status_${kind} ON jobs((${where}));`).join(' ')}
       CREATE INDEX IF NOT EXISTS plans_request ON plans(json_extract(data,'$.requestId')) WHERE json_extract(data,'$.requestId') IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS jobs_task_history ON jobs(json_extract(data,'$.taskId'));
+      CREATE INDEX IF NOT EXISTS archived_task_history ON job_history(json_extract(data,'$.taskId'));
       CREATE INDEX IF NOT EXISTS jobs_request ON jobs(json_extract(data,'$.requestId')) WHERE json_extract(data,'$.requestId') IS NOT NULL;
       CREATE INDEX IF NOT EXISTS jobs_instance ON jobs(${jobInstance}, ${jobCreated});
       CREATE INDEX IF NOT EXISTS jobs_completed_at ON jobs(${jobCreated}) WHERE json_extract(data,'$.state')='complete';
@@ -453,8 +455,10 @@ export class Store {
     if (locked && key.startsWith('ticket:')) this.observedLocks.add(key);
     return locked;
   }
-  history(): Omit<Job, 'command'>[] {
-    return this.statement('SELECT data FROM job_history WHERE id NOT IN (SELECT id FROM jobs) UNION ALL SELECT data FROM jobs').all()
+  history(taskId?: string): Omit<Job, 'command'>[] {
+    const match = "json_extract(data,'$.taskId') = ?";
+    return this.statement(`SELECT data FROM job_history WHERE ${taskId === undefined ? '' : match + ' AND '}id NOT IN (SELECT id FROM jobs)
+      UNION ALL SELECT data FROM jobs ${taskId === undefined ? '' : 'WHERE ' + match}`).all(...taskId === undefined ? [] : [taskId, taskId])
       .map(r => JSON.parse(r.data as string)).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
   // The history() rows whose last change is later than `after` (milliseconds), with the newest change they cover.

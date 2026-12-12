@@ -88,6 +88,11 @@ test("the web CLI exposes filterable snapshot metadata through state, history an
     const history = await (await fetch(`${url}/api/history`, { headers })).json();
     const report = await (await fetch(`${url}/api/jobs/metadata/report`, { headers })).json();
     assert.equal(history.length, 5, 'the actual Runs API must retain the archived backend history');
+    const scoped = (query: string) => fetch(`${url}/api/history?taskId=${query}`, { headers });
+    assert.deepEqual(await (await scoped('root')).json(), history.filter((row: any) => row.taskId === 'root'), 'limit live and archived runs to this ticket');
+    assert.deepEqual(await (await scoped('settled-task')).json(), history.filter((row: any) => row.id === 'settled'));
+    assert.equal((await scoped('root&after=' + encodeURIComponent(job.createdAt))).status, 400);
+    assert.equal((await scoped('')).status, 400);
     const target = { id: 'root', key: 'FIX-1', title: 'Early plan', projectId: 'FIX', status: 'todo', priority: 'none',
       createdAt: job.createdAt, runnable: true, blockedBy: [], done: false };
     const plan = { id: 'early', state: 'cancelled' as const, tickets: [], model: 'auto', overrideLimits: [], createdAt: job.createdAt, target };
