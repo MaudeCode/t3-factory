@@ -191,6 +191,17 @@ test('session collection reads changes by position and excludes only live or arc
   assert.match(store.db.prepare('EXPLAIN QUERY PLAN ' + sql).all(100, 102).map(r => r.detail).join(' '), /SEARCH c USING INTEGER PRIMARY KEY/);
 });
 
+test('plan membership and capacity retain different history for removed tickets and late launches', t => {
+  const store = new Store(fixture(t));
+  t.after(() => store.close());
+  for (const [id, state, reason] of [
+    ['active', 'waiting', 'waiting'], ['late', 'dismissed', stores.UNCONFIRMED_LAUNCH],
+    ['retired', 'dismissed', 'closed'], ['early', 'complete', 'done'], ['recent', 'complete', 'done'],
+  ] as const) store.save({ ...job(id), taskId: id, state, reason, createdAt: id === 'early' ? '2025-12-31' : '2026-01-01' });
+  assert.deepEqual(store.planTaskIds('2026-01-01'), new Set(['active', 'recent']));
+  assert.deepEqual(store.jobSummaries('capacity').map(j => j.id), ['active', 'late']);
+});
+
 test('request recovery uses indexed matches in stored order', t => {
   const store = new Store(fixture(t));
   t.after(() => store.close());

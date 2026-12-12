@@ -16,7 +16,7 @@ import { openRuntime, DEFAULT_MONITORING_TIMEOUT_MINUTES, type Runtime, type Run
 import { TicketNotFound, epicCatalog, listTickets, relationsSchema, stableRequestId, type Ticket, type Epic, type Tracker } from './tracker.ts';
 import { openTracker } from './trackers.ts';
 import { subagentDescendants, ticketDifficulty, ticketLabelRank, branchKind, compareTicketPriority, mentionsTicket, threadsReferencingTicket, selectTicket, queueOrder, acceptsDifficulty, selectAssignment, type Candidate, type TicketPriority } from './policy.ts';
-import { Store, assignedBranch, jobLabel, planTickets, cleanupActionPending, type Job, type Plan, type PlanTicket, type Decision, type TicketLaunchBlock } from './store.ts';
+import { Store, UNCONFIRMED_LAUNCH, assignedBranch, jobLabel, planTickets, cleanupActionPending, type Job, type Plan, type PlanTicket, type Decision, type TicketLaunchBlock } from './store.ts';
 import { promptFor } from './prompts.ts';
 import { loadConfig, overridableLimits, providerDisplayName, providerKey, providerMeta, SUPPORTED_DRIVERS, SUPPORTED_PROVIDERS, type Config, type OverridableLimit, type OverrideLimits, type Project, type ProviderConfigKey, type DispatchProvider } from './config.ts';
 
@@ -404,7 +404,7 @@ export async function verifyCompletionReport(c: Config, tracker: Tracker, job: J
   }
 }
 // Dismissal keeps the workspace's branch, path and head so cleanup can still verify it.
-export const UNCONFIRMED_LAUNCH = 'Dismissed because T3 could not confirm the launch';
+export { UNCONFIRMED_LAUNCH };
 const unconfirmedLaunchDismissed = (job: Pick<Job, 'state' | 'reason'>) =>
   job.state === 'dismissed' && job.reason === UNCONFIRMED_LAUNCH;
 const lateLaunchHasWork = (thread: RuntimeRun, timeout: number) =>
@@ -2079,11 +2079,11 @@ function applyEpicReading(store: Store, plan: Plan, reading: PlanReading) {
   if (!reading.epic) { epic.error = reading.epicError; return; }
   const { tickets, restrictedCount, memberIds } = reading.epic;
   const fresh = new Map(tickets.map(ticket => [ticket.id, ticket])), listed = new Set(plan.tickets.map(ticket => ticket.id));
-  const ran = new Set(store.jobSummaries().filter(job => job.state !== 'dismissed' && (job.state !== 'complete' || job.createdAt >= plan.createdAt)).map(job => job.taskId));
+  let ran: ReturnType<Store['planTaskIds']> | undefined;
   plan.tickets = [
     ...plan.tickets.flatMap(ticket => {
       const next = fresh.get(ticket.id);
-      return next ? [withoutError({ ...structuredClone(next), note: ticket.note })] : memberIds.has(ticket.id) || ran.has(ticket.id) ? [withoutError(ticket)] : [];
+      return next ? [withoutError({ ...structuredClone(next), note: ticket.note })] : memberIds.has(ticket.id) || (ran ??= store.planTaskIds(plan.createdAt)).has(ticket.id) ? [withoutError(ticket)] : [];
     }),
     ...tickets.filter(ticket => !listed.has(ticket.id)).map(ticket => structuredClone(ticket)),
   ];
@@ -2160,7 +2160,7 @@ async function dispatchPlan(c: Config, store: Store, runtime: Runtime, tracker: 
 }: { dryRun?: boolean; stored?: () => Plan | undefined; continuation?: boolean; providerDriver?: string; currentConfig?: () => Config; decide?: ReturnType<Store['decisionRecorder']> }) {
   const results: Decision[] = [];
   const pending: Promise<void>[] = [], planned = new Map<string, number>();
-  const jobs = store.jobSummaries();
+  const jobs = store.jobSummaries('capacity');
   const preview = dryRun ? { epic: !!plan.epic, jobs: [] as Parameters<typeof fullLabel>[1] } : undefined;
   const candidates = dispatchModels(c, instances, plan);
   for (const t of chainReady(plan, jobs)) {
