@@ -20,6 +20,26 @@ for (const [name, engine] of [["Chromium", chromium], ["WebKit", webkit]]) {
   const browser = await engine.launch();
   try {
     const cases = [
+      ["deferred import retries and stale loads respect navigation", "start", "startTests", 382, async page => {
+        await page.route("**/views/Activity.js", route => route.abort(), { times: 1 });
+        await page.evaluate(() => startTests.show("/activity"));
+        await page.getByRole("button", { name: "Retry loading page" }).click();
+        const log = page.getByRole("heading", { name: /^Log/ });
+        await log.waitFor();
+        const held = Promise.withResolvers();
+        await page.route("**/views/Settings.js", route => held.resolve(route), { times: 1 });
+        const request = page.waitForRequest("**/views/Settings.js");
+        await page.evaluate(() => startTests.show("/settings/sources"));
+        await request;
+        await page.evaluate(() => startTests.show("/activity"));
+        await log.waitFor();
+        await (await held.promise).continue();
+        await page.evaluate(() => import("/web/views/Settings.js"));
+        assert.equal(await log.isVisible(), true);
+        await page.evaluate(() => startTests.show("/settings/sources"));
+        await page.getByRole("heading", { name: /^Settings/ }).first().waitFor();
+      }],
+      ["deferred views load on first visit", "start", "startTests", 1440, page => page.evaluate(() => startTests.secondaryRoutes())],
       ["sidebar icons show themed hover and keyboard hints", "start", "startTests", 1440, async page => {
         await page.evaluate(() => startTests.show("/"));
         const sidebar = page.locator(".side");
