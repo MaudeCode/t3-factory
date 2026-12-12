@@ -64,6 +64,39 @@ function serviceFixture(t: test.TestContext) {
   return { dir, c, path, thread, tasks, turnItems, status, until };
 }
 
+test('Kanvil reconnects invalidate only recoverable session tickets in scope', async t => {
+  const f = serviceFixture(t), store = new Store(f.c.stateDir), writer = new Store(f.c.stateDir);
+  t.after(() => { writer.close(); store.close(); });
+  const service = new FactoryService(f.path), internal = Object.assign(service as any, { store });
+  const wake = t.mock.method(service, 'wake', () => {});
+  let notify!: Parameters<Kanvil['subscribe']>[0];
+  t.mock.method(Kanvil.prototype, 'subscribe', async (callback: typeof notify) => { notify = callback; });
+  await internal.ensureTracker(f.c);
+  for (let n = 0; n < 6; n++) writer.saveSessionTicket({
+    taskId: String(n), projectId: n < 4 ? 'a' : 'b', key: 'FIX-' + n, number: n, title: 'Fixture', priority: 'medium',
+    status: 'todo', labels: [], createdAt: AT.created, firstSeenAt: AT.reported, refreshedAt: AT.reported, sources: [],
+    missing: n === 0, archived: n === 1, dismissedAt: n === 2 ? AT.reported : undefined,
+    consumed: n === 3 ? { jobId: 'run', at: AT.reported } : undefined,
+  });
+  const due = () => writer.sessionTickets().filter(r => r.refreshAfter === new Date(0).toISOString()).map(r => r.taskId);
+  const reads = t.mock.method(store, 'sessionTickets');
+  const prepared = t.mock.method(store.db, 'prepare');
+  const event = { id: '1', projectId: 'a', type: 'stream.connected', ticketId: null };
+  notify(event);
+  assert.deepEqual(due(), ['0', '1']);
+  const version = writer.dataVersion();
+  notify(event);
+  assert.equal(writer.dataVersion(), version, 'already due rows do not write again');
+  notify({ ...event, ticketId: '4', type: 'ticket.moved_away' });
+  assert.deepEqual(due(), ['0', '1', '4']);
+  notify();
+  assert.deepEqual(due(), ['0', '1', '4', '5']);
+  assert.equal(reads.mock.callCount(), 0);
+  assert.equal(wake.mock.callCount(), 4);
+  const sql = prepared.mock.calls.map(c => c.arguments[0]).find(q => q.startsWith('UPDATE session_tickets'))!;
+  assert.match(String(store.db.prepare('EXPLAIN QUERY PLAN ' + sql).get('due', 'due', 'a')?.detail), /SEARCH session_tickets USING INDEX session_refresh_project/);
+});
+
 test('settings reload replaces the Kanvil client when a project workspace changes', async t => {
   const f = serviceFixture(t), workspaces: string[] = [];
   t.mock.method(Kanvil.prototype, 'connect', async function(this: Kanvil) { workspaces.push(this.workspaceId('FIX')); });

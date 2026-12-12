@@ -157,6 +157,8 @@ const STATUS_TABLES = {
 const planState = "json_extract(data, '$.state')";
 const planFinished = "julianday(coalesce(json_extract(data, '$.finishedAt'), json_extract(data, '$.createdAt')))";
 const excludedSession = "json_extract(data,'$.upstreamReview') = 1 OR instr(lower(json_extract(data,'$.title')), 'factory discovery:') = 1";
+const refreshableSession = "coalesce(json_extract(data,'$.dismissedAt'),'') = '' AND json_extract(data,'$.consumed') IS NULL";
+const sessionProject = "json_extract(data,'$.projectId')";
 const listedSessionTicket = ["archived", "missing", "dismissedAt", "consumed"].map(key =>
   `coalesce(json_extract(data, '$.${key}'), 0) IN (0, '')`).join(' AND ');
 const statusJobs = {
@@ -316,6 +318,7 @@ export class Store {
     }
     this.db.exec(`CREATE INDEX IF NOT EXISTS events_kind ON events(kind);
       CREATE INDEX IF NOT EXISTS plans_state_finish ON plans(${planState}, ${planFinished});
+      CREATE INDEX IF NOT EXISTS session_refresh_project ON session_tickets(${sessionProject}) WHERE ${refreshableSession};
       CREATE INDEX IF NOT EXISTS session_exclusions ON session_threads((${excludedSession}));
       CREATE INDEX IF NOT EXISTS session_tickets_visible ON session_tickets((${listedSessionTicket}));
       ${Object.entries(statusJobs).map(([kind, where]) => `CREATE INDEX IF NOT EXISTS jobs_status_${kind} ON jobs((${where}));`).join(' ')}
@@ -607,6 +610,14 @@ export class Store {
   sessionTickets(visible = false): SessionTicket[] { return this.statement(visible
     ? `SELECT data FROM session_tickets WHERE (${listedSessionTicket}) = 1 ORDER BY rowid`
     : 'SELECT data FROM session_tickets ORDER BY rowid').all().map(r => JSON.parse(r.data as string)); }
+  // Missing and archived tickets can return. Dismissal and consumption are permanent.
+  invalidateSessionTickets(change?: { projectId: string; ticketId: string | null }) {
+    const scope = change?.ticketId ? ' AND task_id=?' : change ? ` AND ${sessionProject}=?` : '';
+    const due = new Date(0).toISOString();
+    this.statement(`UPDATE session_tickets SET data=json_set(data,'$.refreshAfter',?)
+      WHERE ${refreshableSession} AND json_extract(data,'$.refreshAfter') IS NOT ?${scope}`)
+      .run(due, due, ...change ? [change.ticketId || change.projectId] : []);
+  }
   sessionTicket(taskId: string): SessionTicket | undefined { const row = this.statement('SELECT data FROM session_tickets WHERE task_id=?').get(taskId); return row ? JSON.parse(row.data as string) : undefined; }
   // Returns the row as stored: a dismissal or consumption already recorded is kept.
   saveSessionTicket(ticket: SessionTicket): SessionTicket {
