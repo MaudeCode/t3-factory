@@ -190,12 +190,12 @@ test('unreachable startup retries auth discovery before showing sign-in', async 
   assert.equal(store.auth.value.mode, 'oidc');
 });
 
-test('a view that needs an on-demand section reads it once and widens the stream, and reconnects keep it', async t => {
+test('a healthy stream delivers requested sections once and silent or failed streams fall back', async t => {
   const h = setup(t);
   const reads: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     reads.push(url);
-    return Response.json(url.includes('fields=') ? { status: { upNext: { tickets: [{ id: 't1' }], held: [] } } } : state());
+    return Response.json({ ...state(), status: { jobs: [], upNext: { tickets: [{ id: 't1' }], held: [] }, epics: [], sessionTickets: { rows: [] } } });
   });
   await h.advance();
   assert.equal(h.streams[0].url, '/api/events?with=', 'a page starts with the base sections only');
@@ -204,18 +204,26 @@ test('a view that needs an on-demand section reads it once and widens the stream
   // The Queue and its ticket panel both read Up next in the same render.
   store.needSection('upNext'); store.needSection('upNext');
   await h.advance(0);
-  assert.deepEqual(reads, ['/api/state?fields=upNext']);
+  assert.deepEqual(reads, [], 'the widened stream supplies the section without an HTTP field read');
+  assert.equal(store.statusSection('jobs').value, before, 'existing rows remain visible until the snapshot');
+  h.streams[1].dispatchEvent(new MessageEvent('state', { data: JSON.stringify({ ...state(), status: { jobs: [], upNext: { tickets: [{ id: 't1' }], held: [] } } }) }));
   assert.deepEqual(store.statusSection('upNext').value.tickets, [{ id: 't1' }]);
-  assert.equal(store.statusSection('jobs').value, before, 'the section read leaves the other sections in place');
   assert.equal(h.streams.length, 2); assert.equal(h.streams[0].closed, true);
   assert.equal(h.streams[1].url, '/api/events?with=upNext');
   store.needSection('upNext');
   await h.advance(0);
-  assert.equal(reads.length, 1); assert.equal(h.streams.length, 2, 'a held section needs no read and no reopen');
+  assert.equal(reads.length, 0); assert.equal(h.streams.length, 2, 'a held section needs no read and no reopen');
   h.streams[1].fail();
   await h.advance(2000);
   assert.equal(h.streams.at(-1)!.url, '/api/events?with=upNext', 'a reconnect keeps the widened set');
   assert.equal(reads.at(-1), '/api/state?with=upNext', 'the fallback read asks for the held set too');
+  h.streams.at(-1)!.state();
+  store.needSection('epics'); store.needSection('sessionTickets');
+  await h.advance(0);
+  assert.equal(h.streams.at(-1)!.url, '/api/events?with=upNext,epics,sessionTickets&sessionMeta=1');
+  await h.advance(3000);
+  assert.equal(reads.at(-1), '/api/state?with=upNext,epics,sessionTickets', 'a silent stream cannot strand new sections');
+  assert.deepEqual(store.statusSection('sessionTickets').value.rows, []);
 });
 
 test('session metadata preserves the subscribed rows until a full replacement', () => {

@@ -33,7 +33,7 @@ function writeStatus(next, delta = false) {
   });
 }
 // Epics, Up next and session-ticket rows come only to a page that asks: a view reads one through `needSection`.
-// The first ask reads the section once, then reopens the stream with it; the set only grows while the page is open.
+// Batch new sections into the next stream snapshot. Without a stream request just the missing fields.
 const held = new Set();
 let wanted = null, widen = () => {};
 export function needSection(key) {
@@ -47,11 +47,13 @@ export function needSection(key) {
 async function readWanted() {
   const keys = wanted;
   wanted = null;
+  if (widen()) return;
+  const before = new Map(keys.map(key => [key, statusSection(key).peek()]));
   try {
     const { status = {} } = await api(`/api/state?fields=${keys}`);
-    writeStatus(Object.fromEntries(keys.filter((key) => Object.hasOwn(status, key)).map((key) => [key, status[key]])), true);
-  } catch { /* the widened stream or the next read brings it */ }
-  widen();
+    const missing = keys.filter(key => Object.hasOwn(status, key) && before.get(key) === statusSection(key).peek());
+    writeStatus(Object.fromEntries(missing.map(key => [key, status[key]])), true);
+  } catch { /* the next stream or fallback read includes the requested sections */ }
 }
 // Without its rows the stream still sends the session-ticket count and collection error.
 export const sessionTicketCount = () => {
@@ -661,7 +663,7 @@ async function initializeOnce(signal) {
 let reconnect;
 export const retryConnection = () => reconnect?.();
 export function subscribe() {
-  let source = null, pending = null, stopped = false;
+  let source = null, pending = null, stopped = false, widening = false;
   let offline = globalThis.navigator?.onLine === false;
   let lastEvent = 0, nextStream = 0, nextRead = Date.now() + 15000;
   let streamDelay = 1000, readDelay = 1000;
@@ -700,6 +702,7 @@ export function subscribe() {
       lastEvent = Date.now();
       const data = JSON.parse(e.data);
       pending?.abort();
+      widening = false;
       connection.value = "live";
       applyState(data);
       streamDelay = readDelay = 1000;
@@ -735,7 +738,7 @@ export function subscribe() {
       nextStream = nextRead = 0;
     }
     open();
-    if (connection.value !== "live" && Date.now() >= nextRead) void refresh();
+    if ((widening || connection.value !== "live") && Date.now() >= nextRead) void refresh();
   };
   const disconnect = () => {
     if (stopped) return;
@@ -757,7 +760,17 @@ export function subscribe() {
     tick();
   };
   reconnect = () => { if (globalThis.navigator?.onLine !== false) resume({ type: "online" }); };
-  widen = () => { if (source && !stopped) { close(); open(); } };
+  widen = () => {
+    if (stopped || offline || !authenticated.peek() || typeof EventSource === "undefined") return false;
+    close();
+    open();
+    if (!source) return false;
+    // A heartbeat alone cannot satisfy the new subscription. Keep the fallback armed until a state frame.
+    widening = true;
+    pending?.abort();
+    nextRead = Date.now() + 1000;
+    return true;
+  };
   if (offline) disconnect();
   const timer = setInterval(tick, 1000);
   document.addEventListener("visibilitychange", resume);
