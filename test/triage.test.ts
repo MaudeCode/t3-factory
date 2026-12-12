@@ -1,7 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -94,7 +94,12 @@ function fixture(t: TestContext) {
   const bin = join(dir, 'bin'); mkdirSync(bin);
   writeFileSync(join(bin, 'claude'), fakeClaude, { mode: 0o755 });
   const mode = (value: Record<string, unknown>) => writeFileSync(join(bin, 'mode.json'), JSON.stringify(value));
-  const calls = () => existsSync(join(bin, 'calls.jsonl')) ? readFileSync(join(bin, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+  const callLog = join(bin, 'calls.jsonl');
+  const calls = () => {
+    if (!existsSync(callLog)) return [];
+    // The fake may still be appending the last line when the stop test polls.
+    return readFileSync(callLog, 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line));
+  };
   mode({ stdout: reply(output()) });
   const c = configSchema.parse(baseConfig(dir, checkout));
 
@@ -233,6 +238,21 @@ test('an exhausted Claude budget holds every run', async t => {
   assert.deepEqual(await triagePass(f.c, f.store, f.kanvil, { command: join(f.bin, 'claude'), budget: async () => ({ blocked: 'quota-budget' }) }), [{ ticket: 'TALIN-5', outcome: 'waiting', reason: 'quota-budget', admission: true }]);
   assert.equal(f.calls().length, 0);
   assert.deepEqual(writes(f.log), []);
+});
+
+test('triage calls become visible only after the terminating newline', t => {
+  const { bin, calls } = fixture(t);
+  const log = join(bin, 'calls.jsonl');
+  writeFileSync(log, '');
+  assert.deepEqual(calls(), []);
+  appendFileSync(log, '{"cwd":"first"}\n{"cwd":');
+  assert.deepEqual(calls(), [{ cwd: 'first' }]);
+  appendFileSync(log, '"second"}');
+  assert.deepEqual(calls(), [{ cwd: 'first' }]);
+  appendFileSync(log, '\n');
+  assert.deepEqual(calls(), [{ cwd: 'first' }, { cwd: 'second' }]);
+  appendFileSync(log, 'invalid\n');
+  assert.throws(calls, SyntaxError);
 });
 
 test('stopping the service kills a run without labelling the ticket', async t => {
