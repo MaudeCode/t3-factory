@@ -280,5 +280,25 @@ async function duoLayout() {
   assert(calls.length === 0, 'layout checks never submit a run');
   return { passed: true, viewport: [innerWidth, innerHeight], phone, coarse };
 }
-window.startTests = { show, run, whitespace, paste, showDecision, statusLayout, duoLayout, openStart };
+// Run in a fresh page. A cached navigation must not create a second module graph.
+async function secondaryRoutes() {
+  const requests = () => performance.getEntriesByType("resource").map(entry => new URL(entry.name).pathname)
+    .filter(path => /\/views\/(Settings|Cleanup|Activity)\.js$/.test(path));
+  assert(!requests().length, "launching the dashboard downloaded a secondary route");
+  for (const path of ["/activity", "/settings/sources", "/activity"]) {
+    await show(path);
+    const title = path === "/activity" ? "Log" : "Settings";
+    const ready = () => root.querySelector("main h1")?.textContent.startsWith(title);
+    if (!ready()) await new Promise((resolve, reject) => {
+      const observer = new MutationObserver(() => {
+        if (ready()) { observer.disconnect(); clearTimeout(timeout); resolve(); }
+      });
+      const timeout = setTimeout(() => { observer.disconnect(); reject(new Error("Missing page " + title)); }, 30000);
+      observer.observe(root, { childList: true, subtree: true });
+    });
+    assert(!root.querySelector('main [role="alert"]'), "the requested page must load successfully");
+  }
+  assert(requests().map(path => path.split("/").at(-1)).join() === "Activity.js,Settings.js", "each visited module loads once");
+}
+window.startTests = { secondaryRoutes, show, run, whitespace, paste, showDecision, statusLayout, duoLayout, openStart };
 await show();

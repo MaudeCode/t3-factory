@@ -13,9 +13,28 @@ import { TicketPanel } from "./TicketPanel.js";
 import { Runs } from "./Runs.js";
 import { Queue } from "./Queue.js";
 import { Sources } from "./Sources.js";
-import { Settings } from "./Settings.js";
-import { Cleanup } from "./Cleanup.js";
-import { Activity } from "./Activity.js";
+
+// Share a single load per route. A late completion updates only its own component, never the current URL.
+function deferredPage(name, title) {
+  const view = signal(null);
+  let pending = false;
+  return function DeferredPage(props) {
+    const Page = view.value;
+    if (Page) return html`<${Page} ...${props} />`;
+    // Reload the document to clear failed child imports as well as the route module.
+    if (Page === false) return html`<${PageFrame} title=${title} actions=${html`<${Button} icon="sync" label="Reload page" onClick=${() => location.reload()} />`}>
+      <p role="alert">Couldn’t load this page.</p>
+    <//>`;
+    if (!pending) {
+      pending = true;
+      import(`./${name}.js`).then(module => { view.value = module[name]; }, () => { view.value = false; });
+    }
+    return html`<div aria-busy="true" aria-label=${title}></div>`;
+  };
+}
+const Settings = deferredPage("Settings", "Settings");
+const Cleanup = deferredPage("Cleanup", "Storage");
+const Activity = deferredPage("Activity", "Log");
 
 const NewRun = () => html`<${PageFrame} title="Start a run"><div class="start-pop"><${Composer} /></div><${Operations} /><//>`;
 const pages = { "/start/new": NewRun, "/": Now, "/start": Now, "/runs": Runs, "/runs/:id": Runs, "/queue": Queue, "/activity": Activity, "/cleanup": Cleanup, "/settings": Settings, "/sources": Sources };
