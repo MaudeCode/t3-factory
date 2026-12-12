@@ -89,16 +89,35 @@ function* ticketTiers(candidates: Candidate[]) {
   }
   if (tier.length) yield tier;
 }
-export function selectTicket(candidates: Candidate[], lastProject: string | null, rotation: string[]): Candidate | undefined {
-  // The rotation orders projects; a candidate from a project outside it, such as a named ticket, still counts.
-  const projectOrder = [...new Set([...rotation, ...candidates.map(t => t.projectId)])];
-  for (const at of ticketTiers(candidates)) {
-    const count = (id: string) => at.filter(t => t.projectId === id).length;
-    const start = (projectOrder.indexOf(lastProject ?? '') + 1) % projectOrder.length;
-    const rotated = [...projectOrder.slice(start), ...projectOrder.slice(0, start)];
-    const project = rotated.toSorted((a, b) => count(b) - count(a))[0];
-    return at.filter(t => t.projectId === project).toSorted((a, b) => a.createdAt.localeCompare(b.createdAt) || a.key.localeCompare(b.key))[0];
+function* selectionOrder(candidates: Candidate[], lastProject: string | null, rotation: string[]) {
+  const configured = new Set(rotation);
+  // Named tickets can fall outside the rotation. Their tie order follows first appearance in the remaining pool.
+  const outside = candidates.some(t => !configured.has(t.projectId)) ? new Set(candidates) : undefined;
+  const fixed = [...configured];
+  for (const tier of ticketTiers(candidates)) {
+    const groups = Map.groupBy(tier, t => t.projectId);
+    for (const group of groups.values()) {
+      group.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.key.localeCompare(b.key)).reverse();
+    }
+    while (groups.size) {
+      const ids = outside ? [...new Set([...fixed, ...Array.from(outside, t => t.projectId)])] : fixed;
+      const start = ids.indexOf(lastProject ?? '') + 1;
+      let largest = 0, winner = '';
+      for (let i = 0; i < ids.length; i++) {
+        const id = ids[(start + i) % ids.length], size = groups.get(id)?.length ?? 0;
+        if (size > largest) { largest = size; winner = id; }
+      }
+      const group = groups.get(winner)!, next = group.pop()!;
+      if (!group.length) groups.delete(winner);
+      outside?.delete(next);
+      lastProject = winner;
+      yield next;
+    }
   }
+}
+
+export function selectTicket(candidates: Candidate[], lastProject: string | null, rotation: string[]): Candidate | undefined {
+  return selectionOrder(candidates, lastProject, rotation).next().value ?? undefined;
 }
 const ticketMatchers = new Map<string, RegExp>();
 const canonicalTicketKey = /^[A-Z0-9]+-[0-9]+$/i;
@@ -154,12 +173,7 @@ export function threadsReferencingTicket(threads: readonly RuntimeRun[], project
 
 // The order the scheduler would take these tickets in if nothing else changed: each pick rotates projects as a real dispatch would.
 export function queueOrder(candidates: Candidate[], lastProject: string | null, projectOrder: string[]): Candidate[] {
-  const order: Candidate[] = [];
-  let pool = candidates, last = lastProject;
-  for (let next = selectTicket(pool, last, projectOrder); next; next = selectTicket(pool, last, projectOrder)) {
-    order.push(next); pool = pool.filter(t => t !== next); last = next.projectId;
-  }
-  return order;
+  return [...selectionOrder(candidates, lastProject, projectOrder)];
 }
 export function acceptsDifficulty(model: Pick<ModelPreset, 'maxDifficulty'>, ticket: Candidate): boolean {
   const levels = ['low', 'med', 'high'];

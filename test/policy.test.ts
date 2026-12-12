@@ -248,6 +248,17 @@ test('the up-next order rotates projects the way dispatch does', () => {
   // Within a tier the project holding more tickets goes first; the rotation only breaks ties.
   assert.deepEqual(order.map(x => x.key), ['A-1', 'B-1', 'A-2', 'A-3']);
   assert.deepEqual(queueOrder([], null, ['A']), []);
+  let reads = 0;
+  const rows = Array.from({ length: 300 }, (_, i) => ({
+    ...t(String(i), 'A', i % 2 ? 'urgent' : 'medium', String(i).padStart(3, '0')),
+    get projectId() { reads++; return ['A', 'B', 'C'][i % 3]; },
+  }));
+  const result = queueOrder(rows, 'A', ['A', 'B', 'C']);
+  assert.equal(result.length, rows.length);
+  assert.ok(reads <= 5 * rows.length, 'ordering should group projects without rescanning the backlog for each pick');
+  assert.deepEqual(result.slice(0, 3).map(row => row.key), ['1', '5', '3']);
+  const outside = [t('X-1', 'X', 'urgent', '1'), t('Y-1', 'Y', 'low', '1'), t('A-1', 'A', 'low', '1')];
+  assert.deepEqual(queueOrder(outside, null, ['A']).map(row => row.key), ['X-1', 'A-1', 'Y-1']);
 });
 
 test('branch prefixes follow the ticket kind label in conventional-commit terms', () => {
