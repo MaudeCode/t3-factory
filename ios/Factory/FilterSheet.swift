@@ -23,6 +23,7 @@ struct FilterForm: Decodable {
 }
 
 struct FilterSheet: View {
+    private static let detailColor = Color(uiColor: .label).opacity(0.8)
     @Environment(\.dismiss) private var dismiss
     @State private var form: FilterForm
     @State private var text: String
@@ -41,7 +42,7 @@ struct FilterSheet: View {
             Form {
                 if !form.searchLabel.isEmpty {
                     Section {
-                        TextField(form.searchLabel, text: $text)
+                        TextField(form.searchLabel, text: $text, prompt: Text(form.searchLabel).foregroundStyle(Self.detailColor))
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .submitLabel(.done)
@@ -50,7 +51,9 @@ struct FilterSheet: View {
                 Section {
                     ForEach(form.fields) { field in
                         NavigationLink(value: field.key) {
-                            LabeledContent(field.label, value: summary(field))
+                            LabeledContent(field.label) {
+                                Text(summary(field)).foregroundStyle(Self.detailColor)
+                            }
                         }
                     }
                 }
@@ -58,6 +61,7 @@ struct FilterSheet: View {
                     text = ""
                     submit(Dictionary(uniqueKeysWithValues: form.fields.map { ($0.key, $0.reset) }))
                 }
+                .tint(.primary)
                 .disabled(busy || (text.isEmpty && !form.fields.contains { $0.selected != $0.reset }))
             }
             .navigationTitle(form.title ?? "Filters")
@@ -85,7 +89,7 @@ struct FilterSheet: View {
                             submit(values)
                         } label: {
                             HStack {
-                                Text(option.title)
+                                Text(option.title).foregroundStyle(Color(uiColor: .label))
                                 Spacer()
                                 if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
                             }
@@ -107,6 +111,8 @@ struct FilterSheet: View {
                 Text("Return to the list and try again.")
             }
         }
+        // Keep the medium sheet's translucent material out from behind the form and its pickers.
+        .background(Color(uiColor: FactoryScene.canvas).ignoresSafeArea())
     }
 
     private func summary(_ field: FilterForm.Field) -> String {

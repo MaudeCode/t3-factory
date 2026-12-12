@@ -472,6 +472,8 @@ The web router remembers tab locations and row positions for the signed-in sessi
 
 The Duo toolbar shows the chosen provider and the number of active overrides. Start options and filters share a native draft sheet. Only Apply changes the web choices. The wrapper advertises support for the options form separately so installed clients with only filter support retain the web control. The shared skyline is decorative and disappears on short landscape screens.
 
+The sheet uses Factory’s opaque native canvas behind the entire navigation stack. Check the half-height sheet in dark and light mode over a populated Queue. Verify that field values, the search prompt, reset actions and provider names remain legible, with a checkmark beside the selected provider.
+
 The native tab bar reads its destinations from the deployed web router. All tabs share one web view and Factory session. Native Back follows ticket history, including related tickets. The iOS system sign-in sheet opens Factory’s OIDC flow so Pocket ID can use passkeys on the phone. After the usual group check, the server returns a single-use code to the app. The web view redeems it with the app’s private verifier and receives the regular HttpOnly Factory cookie.
 
 The system launch screen uses the named `LaunchBackground` color to match Factory's default dark canvas. The window restores the site's saved appearance before the web view loads. WebKit's transparent backing shows the native background until the document paints. The native canvas then follows the page's theme color, including palette changes. For launch-color changes, record a cold start through the first visible page and inspect the frames between the app icon and the loaded UI.
