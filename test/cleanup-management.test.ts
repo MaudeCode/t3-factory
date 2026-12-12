@@ -11,10 +11,33 @@ import { randomUUID } from 'node:crypto';
 import { manageCleanup, inspectCleanup, cleanupInventory, readCleanupCatalog, refreshCleanupCatalog } from '../src/cleanup.ts';
 import { Store, type Job } from '../src/store.ts';
 import { cleanupNextWorkspace } from '../src/scheduler.ts';
-import { inspectWorkspace, removeWorkspace } from '../src/workspace.ts';
+import { inspectWorkspace, removeWorkspace, usesWorkspace } from '../src/workspace.ts';
 import type { Config } from '../src/config.ts';
 import type { T3 } from '../src/t3/clients.ts';
 import type { Tracker } from '../src/tracker.ts';
+
+test('workspace checks preserve path membership when a sampled process directory disappears', t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'cleanup-cwd-')));
+  const workspace = join(root, 'tree'), alias = join(root, 'alias'), cwd = join(alias, 'child');
+  const resolve = fs.realpathSync;
+  try {
+    mkdirSync(workspace);
+    symlinkSync(workspace, alias);
+    mkdirSync(cwd);
+    t.mock.method(fs, 'realpathSync', (path: string) => {
+      if (path === cwd) fs.rmdirSync(cwd);
+      return resolve(path);
+    });
+    syncBuiltinESMExports();
+    assert.equal(usesWorkspace(cwd, join(root, 'other')), false);
+    mkdirSync(cwd);
+    assert.equal(usesWorkspace(cwd, workspace), true);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 function fixture() {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'cleanup-manager-'))), repo = join(dir, 'repo'), path = join(dir, 'tree'); mkdirSync(repo);

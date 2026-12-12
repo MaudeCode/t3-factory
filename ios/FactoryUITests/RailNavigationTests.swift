@@ -17,7 +17,7 @@ final class RailNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testSystemSignInThenBackRetracesRelatedTicketToQueue() {
+    func testSystemSignInThenBackRetracesRelatedTicketToQueue() throws {
         continueAfterFailure = false
         let timeout: TimeInterval = 30
         let app = XCUIApplication()
@@ -49,8 +49,12 @@ final class RailNavigationTests: XCTestCase {
         tap(options)
         XCTAssertTrue(app.navigationBars["Start options"].waitForExistence(timeout: timeout))
         XCTAssertFalse(app.textFields["Find a ticket"].exists)
+        try app.performAccessibilityAudit(for: .contrast)
         tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Provider")).firstMatch)
-        tap(app.buttons["Codex"].firstMatch)
+        let codex = app.buttons["Codex"].firstMatch
+        XCTAssertTrue(codex.waitForExistence(timeout: timeout))
+        try app.performAccessibilityAudit(for: .contrast)
+        codex.tap()
         tap(app.buttons["BackButton"].firstMatch)
         tap(app.buttons["Apply options"].firstMatch)
         XCTAssertTrue(app.buttons["Start options · Codex"].firstMatch.waitForExistence(timeout: timeout))
