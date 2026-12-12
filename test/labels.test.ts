@@ -118,18 +118,24 @@ test('configured workspaces supply projects, ticket reads and Epics without acce
   await assert.rejects(client.tasks('sibling', undefined, true), /ownership mismatch/, 'discovered projects still reject an unexpected workspace move');
 });
 
-test('ready inventory obtains native readiness in one bulk eligibility page', async t => {
-  const rows = [ticket(), ticket({ id: 'second', key: 'APP-2', number: 2 })];
+test('ready inventory requests full tickets and readiness on every bulk eligibility page', async t => {
+  const rows = Array.from({ length: 101 }, (_, i) => ticket({ id: String(i + 1), key: `APP-${i + 1}`, number: i + 1 }));
   const f = fixture(t, url => {
-    if (url.pathname.endsWith('/eligibility')) return json({ items: rows.map(ticket => ({ ticket, readiness: { ready: true, reasons: [] } })), total: rows.length });
-    if (url.pathname === '/api/v1/snapshot') return json(snapshot(rows));
-    if (url.pathname.includes('/tickets/')) return json({ ticket: rows.find(row => url.pathname.endsWith(row.id)), readiness: { ready: true, reasons: [] } });
+    if (url.pathname.endsWith('/eligibility')) {
+      const offset = Number(url.searchParams.get('offset')), limit = Number(url.searchParams.get('limit'));
+      const items = rows.slice(offset, offset + limit).map(row => {
+        const { createdAt, description, acceptanceCriteria, holdReason, parentId, ...summary } = row;
+        return { ticket: url.searchParams.get('view') === 'full' ? row : summary, readiness: { ready: true, reasons: [] } };
+      });
+      return json({ items, total: rows.length });
+    }
     throw new Error(url.pathname);
   });
   const tasks = await f.client.tasks('project', ['todo']);
-  assert.equal(tasks.length, 2);
+  assert.deepEqual(tasks.map(task => task.id), rows.map(row => row.id));
+  assert.equal(tasks.at(-1)?.createdAt, rows[100].createdAt);
   assert.ok(tasks.every(task => task.readiness?.ready), 'readiness must arrive with the inventory, without a per-ticket fetch');
-  assert.equal(f.calls.filter(path => path.includes('/eligibility')).length, 1);
+  assert.equal(f.calls.filter(path => path.includes('/eligibility')).length, 2);
   assert.equal(f.calls.filter(path => path.includes('/tickets/')).length, 0);
 });
 

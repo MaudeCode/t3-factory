@@ -257,7 +257,7 @@ export class Kanvil implements Tracker {
         const tasks: Ticket[] = [], ids = new Set<string>();
         let total: number | undefined;
         do {
-          const page = z.object({ items: z.array(z.object({ ticket: nativeTicket, readiness: readinessSchema })), total: z.number().int().nonnegative() }).parse(await this.request(`/projects/${encodeURIComponent(projectId)}/eligibility?limit=100&offset=${tasks.length}`));
+          const page = z.object({ items: z.array(z.object({ ticket: nativeTicket, readiness: readinessSchema })), total: z.number().int().nonnegative() }).parse(await this.request(`/projects/${encodeURIComponent(projectId)}/eligibility?limit=100&offset=${tasks.length}&view=full`));
           if ((total !== undefined && total !== page.total) || (!page.items.length && tasks.length < page.total)) throw new Error('Kanvil eligibility changed during pagination');
           total = page.total;
           for (const { ticket, readiness } of page.items) {
