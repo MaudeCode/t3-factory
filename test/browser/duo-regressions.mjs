@@ -20,12 +20,23 @@ for (const [name, engine] of [["Chromium", chromium], ["WebKit", webkit]]) {
   const browser = await engine.launch();
   try {
     const cases = [
-      ["deferred import retries and stale loads respect navigation", "start", "startTests", 382, async page => {
-        await page.route("**/views/Activity.js", route => route.abort(), { times: 1 });
-        await page.evaluate(() => startTests.show("/activity"));
-        await page.getByRole("button", { name: "Retry loading page" }).click();
+      ["a failed dependency can reload its route without losing navigation", "start", "startTests", 382, async page => {
+        await page.route("**/views/Projects.js", route => route.abort(), { times: 1 });
+        await page.evaluate(() => startTests.show("/settings/sources"));
+        await page.getByRole("alert").filter({ hasText: "Couldn’t load this page" }).waitFor();
+        // A real navigation resets the browser module map. Serve the same synthetic app at the deep link.
+        let reloads = 0;
+        await page.route("**/settings/sources", route => {
+          reloads++;
+          return route.fulfill({ contentType: "text/html", body: '<link rel="stylesheet" href="/web/style.css"><div id="root"></div><script type="module">import "/test/browser/start.js"; await startTests.show("/settings/sources");</script>' });
+        });
+        await page.getByRole("button", { name: /Retry loading page|Reload page/ }).click();
+        await page.getByText("T3 session milestones", { exact: true }).waitFor();
+        assert.equal(reloads, 1);
+        assert.equal(new URL(page.url()).pathname, "/settings/sources");
+      }],
+      ["leaving a pending import preserves the active route", "start", "startTests", 382, async page => {
         const log = page.getByRole("heading", { name: /^Log/ });
-        await log.waitFor();
         const held = Promise.withResolvers();
         await page.route("**/views/Settings.js", route => held.resolve(route), { times: 1 });
         const request = page.waitForRequest("**/views/Settings.js");

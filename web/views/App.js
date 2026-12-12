@@ -17,21 +17,17 @@ import { Sources } from "./Sources.js";
 // Share a single load per route. A late completion updates only its own component, never the current URL.
 function deferredPage(name, title) {
   const view = signal(null);
-  let pending = false, attempt = 0;
+  let pending = false;
   return function DeferredPage(props) {
     const Page = view.value;
     if (Page) return html`<${Page} ...${props} />`;
-    if (Page === false) return html`<${PageFrame} title=${title} actions=${html`<${Button} icon="sync" label="Retry loading page" onClick=${() => { view.value = null; }} />`}>
+    // Reload the document to clear failed child imports as well as the route module.
+    if (Page === false) return html`<${PageFrame} title=${title} actions=${html`<${Button} icon="sync" label="Reload page" onClick=${() => location.reload()} />`}>
       <p role="alert">Couldn’t load this page.</p>
     <//>`;
     if (!pending) {
       pending = true;
-      const retry = attempt ? `?retry=${attempt}` : "";
-      import(`./${name}.js${retry}`).then(module => { view.value = module[name]; }, () => {
-        pending = false;
-        attempt++;
-        view.value = false;
-      });
+      import(`./${name}.js`).then(module => { view.value = module[name]; }, () => { view.value = false; });
     }
     return html`<div aria-busy="true" aria-label=${title}></div>`;
   };
