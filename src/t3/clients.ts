@@ -362,21 +362,21 @@ export class T3 implements Runtime {
     if (sequence < view.sequence) return;
     if (sequence > view.sequence + 1) view.archiveComplete = false;
     const next = { ...view.value };
-    if (event.kind === 'thread.updated') {
-      const thread = threadSchema.parse(event.thread), location = z.enum(['active', 'archive']).parse(event.location);
-      next.threads = next.threads.filter(current => current.id !== thread.id); next.archivedThreads = next.archivedThreads.filter(current => current.id !== thread.id);
-      (location === 'active' ? next.threads : next.archivedThreads).push(thread);
-      this.trackThread(thread.id, location, thread);
-    } else if (event.kind === 'thread.removed') {
-      const id = z.string().parse(event.threadId); next.threads = next.threads.filter(thread => thread.id !== id); next.archivedThreads = next.archivedThreads.filter(thread => thread.id !== id);
-      this.trackThread(id);
+    if (event.kind === 'thread.updated' || event.kind === 'thread.removed') {
+      const thread = event.kind === 'thread.updated' ? threadSchema.parse(event.thread) : undefined;
+      const id = thread ? thread.id : z.string().parse(event.threadId);
+      const location = thread ? z.enum(['active', 'archive']).parse(event.location) : undefined;
+      // Admission already indexes both locations. Copy only a list we remove from or append to.
+      if (location === 'active' || this.admissionRows.has('active:' + id)) next.threads = next.threads.filter(t => t.id !== id);
+      if (location === 'archive' || this.admissionRows.has('archive:' + id)) next.archivedThreads = next.archivedThreads.filter(t => t.id !== id);
+      if (thread) (location === 'active' ? next.threads : next.archivedThreads).push(thread);
+      this.trackThread(id, location, thread);
     } else if (event.kind === 'project.updated') {
       const project = shellSchema.shape.projects.element.parse(event.project); next.projects = [...next.projects.filter(current => current.id !== project.id), project];
       this.trackProjects(next.projects);
     } else if (event.kind === 'project.removed') {
       const id = z.string().parse(event.projectId); next.projects = next.projects.filter(project => project.id !== id); next.threads = next.threads.filter(thread => thread.projectId !== id); next.archivedThreads = next.archivedThreads.filter(thread => thread.projectId !== id);
-      for (const thread of [...view.value.threads, ...view.value.archivedThreads]) if (thread.projectId === id) this.trackThread(thread.id);
-      this.trackProjects(next.projects);
+      this.trackShell(next);
     } else { this.shellView = undefined; throw new Error('Unsupported T3 shell stream event'); }
     view.sequence = sequence; view.value = immutableProjection(next);
   }
