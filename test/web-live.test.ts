@@ -2,6 +2,8 @@ import { createServer as createHttpServer } from "node:http";
 import { serveControl } from "../src/control.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -23,6 +25,33 @@ async function pairSession(url: string, secret: string) {
   const signed = await fetch(`${url}/api/session`, { method: "POST", headers, body: JSON.stringify({ code }) });
   return { ...headers, Cookie: signed.headers.get("set-cookie")!.split(";")[0] };
 }
+
+test('warm operation recovery skips settled payloads and notices replacement and legacy writes', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-index-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const ids = Array.from({ length: 50 }, () => randomUUID());
+  const op = (id: string, state: Operation['state']): Operation => ({ id, state, input: {}, createdAt: '2026-01-01T00:00:00Z' });
+  for (const id of ids) saveOperation(dir, op(id, 'done'));
+  const open = () => createFactoryWeb({ config: webConfigSchema.parse({}), dataDir: dir, secret: 'f'.repeat(64), readState: () => ({}) });
+  open().close();
+  const file = (id: string) => join(dir, 'web-requests', id + '.json');
+  saveOperation(dir, op(ids[0], 'running'));
+  const legacy = randomUUID();
+  writeFileSync(file(legacy), JSON.stringify(op(legacy, 'running')));
+  const reads = t.mock.method(fs, 'readFileSync');
+  syncBuiltinESMExports();
+  try {
+    open().close();
+    const history = new Set(ids.slice(1).map(file));
+    assert.equal(reads.mock.calls.filter(c => history.has(String(c.arguments[0]))).length, 0, 'no settled operation payloads on restart');
+    for (const id of [ids[0], legacy]) assert.equal(JSON.parse(fs.readFileSync(file(id), 'utf8')).state, 'uncertain');
+    assert.equal(JSON.parse(fs.readFileSync(file(ids[1]), 'utf8')).state, 'done');
+    assert.throws(() => saveOperation(dir, op(ids[1], 'running'), true), { code: 'EEXIST' });
+    writeFileSync(join(dir, 'web-requests', '.settled-v1'), '{');
+    open().close();
+    assert.equal(JSON.parse(fs.readFileSync(file(ids[1]), 'utf8')).state, 'done', 'rebuilding cannot overwrite a settled response');
+  } finally { reads.mock.restore(); syncBuiltinESMExports(); }
+});
 
 test('web restart preserves scheduler-owned queued, checking, expired and uncertain operations without replay', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'factory-operation-reload-')), secret = 'f'.repeat(64), port = await freePort(), url = `http://127.0.0.1:${port}`;
