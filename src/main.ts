@@ -105,9 +105,9 @@ if (command === 'web') {
       }
       return { ...data, errors: inventoryError ? [...data.errors, { repository: 'Inventory', message: inventoryError }] : data.errors, refreshing: !inventoryError && (data.refreshing || !!input.refresh) };
     },
-    history: (after) => {
+    history: (after, taskId) => {
       refreshTitles();
-      if (after === undefined) return store.history().map(compact).toReversed();
+      if (after === undefined) return store.history(taskId).map(compact).toReversed();
       const { jobs, changed } = store.historySince(after);
       return { jobs: jobs.map(compact).toReversed(), cursor: new Date(changed).toISOString() };
     },

@@ -30,8 +30,9 @@ const state = {
   },
 };
 let reads = [], dispatches = [], decided = [], failing = new Set(), hang = false, sectionRead = null, sectionReads = [];
+const runReads = [];
 window.fetch = async (url, init) => {
-  if (url === "/api/history") return Response.json([]);
+  if (url.startsWith("/api/history")) { runReads.push(url); return Response.json([]); }
   const fields = /^\/api\/state\?fields=(.*)$/.exec(url);
   if (fields) {
     sectionReads.push(fields[1]);
@@ -81,6 +82,8 @@ async function run() {
   const { upNext, ...withoutQueue } = state.status;
   await show("/?ticket=APP-2", withoutQueue);
   await until(() => sectionReads.length && panel()?.textContent.includes("Synthetic ticket APP-2"), "the panel asks for Up next");
+  await until(() => runReads.length, "ticket history arrives");
+  assert(runReads.join() === "/api/history?taskId=id-APP-2" && !store.history.value, "the panel requests only matching runs and leaves full history unloaded");
   assert(sectionReads.join() === "upNext" && !panel().textContent.includes("Up next:") && !panel().querySelector(".icon-alert") && !button("Retry"), "while Up next is on its way the panel shows the ticket without an error");
   arrive();
   await until(() => panel().textContent.includes("Up next: 2 of 3"), "the panel shows the Up next position once the section arrives");

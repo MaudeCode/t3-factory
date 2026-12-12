@@ -2,7 +2,7 @@
 // Read-only apart from starting a run; the tracker stays one link away. Its Factory tab holds what the scheduler
 // knows about the ticket: where it stands and its latest run.
 import { html, useState, useEffect, useLayoutEffect, useRef } from "../lib/h.js";
-import { config, needSection, statusSection, jobs, history, loadHistory, busy, launchOperations, actions, pendingRun, runtimeName } from "../lib/store.js";
+import { config, needSection, statusSection, jobs, history, busy, launchOperations, actions, pendingRun, runtimeName } from "../lib/store.js";
 import { api } from "../lib/api.js";
 import { ticketPanel, closeTicket, epicPanel, closeEpic, follow, ticketClick, navigate, restorePanelOrigin } from "../lib/router.js";
 import { ticketKey, safeLink, stateLabel, toneOf, overrideText, byNewest, ticketStatusLabel, isOpen, threadLink, PENDING_KINDS, ticketRefusal, evidenceLines, planLaunchBlock, holdNote, modelName } from "../lib/format.js";
@@ -18,14 +18,24 @@ const Related = ({ list }) => html`<ul class="ticket-related">${list.map((t) => 
   <${Mark} tone=${t.done ? "ok" : ""} label=${t.done ? "Done" : "Not done"} /><b class="key">${t.key}</b><span>${t.title}</span></a></li>`)}</ul>`;
 
 function Detail({ ticket: t, tab }) {
-  useEffect(() => { if (!history.value) loadHistory().catch(() => {}); }, []);
+  const [past, setPast] = useState(null);
+  const all = history.value, recent = statusSection("recent").value;
+  useEffect(() => {
+    if (all || !t.id) return;
+    const controller = new AbortController();
+    api(`/api/history?taskId=${encodeURIComponent(t.id)}`, { signal: controller.signal }).then(rows => {
+      // An older server may ignore the filter. Never install a partial response as global history.
+      if (!controller.signal.aborted) setPast({ id: t.id, rows: rows.filter(row => row.taskId === t.id) });
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [t.id, !!all, recent]);
   const c = config.value, project = c.projects.find((p) => p.trackerProjectId === t.projectId);
   const row = { id: t.id, key: t.key, title: t.title, projectId: t.projectId };
   const start = startOptions();
   // Where the scheduler has this ticket right now, in its own words.
   const up = needSection("upNext").value, position = up?.tickets.findIndex((x) => x.id === t.id) ?? -1, held = up?.held.find((h) => ticketKey(h.key) === t.key);
   const line = position >= 0 ? `Up next: ${position + 1} of ${up.tickets.length} in the queue.` : held ? `Held back: ${held.reason}` : null;
-  const seen = new Set(), runs = [...jobs.value, ...(history.value ?? [])].filter((j) => j.taskId === t.id && !seen.has(j.id) && seen.add(j.id)).toSorted(byNewest);
+  const seen = new Set(), runs = [...jobs.value, ...(all ?? (past?.id === t.id ? past.rows : []))].filter((j) => j.taskId === t.id && !seen.has(j.id) && seen.add(j.id)).toSorted(byNewest);
   const tracker = safeLink(t.url);
   // A ticket with a run under way leads with that run: its state, why it waits, and the way into its session.
   const current = runs.find(isOpen);
