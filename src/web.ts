@@ -1,5 +1,5 @@
 import { cleanupOperationState, githubRepoPattern } from '../web/lib/format.js';
-import { readOperation, saveOperation, type Operation } from './operations.ts';
+import { readOperation, saveOperation, savedOperations, type Operation } from './operations.ts';
 import { cleanupRequestSchema } from './cleanup.ts';
 import {
   createServer,
@@ -9,11 +9,7 @@ import {
 import { randomBytes, createHash, createHmac, timingSafeEqual } from "node:crypto";
 import {
   readFileSync,
-  writeFileSync,
-  mkdirSync,
   existsSync,
-  renameSync,
-  readdirSync,
   statSync,
 } from "node:fs";
 import { join, extname } from "node:path";
@@ -162,10 +158,6 @@ function equal(a: string, b: string) {
 }
 const hasJsonBody = (req: IncomingMessage) =>
   req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() === "application/json";
-function saveJSON(path: string, data: unknown) {
-  writeFileSync(`${path}.tmp`, JSON.stringify(data), { mode: 0o600 });
-  renameSync(`${path}.tmp`, path);
-}
 // Status sections a page gets only once it asks: in `with=` on the stream and the state read, or alone in `fields=`.
 const ON_DEMAND = ["epics", "upNext", "sessionTickets"];
 const sectionSet = (value: string | null) => {
@@ -241,14 +233,9 @@ export function createFactoryWeb(options: {
   const pairs = new Map<string, number>(),
     attempts = new Map<string, { count: number; until: number }>();
   const operations = join(dataDir, "web-requests");
-  mkdirSync(operations, { recursive: true, mode: 0o700 });
-  for (const name of readdirSync(operations).filter((n) =>
-    /^[a-f0-9-]{36}\.json$/.test(n),
-  )) {
-    const file = join(operations, name),
-      saved = JSON.parse(readFileSync(file, "utf8")) as Operation;
+  for (const saved of savedOperations(dataDir, true)) {
     if (saved.state === "running" && !saved.command)
-      saveJSON(file, {
+      saveOperation(dataDir, {
         ...saved,
         state: "uncertain",
         result: {
@@ -708,10 +695,7 @@ export function createFactoryWeb(options: {
             saveOperation(dataDir, operation);
             return json(res, 202, operation);
           }
-          writeFileSync(file, JSON.stringify(operation), {
-            flag: "wx",
-            mode: 0o600,
-          });
+          saveOperation(dataDir, operation, true);
           const args = cleanup ? ["cleanup", `web-session:${sign(req.headers.cookie ?? "").slice(0, 16)}`] : [
             "dispatch",
             "--request-id", id,

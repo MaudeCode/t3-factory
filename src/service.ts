@@ -93,7 +93,7 @@ export class FactoryService {
     if (!process.env.GH_HOST || process.env.GH_HOST === 'github.com') {
       this.github = new GitHub();
     }
-    for (const operation of savedOperations(c.stateDir)) if (operation.command) {
+    for (const operation of savedOperations(c.stateDir, true)) if (operation.command) {
       if (['running', 'uncertain'].includes(operation.state)) recoverOperation(this.stateDir, this.store, operation);
       if (operation.state === 'uncertain') this.uncertainRequests.add(operation.id);
     }
