@@ -460,6 +460,8 @@ test('maintained cleanup inventory survives restart and serves filters without f
     await refreshCleanupCatalog(f.c, f.store, f.t3);
     const observed = readCleanupCatalog(f.c, f.store).checkedAt;
     job.state = 'complete'; f.store.save(job); f.restart();
+    const writer = new Store(join(f.dir, 'state'));
+    const jobs = t.mock.method(f.store, 'jobSummaries'), actions = t.mock.method(f.store, 'cleanupActions');
     t.mock.method(f.t3, 'snapshot', async () => { assert.fail('cached page reads cannot call the runtime'); });
     t.mock.method(f.store, 'jobs', () => { assert.fail('cached page reads cannot deserialize historical dispatch commands'); });
     t.mock.method(fs, 'realpathSync', () => { assert.fail('cached page reads cannot resolve filesystem paths'); }); syncBuiltinESMExports();
@@ -469,8 +471,13 @@ test('maintained cleanup inventory survives restart and serves filters without f
       assert.equal(page.total, 1); assert.equal(page.items.length, 1); assert.equal(page.items[0].path, f.path);
       assert.equal(page.items[0].jobs[0].state, 'complete', 'finished run state is projected immediately from the ledger');
       assert.notEqual(page.items[0].next!.group, 'protected');
+      readCleanupCatalog(f.c, f.store, 1, 1, { sort: 'branch' });
+      assert.deepEqual([jobs.mock.callCount(), actions.mock.callCount()], [1, 1], 'paging reuses the job and action projection');
+      writer.save({ ...job, state: 'running' });
+      const resumed = readCleanupCatalog(f.c, f.store).items.find(item => item.path === f.path)!;
+      assert.equal(resumed.next!.group, 'protected', 'a different connection changed ownership');
       assert.deepEqual(f.calls, [0, 0]);
-    } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+    } finally { writer.close(); t.mock.restoreAll(); syncBuiltinESMExports(); }
   } finally { f.close(); }
 });
 

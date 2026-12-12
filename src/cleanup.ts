@@ -364,8 +364,8 @@ export async function refreshCleanupCatalog(c: Config, store: Store, runtime: Ru
   store.set('cleanupCatalogRefresh', JSON.stringify({ refreshing: false, errors: data.errors }));
 }
 
-// Reads only durable data. Job completion and verified action outcomes do not wait for the next discovery sweep.
-export function readCleanupCatalog(c: Config, store: Store, offset = 0, limit = 50, filters: InventoryFilters = {}) {
+// Keep the expensive ownership overlay separate from filters, page bounds and the retry clock.
+function catalogProjection(c: Config, store: Store) {
   const observedAt = new Date().toISOString(), saved = savedCatalog(c, store);
   const refresh = JSON.parse(store.get('cleanupCatalogRefresh') ?? '{}');
   const empty: CleanupSnapshot = { items: [], checkedAt: '', resultsCheckedAt: observedAt, errors: [], repositories: c.projects.map(p => ({ path: p.repoPath, freeBytes: null })), filesystems: [], terminalAccess: null, lastSuccessfulScan: null, stalled: false, policy: { ignoredFiles: 'disposable' }, automationEnabled: c.enabled, maintenance: null, actions: [] };
@@ -384,8 +384,22 @@ export function readCleanupCatalog(c: Config, store: Store, offset = 0, limit = 
   const actions = store.cleanupActions();
   const projected = projectCleanupResults(data, actions.toSorted((a, b) => a.updatedAt.localeCompare(b.updatedAt)).map(action => ({ id: action.id, input: { targets: action.targets }, result: { data: action } })));
   for (const item of projected.items) item.next = cleanupPresentation(item, data.terminalAccess ? data.terminalAccess.state === 'available' : undefined);
-  const result = inventoryView({ ...projected, resultsCheckedAt: observedAt, automationEnabled: c.enabled, actions: actions.slice(0, 50), errors: refresh.errors?.length ? refresh.errors : data.errors, maintenance: JSON.parse(store.get('cleanupMaintenance') ?? 'null') }, offset, limit, filters);
-  return { ...result, refreshing: !saved || !!refresh.refreshing, staleResults: false };
+  return { data: { ...projected, actions: actions.slice(0, 50), errors: refresh.errors?.length ? refresh.errors : data.errors }, refreshing: !saved || !!refresh.refreshing };
+}
+
+const projections = new WeakMap<Store, { key: string; value: ReturnType<typeof catalogProjection> }>();
+export function readCleanupCatalog(c: Config, store: Store, offset = 0, limit = 50, filters: InventoryFilters = {}) {
+  const revisions = store.statusRevisions();
+  const key = `${catalogIdentity(c)}:${revisions.cleanupRevision}:${revisions.jobs}`;
+  let cached = projections.get(store);
+  if (cached?.key !== key) {
+    cached = { key, value: catalogProjection(c, store) };
+    projections.set(store, cached);
+  }
+  const { data, refreshing } = cached.value;
+  const result = inventoryView({ ...data, resultsCheckedAt: new Date().toISOString(), automationEnabled: c.enabled,
+    maintenance: JSON.parse(store.get('cleanupMaintenance') ?? 'null') }, offset, limit, filters);
+  return structuredClone({ ...result, refreshing, staleResults: false });
 }
 
 function confirmAbsentActions(store: Store, detail: Awaited<ReturnType<typeof inspectCleanup>>) {
