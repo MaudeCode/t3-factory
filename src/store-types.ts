@@ -29,7 +29,8 @@ export interface Job {
   // When reconciliation last saw the job resume from waiting; an awaiting-human report written earlier has been answered.
   resumedAt?: string;
   reportMissing?: true;
-  authWait?: { turnId: string; holdId: string };
+  // The paused workspace is fixed even as the display snapshot follows the thread.
+  authWait?: { turnId: string; holdId: string } & Pick<NonNullable<Job['thread']>, 'branch' | 'worktreePath'>;
   authResumeAttempted?: true;
   automationMessageIds?: string[];
   dismissedAt?: string;

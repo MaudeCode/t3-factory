@@ -202,3 +202,33 @@ test('an uncertain auth resume is visible and never replayed', async t => {
   assert.equal(f.dispatch.mock.callCount(), 1);
   assert.match(f.store.job(job.id)!.reason, /not confirmed/i);
 });
+
+test('auth recovery rechecks a failed turn when sign-out arrives after the missing-report wait', async t => {
+  const f = providerFailureFixture(t), job = f.fail(3);
+  f.failedProvider.auth.status = 'unknown';
+  await f.tick();
+  assert.equal(f.store.job(job.id)?.reportMissing, true);
+  f.failedProvider.auth.status = 'unauthenticated';
+  await f.tick();
+  assert.deepEqual(f.store.events(10, undefined, 'provider.auth_expired').map(e => e.data.jobs), [['FIX-3']]);
+  f.failedProvider.auth.status = 'authenticated';
+  await f.tick();
+  assert.equal(f.dispatch.mock.callCount(), 1);
+});
+
+for (const [change, replacement] of [
+  ['branch', { branch: 'feat/unrelated' }],
+  ['worktree', { worktreePath: '/different' }],
+  ['assignment', {}],
+] as const) test(`auth recovery refuses a different ${change} even after the display snapshot updates`, async t => {
+  const f = providerFailureFixture(t), job = f.fail(3);
+  f.store.save({ ...job, branch: change === 'assignment' ? 'feat/assigned' : 'feat/example' });
+  f.threads[0].worktreePath = '/original';
+  await f.tick();
+  assert.match(f.store.job(job.id)!.reason, /sign in/i);
+  f.threads[0] = v2Thread({ ...f.threads[0], ...replacement });
+  await f.tick();
+  f.failedProvider.auth.status = 'authenticated';
+  await f.tick();
+  assert.equal(f.dispatch.mock.callCount(), 0);
+});

@@ -54,6 +54,8 @@ export async function reconcile(c: Config, store: Store, runtime: Runtime, track
   await readAll(store.reconcileJobIds(byId.keys()).map(id => store.exclusive([`job:${id}`], async () => {
     await backgroundCheckpoint();
     const job = store.job(id, 'branch')!;
+    // The provider catalog may report sign-out later than the failed turn.
+    const canPauseForAuth = allowMonitorStop && (job.state !== 'waiting' || !!job.reportMissing);
     delete job.reportMissing;
     const t = byId.get(job.threadId);
     if (t && job.authWait && (t.latestTurnId !== job.authWait.turnId || t.phase() !== 'settled' || t.settlement === 'settled' || currentReport(job, t))) delete job.authWait;
@@ -138,7 +140,7 @@ export async function reconcile(c: Config, store: Store, runtime: Runtime, track
     // An unfinished turn yielded to its commands; their notification resumes it. A current report is still verified below.
     else if (t.waitingForCommands(c.monitoringTimeoutMinutes) && !currentReport(job, t)) { job.state = 'running'; job.reason = 'Waiting for background commands'; }
     // An explicit auth failure needs attention even during the normal turn-end grace.
-    else if (await auth.pause(job, t, allowMonitorStop)) { store.save(job); return; }
+    else if (await auth.pause(job, t, canPauseForAuth)) { store.save(job); return; }
     // A provider can end a turn and start the next moments later (T3 lists background work only once the run settles),
     // so a turn that just ended without a report is not yet a human wait. The poll after the grace decides.
     else if (Date.now() - Date.parse(t.latestRunCompletedAt ?? '') < TURN_END_GRACE_MS && !currentReport(job, t)) { job.state = 'running'; job.reason = 'Turn just ended; waiting to see whether it resumes'; }

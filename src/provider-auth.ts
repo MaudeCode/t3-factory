@@ -4,7 +4,7 @@ import { providerDisplayName, type Config } from './config.ts';
 import { log, safeError } from './log.ts';
 import { automationHold } from './policy.ts';
 import type { Runtime, RuntimeProvider, RuntimeRun } from './runtime.ts';
-import { jobLabel, type Job, type Store } from './store.ts';
+import { assignedBranch, jobLabel, type Job, type Store } from './store.ts';
 import type { Tracker } from './tracker.ts';
 
 const prefix = 'providerAuth:';
@@ -32,7 +32,7 @@ export function providerAuthPass(store: Store, runtime: Runtime) {
     return (await catalog).find(p => p.instanceId === instance);
   }
 
-  async function pause(job: Job, run: RuntimeRun, active: boolean) {
+  async function pause(job: Job, run: RuntimeRun, canPause: boolean) {
     const turnId = run.latestTurnId, instanceId = run.providerInstanceId;
     const providerDriver = job.providerDriver;
     if (!turnId || !providerDriver || job.modelSelection?.instanceId !== instanceId) return false;
@@ -40,7 +40,7 @@ export function providerAuthPass(store: Store, runtime: Runtime) {
       if (job.state === 'waiting' && job.reason === signIn(instanceId)) waiting.push(job);
       return true;
     }
-    if (!active || job.state === 'waiting' || run.resumeBlocked || job.reason.startsWith('Stop requested')) return false;
+    if (!canPause || run.resumeBlocked || job.reason.startsWith('Stop requested')) return false;
     if (!run.turnFailed && store.turnOutcome(job.id, turnId) !== 'failed') return false;
     if (currentReport(job, run)) return false;
     const p = await provider(instanceId);
@@ -57,7 +57,7 @@ export function providerAuthPass(store: Store, runtime: Runtime) {
       opened.set(id, { outage, jobs: [] });
     }
     opened.get(id)?.jobs.push(job.ticketKey ?? jobLabel(job) + ' ' + job.id);
-    job.authWait = { turnId, holdId: outage.holdId };
+    job.authWait = { turnId, holdId: outage.holdId, branch: run.branch, worktreePath: run.worktreePath };
     job.state = 'waiting';
     job.reason = signIn(instanceId);
     waiting.push(job);
@@ -108,10 +108,12 @@ async function resume(c: Config, store: Store, runtime: Runtime, tracker: Tracke
     }
     const run = (await runtime.snapshot(false, true)).runs.find(r => r.id === paused.threadId);
     const job = store.job(paused.id, 'branch');
+    const branch = job && assignedBranch(job);
     if (!job || job.state !== 'waiting' || job.reason !== signIn(instance) || job.authResumeAttempted ||
         job.authWait?.holdId !== paused.authWait!.holdId || authHeld(store, paused.providerDriver!, instance) ||
         !run || run.latestTurnId !== job.authWait.turnId || run.providerInstanceId !== instance || run.modelProviderId !== instance ||
-        run.branch !== paused.thread?.branch || run.worktreePath !== paused.thread.worktreePath ||
+        run.branch !== job.authWait.branch || run.worktreePath !== job.authWait.worktreePath ||
+        (branch !== undefined && run.branch !== branch) ||
         run.phase() !== 'settled' || run.pendingInput || run.hasActiveRun || run.hasQueuedWork || run.backgroundWork.some(b => b.kind !== 'monitor') ||
         run.archivedAt || run.settlement === 'settled' || run.resumeBlocked || currentReport(job, run)) return;
     // Save before submitting. A dropped reply, stale shell or another failed retry must never create a loop.
