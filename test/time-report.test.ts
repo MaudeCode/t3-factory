@@ -13,7 +13,7 @@ import type { PrTimeline } from '../src/github-client.ts';
 import type { ConversationItem, Runtime } from '../src/runtime.ts';
 import { Store, type Job } from '../src/store.ts';
 import type { Interval } from '../src/timeline.ts';
-import { buildTimeReport, formatTimeReport, readTiming, sweepTimeReports, timingDetail, timingPath } from '../src/time-report.ts';
+import { buildTimeReport, formatTimeReport, queryRunTimings, readTiming, sweepTimeReports, timingDetail, timingPath } from '../src/time-report.ts';
 
 // Fixed fixture intervals and a stub tracker, T3 and GitHub. No live services.
 const at = (minute: number) => new Date(Date.UTC(2026, 2, 1, 10, minute)).toISOString();
@@ -84,11 +84,84 @@ function fixture(t: test.TestContext) {
   let trackerDown = false;
   const requests: string[] = [];
   const tracker = { addComment: async (projectId: string, ticketId: string, body: string, requestId: string) => { requests.push(requestId); if (trackerDown) throw new Error('Kanvil unavailable'); comments.push({ projectId, ticketId, body, requestId }); } };
-  const c = { discovery: { emptyCooldownHours: 1 }, projects: [{ trackerProjectId: 'p' }] } as unknown as Config;
+  const c = { discovery: { emptyCooldownHours: 1 }, projects: [{ trackerProjectId: 'p', name: 'Example', key: 'APP', githubRepo: 'example/app' }] } as unknown as Config;
   const sweep = () => sweepTimeReports(c, store, runtime, tracker, github);
   const failures = (id: string) => store.events(100, id).filter(event => event.kind === 'job.timing-failed').map(event => event.data.attempt);
   return { dir, c, runtime, tracker, store, job, comments, requests, sweep, failures, setGitHub: (down: boolean) => { githubDown = down; }, setTracker: (down: boolean) => { trackerDown = down; } };
 }
+
+function timingQueryFixture(t: test.TestContext) {
+  t.mock.method(Date, 'now', () => Date.parse(at(50)));
+  const { c, store, job } = fixture(t);
+  const first = job('1'), second = job('2', { createdAt: at(5), state: 'dismissed', completedAt: null, dismissedAt: at(25) });
+  store.save(first);
+  store.archiveJob(second);
+  store.save(job('3', { createdAt: at(10), completedAt: null, state: 'waiting', projectId: 'other', kind: 'repair', ticketKey: null }));
+  for (const [run, end, tests] of [[first, 30, 8], [second, 25, 2]] as const) {
+    const report = buildTimeReport({ ...run, completedAt: at(end) }, [local('local-test', 10, 10 + tests)]);
+    fs.writeFileSync(timingPath(run), JSON.stringify({
+      ...report, runnerIntervals: [{ label: 'private' }], errors: ['private'],
+      wallClock: report.wallClock.map(row => ({ ...row, command: 'private' })), activity: { ...report.activity, phaseKey: 'private' },
+    }));
+  }
+  for (const [phase, minute] of [['merge', 10], ['implement', 5], ['implement', 20]] as const)
+    store.record('job.phase', '', { phase }, first.id, at(minute));
+  for (const outcome of ['completed', 'failed', 'cancelled']) store.record('thread.run_settled', '', { outcome }, first.id);
+  store.record('thread.needs_input', '', { requestId: 'ask' }, first.id);
+  store.record('thread.needs_input', '', { requestId: 'ask' }, first.id);
+  store.record('thread.needs_input', '', {}, second.id);
+
+  return (input: Parameters<typeof queryRunTimings>[2]) => queryRunTimings(c, store, input);
+}
+
+test('run timing pages sum the full selection and return only safe timing and phase fields', t => {
+  const query = timingQueryFixture(t);
+  const page = query({ state: 'finished', limit: 1, offset: 1 });
+  assert.equal(page.total, 2);
+  assert.deepEqual(page.runs, [{
+    jobId: '1', threadId: 'thread-1', projectId: 'p', project: 'Example', ticketKey: 'APP-1', kind: 'ticket', state: 'complete',
+    createdAt: at(0), completedAt: at(30), elapsedMs: min(30), prUrls: ['https://github.com/example/app/pull/1'], hasTiming: true, turnFailureCount: 1, needsInputCount: 1,
+    phaseMarks: [{ phase: 'implement', at: at(5) }, { phase: 'merge', at: at(10) }, { phase: 'implement', at: at(20) }],
+    phaseDurationsMs: { 'pre-mark': min(5), implement: min(15), merge: min(10) },
+    wallClock: [{ bucket: 'local-test', ms: min(8) }, { bucket: 'dispatch', ms: min(22) }],
+  }]);
+  assert.deepEqual(page.aggregate.wallClock.find(row => row.bucket === 'local-test'), { bucket: 'local-test', ms: min(10), share: 0.2 });
+  assert.deepEqual(page.aggregate.phaseDurations.find(row => row.phase === 'pre-mark'), { phase: 'pre-mark', ms: min(25), share: 0.5 });
+  const settled = query({ jobId: '2', includeActivity: true }).runs[0];
+  assert.deepEqual([settled.completedAt, settled.elapsedMs, settled.activity?.localTests.runs], [at(25), min(20), 1]);
+  assert.doesNotMatch(JSON.stringify(settled), /private/);
+});
+
+test('run timing filters and sorts include active and dismissed runs', t => {
+  const query = timingQueryFixture(t);
+  const ids = (input: Parameters<typeof query>[0]) => query(input).runs.map(run => run.jobId);
+  for (const project of ['p', 'app', 'EXAMPLE/App']) assert.deepEqual(ids({ project }), ['2', '1']);
+  assert.deepEqual(ids({ ticket: 'APP-1' }), ['1']);
+  const active = query({ state: 'active' });
+  assert.deepEqual(active.runs.map(run => [run.jobId, run.elapsedMs, run.phaseDurationsMs]), [['3', min(40), { 'pre-mark': min(40) }]]);
+  assert.deepEqual(ids({ state: 'dismissed' }), ['2']);
+  assert.deepEqual(ids({ kind: 'repair' }), ['3']);
+  assert.deepEqual(ids({ since: at(4), until: at(6) }), ['2']);
+  assert.deepEqual(ids({ hasTiming: false }), ['3']);
+  assert.deepEqual(ids({ hasPhaseMarks: true }), ['1']);
+  assert.deepEqual(ids({ state: 'all', order: 'asc' }), ['1', '2', '3']);
+  assert.deepEqual(ids({ state: 'finished', sortBy: 'completedAt' }), ['1', '2']);
+  assert.deepEqual(ids({ state: 'finished', sortBy: 'elapsedMs' }), ['1', '2']);
+  assert.deepEqual(ids({ state: 'finished', sortBy: 'bucket', sortBucket: 'local-test', order: 'asc' }), ['2', '1']);
+  assert.deepEqual(ids({ sortBy: 'phase', sortPhase: 'merge', limit: 1 }), ['1']);
+});
+
+test('run timings ignore an earlier completion and never accrue active time for a legacy dismissal', t => {
+  const { c, store, job } = fixture(t);
+  const stale = job('4');
+  store.save(stale);
+  fs.writeFileSync(timingPath(stale), JSON.stringify(buildTimeReport({ ...stale, completedAt: at(15) }, [])));
+  store.archiveJob(job('5', { state: 'dismissed', completedAt: null }));
+  const journal = t.mock.method(store, 'timingEvents');
+  const page = queryRunTimings(c, store, { state: 'finished', hasTiming: false });
+  assert.deepEqual(page.runs.map(row => [row.jobId, row.elapsedMs, row.wallClock]), [['4', min(30), []], ['5', 0, []]]);
+  assert.equal(journal.mock.callCount(), 1);
+});
 
 test('the sweep writes a partial report, completes it on a later pass, and comments once per completion', async t => {
   const f = fixture(t), job = f.job('1');

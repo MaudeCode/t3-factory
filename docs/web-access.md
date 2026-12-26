@@ -73,7 +73,7 @@ A new token can do nothing until it is granted permissions. Every token can list
 
 | Permission | Tools |
 |---|---|
-| `read` | `forge_status`, `get_ticket` |
+| `read` | `forge_status`, `get_ticket`, [`run_timings`](development.md#query-run-timings-over-mcp) |
 | `dispatch` | `dispatch`, `mark_phase` |
 | `stop` | `stop_run` |
 | `dismiss` | `dismiss_run` |

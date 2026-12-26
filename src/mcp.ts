@@ -11,11 +11,12 @@ import { z } from 'zod';
 import { buildDispatchCommand, callControl, jobPhases, localCommand, type ControlCommand } from './control.ts';
 import { dispatchProviderSchema, overridableLimits, type Config } from './config.ts';
 import { readStatus } from './scheduler.ts';
+import { queryRunTimings, runTimingInput } from './time-report.ts';
 import { Store } from './store.ts';
 import { PERMISSIONS, type Permission } from './tokens.ts';
 
 const id = z.string().regex(/^[\w-]{1,64}$/);
-type Tool = { permission: Permission; description: string; input: z.ZodObject; command?: (input: any) => ControlCommand; read?: (c: Config, store?: Store) => unknown };
+type Tool = { permission: Permission; description: string; input: z.ZodObject; command?: (input: any) => ControlCommand; read?: (c: Config, store: Store, input: Record<string, unknown>) => unknown };
 // Status fields an agent needs to pick a run, plan or report; the rest of the status feeds the web page.
 const statusFields = ['enabled', 'concurrency', 'work', 'decision', 'upNext', 'plans', 'jobs', 'recent'] as const;
 const dispatchDescription = 'Queue Forge work now: one ticket (optionally with its dependency chain), an Epic plan, or an upstream review. Omit all targets to let Forge pick the next ticket.';
@@ -32,17 +33,19 @@ export const tools: Record<string, Tool> = {
     permission: 'read',
     description: 'Forge state: whether dispatch is enabled, concurrency, the current decision, up next, Epic plans, and runs (jobs) and recent runs.',
     input: z.object({}).strict(),
-    read: (c, shared) => {
-      if (shared) return readStatus(c, shared, statusFields);
-      const store = new Store(c.stateDir);
-      try { return readStatus(c, store, statusFields); } finally { store.close(); }
-    },
+    read: (c, store) => readStatus(c, store, statusFields),
   },
   get_ticket: {
     permission: 'read',
     description: 'Read a ticket in a configured project as Forge sees it, including readiness and its runs. Inbox reports are not readable here.',
     input: z.object({ key: z.string().regex(boundedTicketKeyPattern) }).strict(),
     command: ({ key }) => ({ type: 'ticket', key: key.toUpperCase(), agent: true }),
+  },
+  run_timings: {
+    permission: 'read',
+    description: 'Query runs by project, ticket, state and creation time. Returns phase durations, failures, input requests and saved timing buckets. Totals cover all matches before paging. For bucket or phase sorting supply sortBucket or sortPhase.',
+    input: runTimingInput,
+    read: queryRunTimings,
   },
   dispatch: {
     permission: 'dispatch',
@@ -126,7 +129,10 @@ const text = (value: unknown, isError = false) => ({ content: [{ type: 'text', t
 async function callTool(stateDir: string, tool: Tool, args: unknown, config: () => Config, local: boolean, store?: Store) {
   try {
     const input = tool.input.parse(args ?? {});
-    if (tool.read) return text(tool.read(config(), store));
+    if (tool.read) {
+      const c = config(), source = store ?? new Store(c.stateDir);
+      try { return text(tool.read(c, source, input)); } finally { if (!store) source.close(); }
+    }
     const command = tool.command!(input);
     const result = await callControl(stateDir, local ? localCommand(command) : command);
     if (!result) return text({ message: 'The Forge scheduler is not running' }, true);
