@@ -64,6 +64,9 @@ test('ticket dispatch supplies the current skill and leaves merge policy to that
         assert.match(dispatched, /immediately after push.*forge verify-commits.*GitHub.*verified/i);
         assert.match(dispatched, /before (?:merge or )?enqueue.*unresolved.*review.*device.*local proof.*holds.*release freeze.*expectedHeadOid/i);
         assert.match(dispatched, /call watch_pull_request and end your turn/);
+        assert.match(dispatched, /PR monitoring: .*Never close and reopen a PR to restart CI.*ends the watch without a wake/);
+        assert.match(dispatched, /Rerun checks with ci_rerun.*push a commit only if there is no run to rerun/i);
+        assert.equal(dispatched.match(/watching: false/g)?.length, 1, 'state the watch recovery rule once');
         assert.match(dispatched, /call list_thread_pull_requests and call watch_pull_request with until "merged" again for each PR you still wait on that shows watching: false/);
         assert.match(dispatched, /before the repository's gate check \(such as CI Gate\) exists/);
         assert.ok(dispatched.indexOf('Job ownership:') > dispatched.indexOf(`</${name}-skill>`), 'job boundaries follow the supplied workflow');
