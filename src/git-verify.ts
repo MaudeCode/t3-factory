@@ -1,3 +1,4 @@
+import { githubRepoPattern } from '../web/lib/format.js';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -8,6 +9,36 @@ import { readAll, ReadContext, readContext, backgroundCheckpoint, readPhase, wai
 import type { RuntimeRun } from './runtime.ts';
 import { assignedBranch, type Store, type Job } from './store.ts';
 import { cleanupError, dirtyEntries, git } from './workspace.ts';
+
+const publishedCommit = z.object({ sha: z.string(), commit: z.object({ verification: z.object({ verified: z.boolean(), reason: z.string() }) }) });
+
+// Use the configured identity, not an inherited GIT_AUTHOR_* or GIT_COMMITTER_* override.
+// Pin both endpoints before walking the range so the local and hosted reads name the same objects.
+export async function verifyCommits(path: string, base: string, repository?: string) {
+  if (repository !== undefined && !githubRepoPattern.test(repository)) throw new Error('Invalid GitHub repository');
+  const [tip, head, name, email] = await Promise.all([
+    git(path, ['rev-parse', '--verify', '--end-of-options', `${base}^{commit}`]),
+    git(path, ['rev-parse', '--verify', 'HEAD']), git(path, ['config', 'user.name']), git(path, ['config', 'user.email']),
+  ]);
+  if (!name || !email) throw new Error('Configure the intended Git identity before publishing');
+  const commits: string[] = [];
+  const rows = await git(path, ['log', '--no-show-signature', '--format=%H%x00%an%x00%ae%x00%cn%x00%ce', `${tip}..${head}`]);
+  if (!rows) throw new Error('No outgoing commits to verify');
+  for (const row of rows.split('\n')) {
+    const [sha, author, authorEmail, committer, committerEmail] = row.split('\0');
+    if (author !== name || authorEmail !== email) throw new Error(`${sha} author differs from configured Git identity`);
+    if (committer !== name || committerEmail !== email) throw new Error(`${sha} committer differs from configured Git identity`);
+    try { await git(path, ['verify-commit', sha]); }
+    catch { throw new Error(`${sha} signature missing or invalid. Verify signing configuration and sign before pushing.`); }
+    commits.push(sha);
+  }
+  if (repository) for (const sha of commits) {
+    const remote = publishedCommit.parse(await gh(['api', `repos/${repository}/commits/${sha}`]));
+    const proof = remote.commit.verification;
+    if (remote.sha !== sha || !proof.verified || proof.reason !== 'valid') throw new Error(`GitHub did not verify ${sha} (${proof.reason})`);
+  }
+  return commits;
+}
 
 export async function readMergedPullRequest(project: Project, ref: ReturnType<typeof pullRequestRef>, allowSupporting = false) {
   const primary = ref?.repo === project.githubRepo.toLowerCase();

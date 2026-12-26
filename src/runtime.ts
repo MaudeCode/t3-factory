@@ -12,6 +12,7 @@ export interface RuntimeRun {
   worktreePath: string | null;
   updatedAt: string;
   latestUserMessageAt: string | null;
+  latestTurnStartedAt?: string | null;
   latestTurnId?: string | null;
   latestRunCompletedAt?: string | null;
   archivedAt: string | null;
@@ -20,7 +21,7 @@ export interface RuntimeRun {
   pendingInput: { kind: string; id?: string; createdAt: string } | null;
   backgroundWork: readonly { id: string; kind: string; childRunId?: string }[];
   modelProviderId: string;
-  pullRequests: readonly { url: string; source: string; watching: boolean }[];
+  pullRequests: readonly { url: string; source: string; watching: boolean; headSha?: string; checkRevision?: string }[];
   isSubagent: boolean;
   subagentOf: string | null;
   parent: { id?: string | null; relationship?: string | null } | null;
@@ -88,6 +89,7 @@ export interface Runtime {
   stop(id: string): Promise<void>;
   runMissing(id: string): Promise<boolean>;
   runLink(id: string): Promise<string>;
+  wakeForChecks?(id: string, key: string, text: string): Promise<void>;
   settleRun(run: RuntimeRun): Promise<void>;
   detachWorkspace(run: Pick<RuntimeRun, 'id' | 'worktreePath'>): Promise<unknown>;
   verifyIdle(run: RuntimeRun, confirmedCommandStop?: boolean): Promise<string>;
