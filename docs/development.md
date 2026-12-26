@@ -67,6 +67,12 @@ forge verify-commits origin/main example/app
 
 Both forms require each author and committer to match Git's configured name and email and run `git verify-commit` on every outgoing commit. Configure the SSH allowed signers file or the GPG keyring before publishing. The second form also requires GitHub to return the same SHA and a verified signature for each commit. A failure stops publication. `test/git-verify.test.ts` signs disposable commits with a fixture key and supplies the hosted verification responses locally.
 
+## File overlap in automatic dispatch
+
+Forge looks for concrete source and configuration filenames in each ticket's title, description and acceptance criteria. It checks active jobs in the same project and tickets already selected in the batch. When a worktree is readable, Forge adds the files from `git diff --name-only origin/main...HEAD` using the project's configured base branch. A missing checkout or base ref leaves the ticket evidence in place.
+
+A bare `View.swift` matches `App/View.swift`, while `App/View.swift` and `Tests/View.swift` are distinct. Globs and URLs do not reserve files. A skip records `overlapping-active-work`, the active ticket and the shared paths. Forge tries the next eligible ticket immediately. Manual dispatch bypasses this check. The automatic delivery prompt asks workers to update the branch once before final focused validation and queue entry, or earlier for a blocking conflict.
+
 ## Source layout
 
 | File or directory | Responsibility |

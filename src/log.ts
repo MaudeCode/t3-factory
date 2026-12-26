@@ -5,7 +5,7 @@ import { redactTokens } from './tokens.ts';
 /** `FORGE_LOG_VERBOSE=1` also logs every operation, every pass and decisions that changed nothing. */
 export const verboseLog = () => process.env.FORGE_LOG_VERBOSE === '1';
 // Outcomes that start, change and fail nothing; known holds and reasons a quiet pass reports per stream, model and dispatch.
-const QUIET = new Set(['disabled', 'plans-checked', 'watching-streams', 'autonomous-job-running', 'no-eligible-ticket', 'no-eligible-model', 'label-limit', 'difficulty-limit', 'needs-classification',
+const QUIET = new Set(['disabled', 'plans-checked', 'watching-streams', 'autonomous-job-running', 'no-eligible-ticket', 'no-eligible-model', 'label-limit', 'overlapping-active-work', 'difficulty-limit', 'needs-classification',
   'waiting-for-idle', 'provider-running', 'provider-disabled', ...QUOTA_HOLDS, 'personal-provider-running', 'personal-provider-recently-active']);
 export type Outcome = { reason?: unknown; streams?: unknown; dispatches?: unknown };
 /** A pass that ends here decides the same again until its inputs change or a time policy's deadline passes. Any error or unknown reason is not quiet. */
@@ -30,10 +30,10 @@ function redactSecrets(text: string, hideUrls = false): string {
 export function log(event: string, fields: Record<string, unknown> = {}) {
   if (event === 'decision') {
     if (!fields.dryRun && !verboseLog() && quietDecision(fields)) return;
-    const streams = fields.streams as { driver: string; reason: string }[] | undefined, skipped = fields.skipped as { key: string; reason: string }[] | undefined;
+    const streams = fields.streams as { driver: string; reason: string }[] | undefined, skipped = fields.skipped as { key: string; reason: string; activeTicket?: string; paths?: string[] }[] | undefined;
     fields = { reason: fields.reason, at: fields.at, ticket: fields.ticket, jobId: fields.jobId, threadId: fields.threadId, message: fields.message,
       eligible: fields.eligible, streams: streams?.map(({ driver, reason }) => ({ driver, reason })), skippedCount: skipped?.length,
-      skipped: skipped?.slice(0, 5).map(({ key, reason }) => ({ key, reason })), triageSandbox: fields.triageSandbox,
+      skipped: skipped?.slice(0, 5).map(({ key, reason, activeTicket, paths }) => ({ key, reason, activeTicket, paths })), triageSandbox: fields.triageSandbox,
       dryRun: fields.dryRun, wouldStart: fields.wouldStart, wouldWait: fields.wouldWait };
   }
   // Mask whole fields regardless of type. Scrub each JSON string (including keys) without consuming delimiters or escapes.
