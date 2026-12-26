@@ -29,6 +29,7 @@ export const threadSchema = z.object({
 export type Thread = z.infer<typeof threadSchema>;
 /** How long a thread must be unchanged before its active run is checked for stopped provider sessions. */
 export const ORPHANED_RUN_GRACE_MINUTES = 30;
+const MIN_MERGE_WAIT_MINUTES = 360;
 const workerTask = (task: { kind: string }) => task.kind !== 'monitor' && task.kind !== 'command';
 function background(t: Thread): 'working' | 'monitoring' | null {
   const tasks = t.pendingBackgroundTasks ?? [];
@@ -41,17 +42,24 @@ function active(t: Thread): boolean {
   return t.pendingRuntimeRequest != null || t.activeRunId != null || t.status === 'waiting' || (activeStatuses as readonly string[]).includes(t.status);
 }
 export function waiting(t: Thread): boolean { return awaitingInput(t) && background(t) !== 'working'; }
+function watchField(watch: unknown, field: 'checksPending' | 'until'): unknown {
+  return watch != null && typeof watch === 'object' ? Reflect.get(watch, field) : undefined;
+}
 /** T3 still awaits CI on the head of a pull request it watches for this thread. */
 export function checksRunning(pr: Thread['pullRequests'][number]): boolean {
-  return pr.watch != null && typeof pr.watch === 'object' && Reflect.get(pr.watch, 'checksPending') === true;
+  return watchField(pr.watch, 'checksPending') === true;
 }
 function expiredMonitor(t: Thread, timeoutMinutes: number): boolean {
   if (background(t) !== 'monitoring' || active(t) || !['idle', 'completed'].includes(t.status)) return false;
   // A watch whose pull request is still running CI is progressing: it stays attached and is never stopped as stalled.
   // T3 wakes the thread when the checks finish, and that turn restarts the idle clock.
   if (t.pullRequests.some(checksRunning)) return false;
+  // Merge queues test a separate commit, so head checks can be finished while the queue is still progressing.
+  const waitingForMerge = t.pendingBackgroundTasks.every(task => task.kind !== 'monitor' || task.taskId.startsWith('pull-request-watch:')) &&
+    t.pullRequests.some(pr => watchField(pr.watch, 'until') === 'merged');
+  const limit = waitingForMerge ? Math.max(timeoutMinutes, MIN_MERGE_WAIT_MINUTES) : timeoutMinutes;
   const lastActivity = Math.max(Date.parse(t.updatedAt), Date.parse(t.latestRunCompletedAt ?? t.updatedAt));
-  return Number.isFinite(lastActivity) && Date.now() - lastActivity >= timeoutMinutes * 60_000;
+  return Number.isFinite(lastActivity) && Date.now() - lastActivity >= limit * 60_000;
 }
 export function stalledMonitor(t: Thread, timeoutMinutes = DEFAULT_MONITORING_TIMEOUT_MINUTES): boolean {
   return !t.pendingBackgroundTasks.some(task => task.kind === 'command') && expiredMonitor(t, timeoutMinutes);
