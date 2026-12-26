@@ -97,7 +97,7 @@ export function providerAuthPass(store: Store, runtime: Runtime) {
 }
 
 async function resume(c: Config, store: Store, runtime: Runtime, tracker: Tracker, paused: Job) {
-  if (!runtime.resume) return;
+  if (!runtime.wakeRun) return;
   const instance = paused.modelSelection!.instanceId;
   try {
     const project = jobProject(c, paused);
@@ -122,7 +122,8 @@ async function resume(c: Config, store: Store, runtime: Runtime, tracker: Tracke
     job.automationMessageIds = [...(job.automationMessageIds ?? []), messageId];
     job.reason = 'Provider sign-in restored. Resume not confirmed. Inspect in T3';
     store.save(job);
-    await runtime.resume(job.threadId, messageId);
+    await runtime.wakeRun(job.threadId, messageId,
+      'Forge detected restored provider sign-in. Continue the same assigned job in this thread. Preserve all holds, approval requirements and ownership checks.');
     const current = store.job(job.id, 'branch')!;
     if (current.reason !== job.reason || current.state !== 'waiting') return;
     current.state = 'running';

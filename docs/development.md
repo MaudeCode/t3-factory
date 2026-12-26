@@ -50,6 +50,23 @@ A failed turn without a current report can signal authentication loss before the
 
 Automatic selection and final reservation both check the hold. A healthy provider reading clears it and journals `provider.auth_restored`. Recovery checks the ticket, current report and fresh thread state before sending one continuation in the existing workspace. The attempt is recorded before the RPC. An uncertain reply requires inspection in T3.
 
+## PR watches and publication
+
+The service reconciles native watch changes against the current GitHub check rollup. The existing maintenance pass also checks an unchanged watch after a minute in case a transition was missed. A successful required Actions check or `CI Gate` belongs to one repository, PR number, head SHA, workflow run ID and attempt. A draft result cannot satisfy a later ready run. Forge checks the waiting thread again before sending a notice and records delivery only after T3 accepts it. `test/pr-watch.test.ts` exercises this path with synthetic T3 and GitHub responses.
+
+The notice resumes the worker. Before merge or enqueue, the worker must refresh the ready run, unresolved discussions, reviews, device evidence or exemption, local results, holds and release freeze. It binds the operation to the verified head SHA, using `expectedHeadOid` for a queue.
+
+From the worktree, refresh the release branch and check the full outgoing range before every push, including after a reword. Use your repository and release branch in these examples.
+
+```sh
+git fetch origin main
+forge verify-commits origin/main
+# Push the verified head, then immediately check the same commits on GitHub.
+forge verify-commits origin/main example/app
+```
+
+Both forms require each author and committer to match Git's configured name and email and run `git verify-commit` on every outgoing commit. Configure the SSH allowed signers file or the GPG keyring before publishing. The second form also requires GitHub to return the same SHA and a verified signature for each commit. A failure stops publication. `test/git-verify.test.ts` signs disposable commits with a fixture key and supplies the hosted verification responses locally.
+
 ## Source layout
 
 | File or directory | Responsibility |
@@ -61,8 +78,8 @@ Automatic selection and final reservation both check the hold. A healthy provide
 | `src/config-migration.ts` | Legacy configuration keys shared by loading and editing |
 | `src/migration.ts`, `src/imported-tickets.ts` | Kaneo state migration and the import footer that identifies a migrated ticket |
 | `src/scheduler.ts` | Dispatch, admission checks, provider capacity and quota refresh. Also re-exports the scheduler API for existing callers |
-| `src/git-verify.ts` | Shared repository reads, pull request and release verification, and branch evidence for duplicate detection |
-| `src/watches.ts` | Upstream release comparisons, failed workflow watches and their status rows |
+| `src/git-verify.ts` | Shared repository reads, commit signature, pull request and release verification, and branch evidence for duplicate detection |
+| `src/watches.ts` | Ready PR gates, upstream release comparisons, failed workflow watches and their status rows |
 | `src/reconcile.ts` | Reconciliation of runtime runs with jobs and completion reports, phase marks, stops and dismissal |
 | `src/provider-auth.ts` | Provider sign-in holds, grouped notifications and bounded recovery |
 | `src/inventory.ts` | Personal activity and idle deadlines, ticket eligibility, dependency checks and the Up next queue |

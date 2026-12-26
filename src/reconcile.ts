@@ -1,5 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { cleanupPending, cleanupCompletedWorkspace } from './cleanup.ts';
 import { readCompletionReport, verifyCompletionReport, waitForReport, currentReport, jobProject, type CompletionReport } from './completion.ts';
 import type { Config } from './config.ts';
@@ -11,7 +12,8 @@ import { readAll, backgroundCheckpoint } from './read-context.ts';
 import type { RuntimeRun, Runtime } from './runtime.ts';
 import { UNCONFIRMED_LAUNCH, jobLabel, type Store, type Job } from './store.ts';
 import { stableRequestId, type Tracker } from './tracker.ts';
-import { reviewedCandidate } from './watches.ts';
+import type { GitHub } from './github-client.ts';
+import { reviewedCandidate, pendingGateWake } from './watches.ts';
 import { git } from './workspace.ts';
 
 const TURN_END_GRACE_MS = 60_000;
@@ -46,7 +48,7 @@ async function dismissJob(store: Store, job: Job, reason: string, at?: { branch:
   store.save(job); log('job-dismissed', { jobId: job.id, threadId: job.threadId });
 }
 
-export async function reconcile(c: Config, store: Store, runtime: Runtime, tracker: Tracker, threads: readonly RuntimeRun[], allowMonitorStop = true, allowCleanup = true) {
+export async function reconcile(c: Config, store: Store, runtime: Runtime, tracker: Tracker, threads: readonly RuntimeRun[], allowMonitorStop = true, allowCleanup = true, github?: GitHub) {
   const auth = providerAuthPass(store, runtime);
   let listed: Promise<readonly RuntimeRun[]> | undefined;
   const byId = new Map(threads.map(t => [t.id, t]));
@@ -108,6 +110,22 @@ export async function reconcile(c: Config, store: Store, runtime: Runtime, track
         job.state = 'dispatching'; job.reason = 'Dispatch outcome unknown; retain the execution slot until T3 can be reconciled';
       }
       store.save(job); return;
+    }
+    if (github && runtime.wakeRun && allowMonitorStop && job.state === 'running' && !t.archivedAt && t.settlement !== 'settled' &&
+        waitingOnChecks(t, c.monitoringTimeoutMinutes) && !currentReport(job, t)) {
+      try {
+        const wake = await pendingGateWake(store, github, job, t);
+        if (wake) {
+          // A native wake, user input or an unwatch during the GitHub read wins.
+          const fresh = (await runtime.snapshot(false, true)).runs.find(x => x.id === t.id);
+          if (fresh && fresh.latestTurnId === t.latestTurnId && !fresh.archivedAt && fresh.settlement !== 'settled' &&
+              waitingOnChecks(fresh, c.monitoringTimeoutMinutes) && !currentReport(job, fresh) &&
+              isDeepStrictEqual(fresh.pullRequests, t.pullRequests)) {
+            await runtime.wakeRun(t.id, wake.request, wake.text);
+            wake.delivered();
+          }
+        }
+      } catch (error) { log('pr-gate-wake-failed', { jobId: job.id, error: safeError(error) }); }
     }
     if (t.stalledMonitor(c.monitoringTimeoutMinutes)) {
       if (!allowMonitorStop) {
