@@ -13,10 +13,10 @@ import { stableRequestId, type Tracker } from './tracker.ts';
 // Wall-clock priority: a slice of time where intervals overlap goes to the first bucket here. `dispatch` and `idle` take what nothing covers.
 // Built when ranking, not on load: control.ts loads this module through the scheduler before `jobPhases` exists.
 const buckets = () => ['local-test', 'local-build', 'git', 'github-cli', 'command', 'tool', ...[...jobPhases, 'unmarked'].map(phase => `agent:${phase}`),
-  'awaiting-human', 'hosted-ci', 'hosted-ci-queue', 'hosted-review', 'dispatch', 'idle'];
+  'awaiting-human', 'hosted-ci', 'hosted-ci-queue', 'merge-queue', 'hosted-review', 'dispatch', 'idle'];
 const NAMES: Record<string, string> = {
   'local-test': 'Local tests', 'local-build': 'Local builds', git: 'Git', 'github-cli': 'GitHub CLI', command: 'Other commands', tool: 'Tools',
-  'awaiting-human': 'Awaiting human', 'hosted-ci': 'Hosted CI', 'hosted-ci-queue': 'Hosted CI queue', 'hosted-review': 'Hosted review', dispatch: 'Dispatch', idle: 'Idle',
+  'awaiting-human': 'Awaiting human', 'hosted-ci': 'Hosted CI', 'hosted-ci-queue': 'Hosted CI queue', 'merge-queue': 'Merge queue', 'hosted-review': 'Hosted review', dispatch: 'Dispatch', idle: 'Idle',
 };
 // An agent phase the table does not know ranks after the known ones and before the waits.
 const rank = (bucket: string) => {

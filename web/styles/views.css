@@ -698,7 +698,7 @@ h1 .crumb::after {
 .page[data-view="Start a run"] .start-pop { margin-top: 20px; }
 
 /* A finished run's time: one stacked bar, then the same buckets as a list. Colours group the buckets: local commands, agent work,
-   waits on a human, hosted CI and review, and the time nothing covered. */
+   waits on a human, hosted CI, merge queue and review, and the time nothing covered. */
 .time-bar {
   display: flex;
   gap: 2px;
@@ -726,6 +726,7 @@ h1 .crumb::after {
 .run-time [data-bucket="awaiting-human"] { background: var(--attention); }
 .run-time [data-bucket="hosted-ci"] { background: var(--ok); }
 .run-time [data-bucket="hosted-ci-queue"] { background: color-mix(in srgb, var(--ok) 45%, var(--surface-2)); }
+.run-time [data-bucket="merge-queue"] { background: color-mix(in srgb, var(--ok) 60%, var(--attention)); }
 .run-time [data-bucket="hosted-review"] { background: color-mix(in srgb, var(--ok) 55%, var(--accent-text)); }
 .run-time [data-bucket="dispatch"] { background: var(--muted); }
 .run-time [data-bucket="idle"] { background: var(--line); }

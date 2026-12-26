@@ -122,6 +122,7 @@ function hosted(failing?: number) {
   const said = (author: string, minute: number, body: string) => ({ author, createdAt: at(minute), body });
   const prs: Record<number, PrTimeline> = {
     7: {
+      timelineItems: [],
       commits: [
         { oid: 'aaaa', committedDate: at(0), statuses: [{ context: 'Review Gate', state: 'SUCCESS', createdAt: at(25) }], suites: [
           suite(0, 'github-actions', run('Lint', 0, 3)),
@@ -147,6 +148,7 @@ function hosted(failing?: number) {
       reactions: [{ author: 'chatgpt-codex-connector', createdAt: at(47) }],
     },
     9: {
+      timelineItems: [{ __typename: 'MergedEvent', createdAt: at(89) }],
       // CodeRabbit's walkthrough comment is not its answer; its check finishing at 75 is, four minutes after the deadline.
       commits: [{ oid: 'cccc', committedDate: at(49), statuses: [], suites: [suite(50, 'github-actions', run('CI', 55, 95)), suite(61, 'coderabbitai', run('CodeRabbit', 61, 75))] }],
       comments: [said('reviewer', 60, '@codex review'), said('reviewer', 61, '@coderabbitai review'), said('coderabbitai', 62, 'Walkthrough: one file changed.')],
@@ -161,7 +163,7 @@ function hosted(failing?: number) {
   const github = { prTimeline: async (repository: string, number: number) => { calls.push(`${repository}#${number}`); if (number === failing) throw new Error('GitHub read returned HTTP 502'); return prs[number]; } };
   const job = { id: 'job-1', threadId: 'job', createdAt: at(1), completedAt: at(90), prUrls: ['https://github.com/fixture/repo/pull/7'] } as Job;
   const report = { prUrls: ['https://github.com/fixture/repo/pull/7'], supersededBy: 'https://github.com/Fixture/Repo/pull/9' };
-  return { collect: () => collectHosted(github, job, report), calls };
+  return { collect: () => collectHosted(github, job, report), calls, prs };
 }
 const hostedRow = (i: HostedInterval) => [i.kind, i.label, i.sha, i.start.slice(11, 16), i.end.slice(11, 16), i.conclusion ?? i.outcome ?? ''];
 
@@ -177,6 +179,32 @@ test('collectHosted times each check run and its queue on every head, leaving re
   ]);
   assert.deepEqual(errors, []);
   assert.deepEqual(f.calls, ['fixture/repo#7', 'fixture/repo#9'], 'each PR is read once');
+});
+
+test('collectHosted keeps merge queue attempts separate and uses the head at each enqueue', async () => {
+  const { prs, collect } = hosted();
+  prs[7].timelineItems = [
+    { __typename: 'AddedToMergeQueueEvent', createdAt: at(0) },
+    { __typename: 'RemovedFromMergeQueueEvent', createdAt: at(31), reason: 'Checks failed' },
+    { __typename: 'AddedToMergeQueueEvent', createdAt: at(42) },
+    { __typename: 'MergedEvent', createdAt: at(52) },
+  ];
+  const { intervals } = await collect();
+  assert.deepEqual(intervals.filter(i => i.kind === 'merge-queue').map(hostedRow), [
+    ['merge-queue', 'Merge queue', 'aaaa', '10:01', '10:31', 'Checks failed'],
+    ['merge-queue', 'Merge queue', 'bbbb', '10:42', '10:52', 'MERGED'],
+  ]);
+});
+
+test('collectHosted clips a still queued PR independently of another PR that merged', async () => {
+  const { prs, collect } = hosted();
+  prs[7].timelineItems = [{ __typename: 'AddedToMergeQueueEvent', createdAt: at(60) }];
+  prs[9].timelineItems.unshift({ __typename: 'AddedToMergeQueueEvent', createdAt: at(48) });
+  const { intervals } = await collect();
+  assert.deepEqual(intervals.filter(i => i.kind === 'merge-queue').map(hostedRow), [
+    ['merge-queue', 'Merge queue', 'unknown', '10:48', '11:29', 'MERGED'],
+    ['merge-queue', 'Merge queue', 'dddd', '11:00', '11:30', ''],
+  ]);
 });
 
 test('collectHosted spans each review request on its head to its answer before the ten-minute deadline, or to the deadline', async () => {

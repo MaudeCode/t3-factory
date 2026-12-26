@@ -53,17 +53,24 @@ const comment = z.object({ author, createdAt: z.string(), body: z.string() });
 const review = z.object({ author, submittedAt: z.string().nullable(), body: z.string(), commit: z.object({ oid: z.string() }).nullable() });
 // Codex answers a clean review with a PR-body thumbs-up alone.
 const reaction = z.object({ user: author, createdAt: z.string() }).transform(({ user, createdAt }) => ({ author: user, createdAt }));
+const queueEvent = z.discriminatedUnion('__typename', [
+  z.object({ __typename: z.literal('AddedToMergeQueueEvent'), createdAt: z.iso.datetime() }),
+  z.object({ __typename: z.literal('RemovedFromMergeQueueEvent'), createdAt: z.iso.datetime(), reason: z.string().nullable() }),
+  z.object({ __typename: z.literal('MergedEvent'), createdAt: z.iso.datetime() }),
+]);
 const connection = <T extends z.ZodType>(node: T) => z.object({ nodes: z.array(node), pageInfo }).optional();
 const timelineSchema = z.object({ repository: z.object({ pullRequest: z.object({
-  commits: connection(z.object({ commit: commitSchema })), comments: connection(comment), reviews: connection(review), reactions: connection(reaction),
+  commits: connection(z.object({ commit: commitSchema })), comments: connection(comment), reviews: connection(review), reactions: connection(reaction), timelineItems: connection(queueEvent),
 }).nullable() }).nullable() });
-const TIMELINE_CONNECTIONS = ['commits', 'comments', 'reviews', 'reactions'] as const;
+const TIMELINE_CONNECTIONS = ['commits', 'comments', 'reviews', 'reactions', 'timelineItems'] as const;
 // Each connection pages on its own cursor and drops out of the query once read. Nested sizes keep one page under GitHub's node limit.
-const timelineQuery = 'query($owner:String!,$repo:String!,$number:Int!,$commits:String,$comments:String,$reviews:String,$reactions:String,$commitsPage:Boolean!,$commentsPage:Boolean!,$reviewsPage:Boolean!,$reactionsPage:Boolean!){repository(owner:$owner,name:$repo){pullRequest(number:$number){'
+const timelineQuery = 'query($owner:String!,$repo:String!,$number:Int!,$commits:String,$comments:String,$reviews:String,$reactions:String,$timelineItems:String,$commitsPage:Boolean!,$commentsPage:Boolean!,$reviewsPage:Boolean!,$reactionsPage:Boolean!,$timelineItemsPage:Boolean!){repository(owner:$owner,name:$repo){pullRequest(number:$number){'
   + 'commits(first:30,after:$commits)@include(if:$commitsPage){nodes{commit{oid committedDate checkSuites(first:20){nodes{createdAt app{slug}checkRuns(first:50){nodes{name startedAt completedAt conclusion}pageInfo{hasNextPage}}}pageInfo{hasNextPage}}status{contexts{context state createdAt}}}}pageInfo{hasNextPage endCursor}}'
   + 'comments(first:100,after:$comments)@include(if:$commentsPage){nodes{author{login}createdAt body}pageInfo{hasNextPage endCursor}}'
   + 'reviews(first:100,after:$reviews)@include(if:$reviewsPage){nodes{author{login}submittedAt body commit{oid}}pageInfo{hasNextPage endCursor}}'
-  + 'reactions(first:100,content:THUMBS_UP,after:$reactions)@include(if:$reactionsPage){nodes{user{login}createdAt}pageInfo{hasNextPage endCursor}}}}}';
+  + 'reactions(first:100,content:THUMBS_UP,after:$reactions)@include(if:$reactionsPage){nodes{user{login}createdAt}pageInfo{hasNextPage endCursor}}'
+  + 'timelineItems(first:100,after:$timelineItems,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT,MERGED_EVENT])@include(if:$timelineItemsPage){'
+  + 'nodes{__typename ...on AddedToMergeQueueEvent{createdAt} ...on RemovedFromMergeQueueEvent{createdAt reason} ...on MergedEvent{createdAt}}pageInfo{hasNextPage endCursor}}}}}';
 const TIMELINE_LIMIT = 1000;
 
 export interface PrTimeline {
@@ -71,6 +78,7 @@ export interface PrTimeline {
   comments: z.infer<typeof comment>[];
   reviews: z.infer<typeof review>[];
   reactions: z.infer<typeof reaction>[];
+  timelineItems: z.infer<typeof queueEvent>[];
 }
 
 /** `https://github.com/owner/repo/pull/12` as a lowercased repository and number; anything else is undefined. */
@@ -157,10 +165,10 @@ export class GitHub {
     }, 'pull request check', signal, { number });
     return { checks: changed ? [] : checks, ready: Date.parse(readyAt ?? '') || 0 };
   }
-  /** A pull request's commits with their check runs and timestamped statuses, its top-level comments, reviews and thumbs-up reactions, every page. */
+  /** A pull request's commits with their check runs and timestamped statuses, its top-level comments, reviews, thumbs-up reactions and merge queue events, every page. */
   async prTimeline(repository: string, number: number, signal = readContext()?.signal): Promise<PrTimeline> {
     const { owner, repo, stop } = this.read(repository, signal);
-    const result: PrTimeline = { commits: [], comments: [], reviews: [], reactions: [] }, seen = new Set<string>();
+    const result: PrTimeline = { commits: [], comments: [], reviews: [], reactions: [], timelineItems: [] }, seen = new Set<string>();
     // A cursor is null before the first page and false once its connection is read.
     const cursors = Object.fromEntries(TIMELINE_CONNECTIONS.map(key => [key, null])) as Record<typeof TIMELINE_CONNECTIONS[number], string | null | false>;
     while (TIMELINE_CONNECTIONS.some(key => cursors[key] !== false)) {
@@ -174,6 +182,7 @@ export class GitHub {
         result.commits.push({ oid: commit.oid, committedDate: commit.committedDate, statuses: commit.status?.contexts ?? [], suites: (commit.checkSuites?.nodes ?? []).map(suite => ({ createdAt: suite.createdAt, app: suite.app?.slug ?? null, runs: suite.checkRuns?.nodes ?? [] })) });
       }
       result.comments.push(...pr.comments?.nodes ?? []); result.reviews.push(...pr.reviews?.nodes ?? []); result.reactions.push(...pr.reactions?.nodes ?? []);
+      result.timelineItems.push(...pr.timelineItems?.nodes ?? []);
       for (const key of pending) {
         const page = pr[key]!;
         if (result[key].length > TIMELINE_LIMIT) throw new Error('GitHub pull request timeline exceeds its verified limit');
@@ -183,6 +192,7 @@ export class GitHub {
         seen.add(`${key}:${next}`); cursors[key] = next;
       }
     }
+    result.timelineItems.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
     return result;
   }
 }
