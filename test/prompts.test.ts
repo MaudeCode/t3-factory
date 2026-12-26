@@ -40,6 +40,9 @@ test('ticket dispatch supplies the current skill and leaves merge policy to that
       assert.doesNotMatch(prompt, /Only approved=true|normal structured user merge prompt|safe merged-work cleanup/);
       assert.match(prompt, /human-only gates still require user input/);
       assert.match(prompt, /reuse them; do not create another worktree/);
+      assert.match(prompt, /rebase once onto origin\/main immediately before final focused validation and merge-queue entry/i);
+      assert.match(prompt, /rebase earlier only if a conflict blocks review or merge/i);
+      assert.match(prompt, /avoid repeated rebases and full local test runs during draft review/i);
       assert.match(prompt, /no change is needed.*record the evidence on the ticket.*close it in a configured final status.*verify that closure.*clean with no commits.*"no-work" with "prUrls":\[\]/);
       assert.match(prompt, /A held, unverified or not-ready ticket remains unfinished: keep this job awaiting-human/);
       assert.match(prompt, /Never report complete based merely on finishing a turn or opening a PR/);

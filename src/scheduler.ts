@@ -1,17 +1,17 @@
 import { createHash, randomUUID, randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { githubRepoPattern, PROVIDERS, ticketKeyPattern, formatBytes } from '../web/lib/format.js';
 import { authHeld } from './provider-auth.ts';
 import { SUPPORTED_DRIVERS, providerKey, providerMeta, loadConfig, type Config, type OverrideLimits, type DispatchProvider, type ProviderConfigKey, type Project } from './config.ts';
 import { setGitHubClient, openPullRequests, repositoryRefs, ticketArtifacts, branchConflict } from './git-verify.ts';
 import type { GitHub } from './github-client.ts';
 import { dropAnswersHeldAgain, holdAnswerSchema, answerByRequest, clearHold, answerFor, dropAnswer, type HoldAnswer } from './hold-answer.ts';
-import { inventory, upNext, taskOwners, personalActivity, idleBlocked, preparedInventory, dependencyRules, epicHold, type QueueRead, type Skipped, type Queue } from './inventory.ts';
+import { inventory, upNext, taskOwners, personalActivity, idleBlocked, preparedInventory, dependencyRules, epicHold, cachedRead, readLimiter, type QueueRead, type Skipped, type Queue } from './inventory.ts';
 import { log, safeError } from './log.ts';
 import { readModelQuota, modelQuota, readModelQuotas, liveModelQuota } from './models.ts';
 import { refreshEpics, skips, queuedPlan, cancelPlan, limitHold, taskReader, setNote, decisionHold, createPlanRunner } from './plans.ts';
-import { automationHold, acceptsDifficulty, selectTicket, selectAssignment, taskHold, taskDifficulty, threadsReferencingTicket, branchKind, type Candidate } from './policy.ts';
+import { automationHold, acceptsDifficulty, selectTicket, selectAssignment, sourcePaths, taskHold, taskDifficulty, threadsReferencingTicket, branchKind, type Candidate } from './policy.ts';
 import { promptFor } from './prompts.ts';
 import { readContext, readAll, backgroundRead, backgroundCheckpoint, independentOperation } from './read-context.ts';
 import { waitingOnChecks, unconfirmedLaunchDismissed, lateLaunchHasWork, reconcile } from './reconcile.ts';
@@ -23,7 +23,7 @@ import { openTracker } from './trackers.ts';
 import { feedbackTarget } from './triage-feedback.ts';
 import { triageDoctor } from './triage.ts';
 import { pendingReviews, pendingRepairs, releaseState, repairState, type PendingReview } from './watches.ts';
-import { availableBytes } from './workspace.ts';
+import { availableBytes, git } from './workspace.ts';
 
 export { readAll } from './read-context.ts';
 export { log, safeError } from './log.ts';
@@ -78,6 +78,58 @@ function threadsById(threads: readonly RuntimeRun[]) {
   const byId = new Map<string, RuntimeRun>();
   for (const thread of threads) if (!byId.has(thread.id)) byId.set(thread.id, thread);
   return byId;
+}
+
+// A bare name can refer to a nested file. Two qualified paths must match in full.
+function pathIndex(key: string, projectId: string, paths: string[]) {
+  const byName = new Map<string, Set<string>>();
+  for (const path of paths) {
+    const name = basename(path);
+    if (!byName.has(name)) byName.set(name, new Set());
+    byName.get(name)!.add(path);
+  }
+  return { key, projectId, byName };
+}
+
+// Share bounded reads across all candidates in a pass. A missing checkout or base ref still
+// leaves the ticket's own paths, including while a worker is starting up.
+function overlapGuard(c: Config, tracker: Tracker) {
+  const cache = new Map<string, Promise<ReturnType<typeof pathIndex>>>(), limit = readLimiter();
+  const skipped: { key: string; reason: string; activeTicket: string; paths: string[] }[] = [];
+  const read = async (jobs: Job[], runs: readonly RuntimeRun[], projects: Set<string>) => {
+    const byThread = threadsById(runs);
+    const active = jobs.filter(job => !finished(job) && projects.has(job.projectId));
+    return new Map(await readAll(active.map(async job => {
+      const tree = byThread.get(job.threadId)?.worktreePath ?? job.thread?.worktreePath;
+      const index = await cachedRead(cache, JSON.stringify([job.id, tree]), () => limit(async () => {
+        const project = c.projects.find(p => p.trackerProjectId === job.projectId)!;
+        const [ticket, diff] = await readAll([
+          job.taskId ? tracker.task(job.taskId, job.projectId, true).catch(() => undefined) : undefined,
+          tree ? git(tree, ['diff', '--no-ext-diff', '--name-only', '-z', `origin/${project.baseBranch}...HEAD`, '--']).catch(() => '') : '',
+        ]);
+        return pathIndex(jobLabel(job), job.projectId, [...sourcePaths(ticket ?? { title: job.title ?? '' }), ...diff.split('\0').filter(Boolean)]);
+      }));
+      return [job.id, index] as const;
+    })));
+  };
+  const defer = (ticket: Candidate, work: Iterable<ReturnType<typeof pathIndex>>) => {
+    if (!ticket.paths?.length) return;
+    for (const active of work) {
+      if (active.projectId !== ticket.projectId || active.key === ticket.key) continue;
+      const shared = new Set<string>();
+      for (const path of ticket.paths) {
+        const name = basename(path), matches = active.byName.get(name);
+        if (!matches) continue;
+        if (path === name) for (const match of matches) shared.add(match);
+        else if (matches.has(path) || matches.has(name)) shared.add(path);
+      }
+      if (!shared.size) continue;
+      const conflict = { key: ticket.key, reason: 'overlapping-active-work', activeTicket: active.key, paths: [...shared].sort() };
+      skipped.push(conflict);
+      return conflict;
+    }
+  };
+  return { read, defer, skipped };
 }
 
 function waitingGate(c: Config, jobs: Job[], threads: readonly RuntimeRun[]) {
@@ -410,28 +462,38 @@ async function cycleNow(c: Config, store: Store, options: CycleOptions, clients:
       ...options.manual || (!reviewsOn && !options.doctor) ? [] : await pendingReviews(c, store, store.jobSummaries('upstream'), Date.now(), refreshSources),
     ];
     if (options.upstream && !reviews.length) return decision('upstream-not-due', { message: 'This repository has no review due. Refresh its status before trying again.' });
-    const candidates = ticketsOn ? [...queue.ready] : [];
+    let candidates = ticketsOn ? [...queue.ready] : [];
     if (options.manual && options.ticket && candidates.some(ticket => store.isLocked(`ticket:${ticket.id}`))) return decision('ticket-preparing', { ticket: options.ticket, message: 'Another request is already preparing this ticket.' });
-    const skipped = [...queue.skipped];
+    const skipped = queue.skipped;
+    const guard = !options.manual && candidates.length && readyModels.length ? overlapGuard(c, tracker) : undefined;
+    const projects = new Set(guard ? candidates.filter(t => t.paths?.length).map(t => t.projectId) : []);
+    const occupied = guard && projects.size ? [...(await backgroundRead(() => guard.read(store.activeJobs(), shell.runs, projects))).values()] : [];
     const results: Record<string, any>[] = [];
     const claimedProjects = new Set<string>();
     const planned = new Map<string, number>();
     let planningLastProject = store.get('lastProject');
     // Dry runs record nothing, so their would-be runs count against label limits here.
-    const started: Pick<Job, 'state' | 'threadId' | 'projectId' | 'labels'>[] = [];
+    const started = new Map<Candidate, Pick<Job, 'state' | 'threadId' | 'projectId' | 'labels'> & { index: ReturnType<typeof pathIndex> }>();
     const labelAvailability = () => {
       if (skip.has('labels')) return (_ticket: Candidate) => true;
-      const full = labelCapacity(c, [...store.activeJobs(), ...preparingLabels(store), ...started], shell.runs);
+      const full = labelCapacity(c, [...store.activeJobs(), ...preparingLabels(store), ...started.values()], shell.runs);
       return (ticket: Candidate) => !full(ticket);
     };
     // CLI callers hold Store.claim across this entire pass; each durable task claim precedes its RPC.
     const free = (m: { driver: string }) => !busy.has(m.driver);
     const launches: Promise<Decision>[] = [];
+    const pick = (models: typeof readyModels, unavailable: Set<string>) => {
+      if (guard && (occupied.length || started.size)) {
+        const work = [...occupied, ...Array.from(started.values(), row => row.index)];
+        candidates = candidates.filter(ticket => !guard.defer(ticket, work));
+      }
+      const labelOpen = labelAvailability();
+      return selectAssignment(candidates.filter(ticket => labelOpen(ticket) && !store.isLocked(`ticket:${ticket.id}`)), models, unavailable, planningLastProject, c.projects.filter(p => p.enabled).map(p => p.trackerProjectId));
+    };
     while (readyModels.some(free) || (reviews.length && idleModels.some(free))) {
       if (options.manual) await backgroundCheckpoint();
-      const labelOpen = labelAvailability();
       const review = reviews[0];
-      const assignment = review ? undefined : selectAssignment(candidates.filter(ticket => labelOpen(ticket) && !store.isLocked(`ticket:${ticket.id}`)), readyModels, busy, planningLastProject, c.projects.filter(p => p.enabled).map(p => p.trackerProjectId));
+      let assignment = review ? undefined : pick(readyModels, busy);
       const discovery = ticketsOn && !review && !options.manual && !queue.ready.length && !skipped.some(needsDifficulty);
       const selected = assignment ?? (review ? readyModels.find(free) ?? idleModels.find(free) : discovery ? readyModels.find(free) : undefined);
       if (!selected) break;
@@ -443,10 +505,10 @@ async function cycleNow(c: Config, store: Store, options: CycleOptions, clients:
         claimedProjects.add(target.trackerProjectId);
       }
       const stream = streams.find(s => s.driver === selected.driver)!;
-      const scoped: Queue = { ready: assignment ? queue.ready.filter(t => t.id === assignment.ticket.id) : [], skipped: queue.skipped, selected: undefined };
       const attempt = async (): Promise<Decision> => {
+        const scoped: Queue = { ready: assignment ? [assignment.ticket] : [], skipped: queue.skipped, selected: undefined };
         try {
-          const result = await dispatchOne(c, store, { ...options, doctor: false, dryRun: options.dryRun || options.doctor, auto: true, model: selected.preset.id, ticket: assignment?.ticket.key }, { driver: selected.driver, instanceDrivers: instances, skipProjects, inspect: options.doctor, review, shell, queue: scoped, runtime, tracker, currentConfig: clients.currentConfig, unnamed: !options.ticket }, clients);
+          const result = await dispatchOne(c, store, { ...options, doctor: false, dryRun: options.dryRun || options.doctor, auto: true, model: selected.preset.id, ticket: assignment?.ticket.key }, { driver: selected.driver, instanceDrivers: instances, skipProjects, inspect: options.doctor, review, shell, guard, queue: scoped, runtime, tracker, currentConfig: clients.currentConfig, unnamed: !options.ticket }, clients);
           stream.reason = result.reason;
           if ('quota' in result) stream.quota = result.quota as typeof stream.quota;
           if (result.reason === 'dispatched' || result.reason === 'would-dispatch') (result.reason === 'dispatched' ? stream.active : stream.planned).push(assignment?.ticket.key ?? jobLabel({ ticketKey: review?.reconcile?.ticketKey ?? null, upstream: review?.upstream, repair: review?.repair }));
@@ -462,29 +524,45 @@ async function cycleNow(c: Config, store: Store, options: CycleOptions, clients:
           return { reason: 'error', at: new Date().toISOString(), driver: selected.driver, message: stream.reason };
         }
       };
+      const reserve = (ticket: Candidate) => {
+        started.set(ticket, { state: 'running', threadId: '', projectId: ticket.projectId, labels: (ticket.labels ?? []).map(label => label.name),
+          index: pathIndex(ticket.key, ticket.projectId, ticket.paths ?? []) });
+        planningLastProject = ticket.projectId;
+        candidates.splice(candidates.indexOf(ticket), 1);
+      };
       const execute = () => {
-        const run = () => assignment ? store.exclusive([`ticket:${assignment.ticket.id}`], attempt) : attempt();
+        const run = async () => {
+          if (!assignment) return attempt();
+          for (;;) {
+            const result = await store.exclusive([`ticket:${assignment.ticket.id}`], attempt);
+            // A prepared row may predate a path edit or a reservation in another provider lane.
+            if (result.reason !== 'overlapping-active-work') return result;
+            started.delete(assignment.ticket);
+            assignment = pick([selected], new Set());
+            if (!assignment) return result;
+            reserve(assignment.ticket);
+          }
+        };
         return options.manual ? run() : independentOperation(run);
       };
       if (options.manual) {
         const result = await execute(); results.push(result);
         if (result.reason === 'dispatched' || result.reason === 'would-dispatch') return result;
-        if (assignment && selectionChanged(result.reason)) candidates.splice(candidates.findIndex(ticket => ticket.id === assignment.ticket.id), 1);
+        if (assignment && selectionChanged(result.reason)) candidates.splice(candidates.indexOf(assignment.ticket), 1);
         continue;
       } else {
         // Plan the bounded batch without yielding; durable admissions still recheck every shared limit.
         planned.set(selected.driver, (planned.get(selected.driver) ?? 0) + 1);
-        if (assignment) started.push({ state: 'running', threadId: '', projectId: assignment.ticket.projectId, labels: (assignment.ticket.labels ?? []).map(label => label.name) });
+        if (assignment) reserve(assignment.ticket);
         for (const driver of busyProviders(jobs, shell.runs, instances, c.monitoringTimeoutMinutes, c.concurrency, planned)) busy.add(driver);
         launches.push(execute());
       }
       if (review) reviews.shift();
-      if (assignment) planningLastProject = assignment.ticket.projectId;
-      if (assignment) candidates.splice(candidates.findIndex(ticket => ticket.id === assignment.ticket.id), 1);
     }
     results.push(...await readAll(launches));
     const labelOpen = labelAvailability();
-    for (const stream of streams) if (stream.reason === 'ready') stream.reason = candidates.length && !candidates.some(labelOpen) ? 'label-limit' : queue.ready.length ? 'difficulty-limit' : skipped.some(needsDifficulty) ? 'needs-classification' : 'no-eligible-ticket';
+    const allDeferred = guard?.skipped.length === queue.ready.length && queue.ready.length > 0;
+    for (const stream of streams) if (stream.reason === 'ready') stream.reason = allDeferred ? 'overlapping-active-work' : candidates.length && !candidates.some(labelOpen) ? 'label-limit' : queue.ready.length ? 'difficulty-limit' : skipped.some(needsDifficulty) ? 'needs-classification' : 'no-eligible-ticket';
     const reason = options.doctor ? 'doctor' : results.some(r => r.reason === 'dispatched') ? 'dispatched'
       : results.some(r => r.reason === 'would-dispatch') ? 'would-dispatch'
       : options.upstream || options.reconcile ? results.at(-1)?.reason ?? 'no-eligible-model' : options.manual ? candidates.length && !candidates.some(labelOpen) ? 'label-limit' : 'no-eligible-ticket' : !ticketsOn ? results.at(-1)?.reason ?? 'disabled' : streams.every(s => s.reason === 'provider-running') ? 'autonomous-job-running' : 'watching-streams';
@@ -494,7 +572,7 @@ async function cycleNow(c: Config, store: Store, options: CycleOptions, clients:
     if (options.manual && (queue.ready.length || options.reconcile) && !readyModels.length && !results.length) return decision('no-ready-model', { streams, eligible: queue.ready.length, message: 'No configured model is ready. ' + streams.flatMap(stream => stream.models.length ? stream.models.map(model => `${model.name}: ${model.reason}`) : [`${stream.provider}: ${stream.reason === 'provider-disabled' ? 'provider limit is Off' : stream.reason === 'provider-running' ? 'provider limit is full' : 'no automatic model configured'}`]).join('; ') });
     // A named review or reconcile ends on its own attempt, so its refusal keeps that attempt's explanation.
     const named = (options.upstream || options.reconcile) && results.at(-1)?.message ? { message: results.at(-1)!.message } : {};
-    return decision(reason, { streams, dispatches: results, skipped, eligible: queue.ready.length, ...named, ...triageSandbox ? { triageSandbox } : {} });
+    return decision(reason, { streams, dispatches: results, skipped: [...skipped, ...guard?.skipped ?? []], eligible: queue.ready.length, ...named, ...triageSandbox ? { triageSandbox } : {} });
   } finally { if (ownsTracker) await tracker.close(); }
 }
 
@@ -524,7 +602,7 @@ function threadGroup(project: Pick<Project, 'name' | 'trackerProjectId'>, epic?:
     : { id: id(`project:${project.trackerProjectId}`), name: project.name.slice(0, 80).trim() };
 }
 
-async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?: { driver: string; instanceDrivers: Map<string, string>; skipProjects: Set<string>; inspect?: boolean; review?: PendingReview; shell?: RuntimeSnapshot; queue?: Queue; runtime?: Runtime; tracker?: Tracker; currentConfig?: () => Config; unnamed?: boolean }, clients: Clients = {}, activePlanId?: string, previewPlan?: { epic: boolean; jobs: Parameters<typeof fullLabel>[1] }): Promise<Decision> {
+async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?: { driver: string; instanceDrivers: Map<string, string>; skipProjects: Set<string>; inspect?: boolean; review?: PendingReview; shell?: RuntimeSnapshot; guard?: ReturnType<typeof overlapGuard>; queue?: Queue; runtime?: Runtime; tracker?: Tracker; currentConfig?: () => Config; unnamed?: boolean }, clients: Clients = {}, activePlanId?: string, previewPlan?: { epic: boolean; jobs: Parameters<typeof fullLabel>[1] }): Promise<Decision> {
   const preview = options.manual && options.dryRun;
   const recordDecision = clients.decide ?? store.decisionRecorder({ workKind: clients.workKind ?? 'tickets', providerDriver: clients.providerDriver, manual: options.manual && !options.continuation });
   const preset = options.model && options.model !== 'auto' ? c.models.find(p => p.id === options.model) : undefined;
@@ -648,7 +726,7 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
       // The ticket this run can deliver. People may follow it through a report linked to it or to a ticket merged into it.
       const subjectId = queue.selected?.id ?? review?.reconcile?.taskId;
       // Each final phase owns fresh snapshots; only independent reads overlap. Artifact cache writes stay after the reads.
-      let { fresh, currentQuota, checked, currentActivity, artifacts, space, followed } = await backgroundRead(async () => {
+      let { fresh, currentQuota, checked, currentActivity, artifacts, space, followed, paths, work } = await backgroundRead(async () => {
         const [fresh, currentQuota, checked, space, followed] = await readAll([
           runtime.snapshot(false, true),
           readSelectedQuota(true),
@@ -669,11 +747,13 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
           subjectId ? feedbackTarget(store, tracker, project!.trackerProjectId, subjectId) : Promise.resolve(false),
         ]);
         const owners = store.activeJobs();
-        const [artifacts, currentActivity] = await readAll([
+        const paths = checked && plan?.guard ? sourcePaths(checked.task) : [];
+        const [artifacts, currentActivity, work] = await readAll([
           checked && queue.selected ? ticketArtifacts(project!, queue.selected.key, checked.task.id, fresh.runs, owners, store, Promise.resolve(checked.prs), !preview) : Promise.resolve(undefined),
           readActivity(fresh.runs, owners),
+          paths.length ? plan?.guard?.read(owners, fresh.runs, new Set([project!.trackerProjectId])) : undefined,
         ]);
-        return { fresh, currentQuota, checked, artifacts, currentActivity, space, followed };
+        return { fresh, currentQuota, checked, artifacts, currentActivity, space, followed, paths, work };
       });
       const currentJobs = review?.upstream ? store.jobSummaries('capacity', 'upstream')
         : review?.repair ? store.jobSummaries('capacity', 'repair') : store.jobSummaries('capacity');
@@ -700,6 +780,9 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
         if (!predatesReservation || !isDeepStrictEqual(streamingQuota, runtime.peekProvider?.(preset.model.instanceId))) continue;
       }
       const selected = queue.selected, selectionProject = project;
+      // A different provider or a manual launch may have reserved work during the reads.
+      const active = work && currentJobs.filter(job => !finished(job) && job.projectId === selectionProject.trackerProjectId);
+      if (work && active?.some(job => !work.has(job.id))) continue;
       const refusal = selected && (() => {
         const readinessOk = checked?.task.readiness?.ready === true
           || (planDismissed.size > 0 && !!checked?.task.readiness?.reasons.length && checked.task.readiness.reasons.every(r => r.code === 'dependency' && !!r.ticketId && planDismissed.has(r.ticketId)));
@@ -714,6 +797,10 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
         if (blockers === 'cycle' || blockers.length || children.length) return { reason: 'ticket-changed-before-dispatch', message: 'The ticket gained a blocker or an unfinished child.' };
         if (!artifacts || artifacts.openPR || branchConflict(key, checked.refs, artifacts.branches) || currentJobs.some(job => job.taskId === task.id && !['complete', 'dismissed'].includes(job.state)) || threadsReferencingTicket(fresh.runs, selectionProject.runtimeProjectId, key).some(thread => !artifacts.inactiveThreads.has(thread.id))) return { reason: 'ticket-order-or-eligibility-changed' };
         if (tracker.realtime && (!tracker.projectSynchronized!(selectionProject.trackerProjectId) || !tracker.unchanged!(trackerRevision!, checked.projects, checked.tickets))) return { reason: 'ticket-changed-before-dispatch', message: 'Kanvil changed or disconnected during final validation.' };
+        if (active && work) {
+          const conflict = plan?.guard?.defer({ ...selected, paths }, active.map(job => work.get(job.id)!));
+          if (conflict) return conflict;
+        }
         const labelJobs = previewPlan ? [...currentJobs, ...previewPlan.jobs] : currentJobs;
         const full = labelGated && fullLabel(c, labelJobs, fresh.runs, { ...selected, labels: checked.labels });
         if (full) return { reason: 'label-limit', slot: full, message: `Waiting for a free ${full} slot` };

@@ -3,7 +3,7 @@ import { isHoldCode, optionValues, DIFFICULTIES, type HoldCode } from '../web/li
 import { SUPPORTED_DRIVERS, type Config, type Project } from './config.ts';
 import { openPullRequests, repositoryRefs, ticketArtifacts, conflictingRefs } from './git-verify.ts';
 import type { Outcome } from './log.ts';
-import { taskHold, withoutHold, taskDifficulty, ticketLabelRank, compareTicketPriority, threadsReferencingTicket, selectTicket, queueOrder, acceptsDifficulty, type Hold, type Candidate, type TicketPriority } from './policy.ts';
+import { sourcePaths, taskHold, withoutHold, taskDifficulty, ticketLabelRank, compareTicketPriority, threadsReferencingTicket, selectTicket, queueOrder, acceptsDifficulty, type Hold, type Candidate, type TicketPriority } from './policy.ts';
 import { backgroundRead, readAll, backgroundCheckpoint } from './read-context.ts';
 import { DEFAULT_MONITORING_TIMEOUT_MINUTES, type Runtime, type RuntimeRun } from './runtime.ts';
 import { planTickets, type Store, type Job, type TicketLaunchBlock } from './store.ts';
@@ -274,7 +274,7 @@ export async function inventory(c: Config, tracker: Tracker, threads: readonly R
     if (blockers === 'cycle' || blockers.length) held = { code: 'blocked', reason: 'Ticket or ancestor has an unfinished blocker or relation cycle' };
     const children = nativeLeaf(t) ? [] : await openChildren(t.id);
     if (children.length) { held = { code: 'umbrella', reason: 'Umbrella has unfinished children; select leaves instead' }; blockedBy.push(...children); }
-    const candidate = async (): Promise<Candidate> => ({ id: t.id, projectId: t.projectId, key, title: t.title, createdAt: t.createdAt, difficulty, automationReady: t.automationReady, labels: t.labels ?? [], epicId: t.epicId ?? null, ...await inheritedPriority(t, p) });
+    const candidate = async (): Promise<Candidate> => ({ id: t.id, projectId: t.projectId, key, title: t.title, paths: sourcePaths(t), createdAt: t.createdAt, difficulty, automationReady: t.automationReady, labels: t.labels ?? [], epicId: t.epicId ?? null, ...await inheritedPriority(t, p) });
     // A blocked ticket keeps what the queue needs to place it behind its blockers.
     if (held && blockedBy.length) return { key, id: t.id, ...held, blockedBy, ticket: await candidate() };
     if (held) return { key, id: t.id, ...held };
@@ -318,7 +318,7 @@ export function preparedInventory(c: Config, store: Store, jobs = store.activeJo
   try { value = JSON.parse(store.get('upNext') ?? 'null'); } catch { return; }
   const rows = z.object({ tickets: z.array(z.unknown()), held: z.array(z.object({ key: z.string(), code: z.custom<HoldCode>(isHoldCode), reason: z.string() })) }).safeParse(value);
   if (!rows.success) return;
-  const rowSchema = z.object({ id: z.string(), key: z.string(), projectId: z.string(), title: z.string(), priority: z.string(), createdAt: z.string(), difficulty: z.enum(optionValues(DIFFICULTIES)), automationReady: z.literal(true), labelRank: z.number().nullable().optional(), labels: z.array(z.string()), after: z.array(z.string()) });
+  const rowSchema = z.object({ id: z.string(), key: z.string(), projectId: z.string(), title: z.string(), paths: z.array(z.string()), priority: z.string(), createdAt: z.string(), difficulty: z.enum(optionValues(DIFFICULTIES)), automationReady: z.literal(true), labelRank: z.number().nullable().optional(), labels: z.array(z.string()), after: z.array(z.string()) });
   const ready: Candidate[] = [], owned = taskOwners(jobs), running = runningPlanHold(store);
   for (const row of rows.data.tickets) {
     const parsed = rowSchema.safeParse(row);
@@ -349,7 +349,7 @@ function queueRows(c: Config, store: Store, queue: QueueRead, projects: Project[
   return {
     tickets: order.map(t => {
       const preset = c.models.find(m => m.automatic && acceptsDifficulty(m, t));
-      return { id: t.id, key: t.key, title: t.title ?? '', projectId: t.projectId, createdAt: t.createdAt, difficulty: t.difficulty, automationReady: t.automationReady, priority: t.priority, labels: (t.labels ?? []).map(l => l.name), labelRank: t.labelRank, after: t.after ?? [], epicId: t.epicId ?? null, model: preset?.name ?? null, modelId: preset?.id ?? null };
+      return { id: t.id, key: t.key, title: t.title ?? '', paths: t.paths, projectId: t.projectId, createdAt: t.createdAt, difficulty: t.difficulty, automationReady: t.automationReady, priority: t.priority, labels: (t.labels ?? []).map(l => l.name), labelRank: t.labelRank, after: t.after ?? [], epicId: t.epicId ?? null, model: preset?.name ?? null, modelId: preset?.id ?? null };
     }),
     held: queue.skipped.filter(s => !s.id || !projected.has(s.id) && !owned.has(s.id)).map(heldRow),
     onHold: (queue.onHold ?? []).map(heldRow),

@@ -11,7 +11,7 @@ const readinessSchema = z.object({ ready: z.boolean(), reasons: z.array(z.object
 /** A ticket as scheduling decides on it. A tracker without native readiness, claims or versions leaves those fields out. */
 export const ticketSchema = z.object({
   id: z.string(), projectId: z.string(), title: z.string(), number: z.number(), key: z.string().optional(),
-  description: z.string().nullable().optional(), priority: z.enum(optionValues(PRIORITIES)),
+  description: z.string().nullable().optional(), acceptanceCriteria: z.string().nullable().optional(), priority: z.enum(optionValues(PRIORITIES)),
   status: z.string(), createdAt: z.string(), labels: z.array(z.object({ name: z.string() }).passthrough()).optional(),
   difficulty: z.enum(optionValues(DIFFICULTIES)).nullable().optional(), automationReady: z.boolean().optional(),
   holdReason: z.string().nullable().optional(), archived: z.boolean().optional(), parentId: z.string().nullable().optional(),

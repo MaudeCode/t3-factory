@@ -72,7 +72,19 @@ export function ticketLabelRank(labels: { name: string }[], priorityLabels: stri
   const rank = priorityLabels.findIndex(tier => tier.some(name => labels.some(label => label.name === name)));
   return rank < 0 ? undefined : rank;
 }
-export interface Candidate { id: string; projectId: string; key: string; priority: string; createdAt: string; difficulty?: Difficulty; automationReady?: boolean; labelRank?: number; title?: string; labels?: { name: string }[]; epicId?: string | null }
+export interface Candidate { id: string; projectId: string; key: string; priority: string; createdAt: string; difficulty?: Difficulty; automationReady?: boolean; labelRank?: number; title?: string; paths?: string[]; labels?: { name: string }[]; epicId?: string | null }
+
+// Accept a bare filename or a repository-relative path, including Markdown and line references.
+// Match from a token boundary so URLs, absolute paths, globs and parent traversals cannot yield suffixes.
+const sourcePath = /(?:^|[\s`'"(<\[])(?:\.\/)?((?:[\w@.-]+\/)*[\w.-]+\.(?:swift|m?[jt]sx?|cjs|cts|yml|yaml|jsonc?|toml|rs|go|py|rb|sh|java|kt|kts|c|cc|cpp|h|hpp|m|mm|css|scss|html|vue|svelte|sql|xml|plist|xcodeproj|pbxproj))(?=$|[\s`'")>\],:;#]|\.(?:\s|$))/gim;
+export function sourcePaths(ticket: Pick<Ticket, 'title' | 'description' | 'acceptanceCriteria'>) {
+  const paths = new Set<string>();
+  for (const field of [ticket.title, ticket.description, ticket.acceptanceCriteria]) {
+    if (typeof field !== 'string') continue;
+    for (const [, path] of field.matchAll(sourcePath)) if (!path.split('/').includes('..')) paths.add(path);
+  }
+  return [...paths].sort();
+}
 export type TicketPriority = Pick<Candidate, 'priority' | 'labelRank'>;
 export function compareTicketPriority(a: TicketPriority, b: TicketPriority): number {
   const aRank = a.labelRank ?? Infinity, bRank = b.labelRank ?? Infinity;
