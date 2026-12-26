@@ -84,10 +84,34 @@ function statusCondition(table: string, action: string, section: string) {
 const bumpStatus = (section: string, where = '1') =>
   `INSERT INTO revisions SELECT '${section}', 1 WHERE ${where} ON CONFLICT(section) DO UPDATE SET n=n+1;`;
 
+const setupTimeoutMs = 60_000;
+const retryWait = new Int32Array(new SharedArrayBuffer(4));
+
+function enableWal(db: DatabaseSync) {
+  const deadline = performance.now() + setupTimeoutMs;
+  let remaining = setupTimeoutMs;
+  for (;;) {
+    db.exec(`PRAGMA busy_timeout=${remaining}`);
+    try {
+      db.exec('PRAGMA journal_mode=WAL');
+      return;
+    } catch (error) {
+      // Concurrent lock upgrades can return SQLITE_BUSY without invoking SQLite's busy handler.
+      if ((error as { errcode?: number })?.errcode !== 5) throw error;
+      const left = deadline - performance.now();
+      if (left <= 0) throw error;
+      Atomics.wait(retryWait, 0, 0, Math.min(10, left));
+      remaining = Math.floor(deadline - performance.now());
+      if (remaining <= 0) throw error;
+    }
+  }
+}
+
 export function initializeSchema(store: Pick<Store, 'db' | 'get' | 'set'>) {
   const { db } = store;
-  // Setup waits as long as a migration another process may be running; ordinary writes go back to 1 s at the end.
-  db.exec(`PRAGMA busy_timeout=60000; PRAGMA journal_mode=WAL;
+  enableWal(db);
+  // Migrations get the full timeout even after a retry. Ordinary writes go back to 1 s at the end.
+  db.exec(`PRAGMA busy_timeout=${setupTimeoutMs};
     CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, task_id TEXT UNIQUE, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS job_history(id TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS cleanup_actions(id TEXT PRIMARY KEY, data TEXT NOT NULL);

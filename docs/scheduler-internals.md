@@ -120,7 +120,9 @@ Event logs and error messages share credential redaction for API tokens, authori
 
 ## State store
 
-The state store installs SQLite's busy timeout before switching to WAL, and keeps it at the migrations' 60 seconds through the whole constructor, so a store opened while another process switches the journal or migrates waits for it; ordinary writes go back to one second afterwards. The concurrent migration case in `test/store.test.ts` starts with a rollback-journal database and checks that both stores open and leave one migrated result, and a second case holds the write lock for longer than a second while a store opens.
+SQLite can return `SQLITE_BUSY` immediately when two connections try to upgrade their locks to switch a rollback journal to WAL. The store waits briefly and retries only the journal switch. SQLite's busy timeout and these retries share a 60-second limit. Other errors propagate immediately. Migrations then get the full 60-second busy timeout, and ordinary writes return to one second.
+
+`test/store.test.ts` forces the lock collision during concurrent opens, checks that two workers leave one migrated result, and holds a migration lock beyond the ordinary write timeout.
 
 Opening a Store upgrades the job-source index trigger in a transaction. Saving a job after its kind or thread changes updates the indexed source used by Session tickets. The store test opens a database with the legacy trigger, and the workspace-cleanup fixture verifies that an ownership change during command stop records the specific refusal.
 

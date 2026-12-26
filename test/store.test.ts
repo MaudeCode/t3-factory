@@ -123,6 +123,33 @@ test('opening an old database moves each command beside its job once and records
   assert.deepEqual(snapshot(store), migrated, 'opening it again changes nothing');
 });
 
+test('both stores open when their switches to WAL collide', t => {
+  const dir = fixture(t);
+  oldDatabase(dir);
+  // Hold the writer reservation that the first opener needs to switch journals.
+  // Release it only when SQLite has actually refused the second opener's upgrade.
+  const { exec } = DatabaseSync.prototype;
+  let first: DatabaseSync | undefined;
+  const collision = t.mock.method(DatabaseSync.prototype, 'exec', function (this: DatabaseSync, sql: string) {
+    if (!first) {
+      first = this;
+      exec.call(first, 'BEGIN IMMEDIATE');
+      const second = new Store(dir);
+      t.after(() => second.close());
+      assert.equal(second.db.prepare('PRAGMA journal_mode').get()?.journal_mode, 'wal');
+    }
+    try { exec.call(this, sql); }
+    catch (error) {
+      collision.mock.restore();
+      exec.call(first, 'ROLLBACK');
+      throw error;
+    }
+  });
+  const store = new Store(dir);
+  t.after(() => store.close());
+  assert.equal(store.db.prepare('PRAGMA journal_mode').get()?.journal_mode, 'wal');
+});
+
 test('two stores opening an old database at once leave one migrated result', async t => {
   const dir = fixture(t);
   oldDatabase(dir);
