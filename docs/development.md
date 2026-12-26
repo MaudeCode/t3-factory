@@ -44,6 +44,8 @@ Tests use fixtures and temporary state. They cover quota policy, provider routin
 - `test/runtime-boundary.test.ts` checks for cycles of relative imports in `src/**/*.ts` and `web/**/*.js`, including re-exports and literal dynamic imports. Only the registry and adapter may import T3 protocol code.
 - `test/docs.test.ts` checks every relative link and heading anchor in the root and `docs/` Markdown files, and that `config.example.jsonc` shows every setting and stays valid.
 
+When two stores open a rollback-journal database together, SQLite can refuse a lock upgrade immediately. Forge retries the switch to WAL on `SQLITE_BUSY` for up to 60 seconds. The [state store](scheduler-internals.md#state-store) tests in `test/store.test.ts` force this collision with a real writer lock.
+
 ### Provider sign-in
 
 A failed turn without a current report can signal authentication loss before the turn-end grace expires. Reconciliation groups those failures by driver and instance. The first batch opens a durable hold and journals `provider.auth_expired` with the instance, affected jobs and a fixed summary. Raw provider errors stay out of the journal. Cowtail sends one `alert` per hold, with `cowtail.events.providerAuth` defaulting to `now`. See [phone notifications](operations.md#phone-notifications-through-cowtail).
