@@ -74,6 +74,8 @@ Use `run_timings` over stdio or with the HTTP `read` permission. For example, to
 
 `total` and `aggregate` cover every match before paging. Each aggregate row gives milliseconds and a fractional `share` of its own breakdown. `wallClock` sums [saved time reports](operations.md#time-reports) for the current completion. `phaseDurations` covers all matching runs, including time before the first mark (`pre-mark`) and repeated visits to a phase.
 
+Forge keeps phase timestamps when the journal rolls over and reads input requests and failed turns from durable milestone receipts. If the start of a run was already missing, `historyComplete` is false. The interval before the earliest surviving mark is `unknown` and the counts reflect available evidence. A run with incomplete history and no surviving marks matches neither value of `hasPhaseMarks`.
+
 Each row in `runs` includes the job and thread IDs, project name and ID, ticket key, kind, state, timestamps, elapsed milliseconds, PR URLs, failed turn and input request counts, ordered `phaseMarks`, `phaseDurationsMs` and `wallClock`. Without a current report, `hasTiming` is false and `wallClock` is empty. Set `includeActivity` to true to add overlapping activity totals and counts, or null when unavailable. The tool omits commands, phase keys, raw journal payloads and collector errors.
 
 ## PR watches and publication

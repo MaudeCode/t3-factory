@@ -96,6 +96,7 @@ function timingQueryFixture(t: test.TestContext) {
   const first = job('1'), second = job('2', { createdAt: at(5), state: 'dismissed', completedAt: null, dismissedAt: at(25) });
   store.save(first);
   store.archiveJob(second);
+  store.record('job.created', '', {}, second.id, second.createdAt);
   store.save(job('3', { createdAt: at(10), completedAt: null, state: 'waiting', projectId: 'other', kind: 'repair', ticketKey: null }));
   for (const [run, end, tests] of [[first, 30, 8], [second, 25, 2]] as const) {
     const report = buildTimeReport({ ...run, completedAt: at(end) }, [local('local-test', 10, 10 + tests)]);
@@ -120,7 +121,7 @@ test('run timing pages sum the full selection and return only safe timing and ph
   assert.equal(page.total, 2);
   assert.deepEqual(page.runs, [{
     jobId: '1', threadId: 'thread-1', projectId: 'p', project: 'Example', ticketKey: 'APP-1', kind: 'ticket', state: 'complete',
-    createdAt: at(0), completedAt: at(30), elapsedMs: min(30), prUrls: ['https://github.com/example/app/pull/1'], hasTiming: true, turnFailureCount: 1, needsInputCount: 1,
+    createdAt: at(0), completedAt: at(30), elapsedMs: min(30), prUrls: ['https://github.com/example/app/pull/1'], hasTiming: true, historyComplete: true, turnFailureCount: 1, needsInputCount: 1,
     phaseMarks: [{ phase: 'implement', at: at(5) }, { phase: 'merge', at: at(10) }, { phase: 'implement', at: at(20) }],
     phaseDurationsMs: { 'pre-mark': min(5), implement: min(15), merge: min(10) },
     wallClock: [{ bucket: 'local-test', ms: min(8) }, { bucket: 'dispatch', ms: min(22) }],
@@ -149,6 +150,36 @@ test('run timing filters and sorts include active and dismissed runs', t => {
   assert.deepEqual(ids({ state: 'finished', sortBy: 'elapsedMs' }), ['1', '2']);
   assert.deepEqual(ids({ state: 'finished', sortBy: 'bucket', sortBucket: 'local-test', order: 'asc' }), ['2', '1']);
   assert.deepEqual(ids({ sortBy: 'phase', sortPhase: 'merge', limit: 1 }), ['1']);
+});
+
+test('run timings survive journal retention without double-counting durable milestones', t => {
+  const { c, store, job } = fixture(t), run = job('retained');
+  store.save(run);
+  store.record('job.phase', '', { phase: 'implement' }, run.id, at(5));
+  store.record('thread.run_settled', '', { milestoneId: 'turn', outcome: 'failed' }, run.id, at(8));
+  store.recordInput(run, 'ask', 'user_input', at(12), 'question');
+  store.record('job.phase', '', { phase: 'merge' }, run.id, at(20));
+  const read = () => queryRunTimings(c, store, { hasPhaseMarks: true, sortBy: 'phase', sortPhase: 'merge' });
+  const before = read();
+  assert.deepEqual(before.runs.map(r => [r.turnFailureCount, r.needsInputCount, r.phaseDurationsMs.merge]), [[1, 1, min(10)]]);
+  // Advance the real retention trigger past every event for this job in one insert.
+  store.db.exec("INSERT INTO events SELECT max(id) + 5000, 'later', 'decision', NULL, '', '{}' FROM events");
+  assert.deepEqual(store.events(10, run.id), []);
+  const after = read();
+  assert.equal(after.total, 1);
+  assert.deepEqual(after, before);
+});
+
+test('run timings distinguish previously lost phase history from a run with no marks', t => {
+  const { c, store, job } = fixture(t), old = job('old');
+  store.archiveJob(old);
+  store.db.prepare("INSERT INTO milestones VALUES(?, 'turn', 'thread.run_settled', ?, NULL, 'run', 'failed')").run(old.id, at(5));
+  assert.equal(queryRunTimings(c, store, { hasPhaseMarks: false }).total, 0);
+  store.record('job.phase', '', { phase: 'merge' }, old.id, at(25));
+  const { runs: [row] } = queryRunTimings(c, store, {});
+  assert.equal(row.historyComplete, false);
+  assert.equal(row.turnFailureCount, 1);
+  assert.deepEqual(row.phaseDurationsMs, { unknown: min(25), merge: min(5) });
 });
 
 test('run timings ignore an earlier completion and never accrue active time for a legacy dismissal', t => {

@@ -251,12 +251,18 @@ export class Store {
     }, job.id, at);
   }
   phaseKey(jobId: string): string | undefined { return this.statement('SELECT key FROM job_phase_keys WHERE id=?').get(jobId)?.key as string | undefined; }
-  // One journal read for a timing query, without messages or arbitrary event payloads.
+  // One snapshot across both sides of journal retention. The job.created row proves
+  // we still have the beginning of a run, even when it never marked a phase.
   timingEvents(jobIds: string[]) {
-    return this.statement(`SELECT job_id AS jobId, time, kind, json_extract(data, '$.phase') AS phase,
-      json_extract(data, '$.outcome') AS outcome, coalesce(json_extract(data, '$.requestId'), id) AS requestId
-      FROM events WHERE job_id IN (SELECT value FROM json_each(?)) AND kind IN ('job.phase', 'thread.run_settled', 'thread.needs_input')
-      ORDER BY time, id`).all(JSON.stringify(jobIds)) as { jobId: string; time: string; kind: string; phase: string | null; outcome: string | null; requestId: string | number }[];
+    return this.statement(`WITH selected AS (SELECT value FROM json_each(?)), timing AS (
+      SELECT * FROM timing_journal WHERE job_id IN selected
+      UNION ALL SELECT * FROM timing_history WHERE job_id IN selected
+      UNION ALL SELECT id, job_id, occurred_at, kind, NULL, outcome, request_id FROM milestones
+        WHERE job_id IN selected AND kind IN ('thread.run_settled','thread.needs_input')
+    ) SELECT job_id AS jobId, time, kind, phase, outcome, coalesce(request_id, id) AS requestId
+      FROM timing ORDER BY time, id`).all(JSON.stringify(jobIds)) as {
+        jobId: string; time: string; kind: string; phase: string | null; outcome: string | null; requestId: string | number;
+      }[];
   }
   lastPhase(jobId: string): string | undefined {
     const row = this.statement("SELECT json_extract(data, '$.phase') AS phase FROM events WHERE job_id=? AND kind='job.phase' ORDER BY id DESC LIMIT 1").get(jobId);

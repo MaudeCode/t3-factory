@@ -160,7 +160,7 @@ export const runTimingInput = z.strictObject({
   since: instant.optional(), until: instant.optional(),
   hasTiming: z.boolean().optional(), hasPhaseMarks: z.boolean().optional(),
   sortBy: z.enum(['createdAt', 'completedAt', 'elapsedMs', 'bucket', 'phase']).optional(),
-  sortBucket: bucketName.optional(), sortPhase: z.enum(['pre-mark', ...jobPhases]).optional(),
+  sortBucket: bucketName.optional(), sortPhase: z.enum(['pre-mark', 'unknown', ...jobPhases]).optional(),
   order: z.enum(['desc', 'asc']).optional(),
   limit: z.int().min(1).max(100).optional(), offset: z.int().nonnegative().optional(), includeActivity: z.boolean().optional(),
 }).refine(q => q.sortBy !== 'bucket' || q.sortBucket, { path: ['sortBucket'], message: 'sortBucket required for bucket sorting' })
@@ -197,14 +197,17 @@ export function queryRunTimings(c: Config, store: Store, input: z.infer<typeof r
     const phaseMarks: { phase: string; at: string }[] = [];
     // The shell and the milestone feed can describe the same request.
     const requests = new Set<string | number>();
-    let turnFailureCount = 0;
+    let turnFailureCount = 0, historyComplete = false;
     for (const event of events.get(job.id) ?? []) {
+      if (event.kind === 'job.created') historyComplete = true;
       if (event.kind === 'job.phase' && event.phase && (jobPhases as readonly string[]).includes(event.phase))
         phaseMarks.push({ phase: event.phase, at: event.time });
       if (event.kind === 'thread.run_settled' && event.outcome === 'failed') turnFailureCount++;
       if (event.kind === 'thread.needs_input') requests.add(event.requestId);
     }
-    if (input.hasPhaseMarks !== undefined && input.hasPhaseMarks !== !!phaseMarks.length) return [];
+    // Absent marks are only evidence of an unmarked run if we have its start.
+    const hasMarks = phaseMarks.length > 0;
+    if (input.hasPhaseMarks !== undefined && (input.hasPhaseMarks !== hasMarks || (!hasMarks && !historyComplete))) return [];
     const timing = currentTiming(job);
     const rows = timing && wallClockRows.safeParse(timing.wallClock).data;
     if (input.hasTiming !== undefined && input.hasTiming !== !!rows) return [];
@@ -213,7 +216,7 @@ export function queryRunTimings(c: Config, store: Store, input: z.infer<typeof r
     const start = Date.parse(job.createdAt);
     const end = Math.max(start, completedAt ? Date.parse(completedAt) : isFinished(job) ? start : now);
     const phaseDurationsMs: Record<string, number> = {};
-    let cursor = start, phase = 'pre-mark';
+    let cursor = start, phase = historyComplete ? 'pre-mark' : 'unknown';
     const credit = (at: number) => {
       const next = Math.max(cursor, Math.min(at, end));
       const ms = next - cursor;
@@ -228,7 +231,7 @@ export function queryRunTimings(c: Config, store: Store, input: z.infer<typeof r
     return [{
       jobId: job.id, threadId: job.threadId, projectId: job.projectId, project: projects.get(job.projectId)?.name ?? job.projectId,
       ticketKey: job.ticketKey, kind: job.kind, state: job.state, createdAt: job.createdAt, completedAt, elapsedMs: end - start,
-      prUrls: job.prUrls, hasTiming: !!rows, turnFailureCount, needsInputCount: requests.size, phaseMarks, phaseDurationsMs, wallClock,
+      prUrls: job.prUrls, hasTiming: !!rows, historyComplete, turnFailureCount, needsInputCount: requests.size, phaseMarks, phaseDurationsMs, wallClock,
       ...input.includeActivity ? { activity: rows ? activitySummary.safeParse(timing?.activity).data ?? null : null } : {},
     }];
   });

@@ -52,7 +52,7 @@ Every operation owns a `ReadContext`. `readPhase` preserves the original failure
 
 A flush whose operations match the last write writes nothing, so a long operation in one stage does not push `work` deltas to open pages. Completed operation logs identify their domain and active duration. Full status publication coalesces stage bursts into one update; per-request operation records remain immediate. Recent history uses bounded indexed queries, historical source classification uses a small derived identity table, and prepared SQL statements are reused. The additive indexes/table/triggers are compatible with older runtimes.
 
-Journal retention runs atomically with insertion. Unchanged Up next content keeps its previous projection timestamp, and compact decision logs contain counts and a bounded skip sample while SQLite retains the complete decision.
+Journal retention runs atomically with insertion. Before an entry expires, `retain_run_timing` saves run starts, phase marks and timing events without a durable milestone receipt in `timing_history`. It omits messages and raw payloads. The timing query reads that history, the remaining journal and milestone receipts in one statement. Unchanged Up next content keeps its previous projection timestamp, and compact decision logs contain counts and a bounded skip sample while SQLite retains the complete decision.
 
 ### Quiet passes
 
