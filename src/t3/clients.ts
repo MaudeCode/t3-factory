@@ -18,6 +18,7 @@ const ORCHESTRATION_PROTOCOL_HEADER = 'x-t3-orchestration-protocol', ORCHESTRATI
 
 const providerPayloadSchema = z.object({ providers: z.array(z.object({
       instanceId: z.string(), driver: z.string(), status: z.string(), installed: z.boolean(), enabled: z.boolean(),
+      auth: z.object({ status: z.string().optional() }).passthrough().optional(), checkedAt: z.string().optional(),
       models: z.array(z.object({ slug: z.string(), aliases: z.array(z.string()).optional() }).passthrough()),
       usageLimits: z.object({ checkedAt: z.string(), unavailable: z.unknown().optional(), windows: z.array(z.object({
         id: z.string(), usedPercent: z.number(), resetsAt: z.string().optional(), windowDurationMins: z.number().optional(),
@@ -188,7 +189,7 @@ export class T3 implements Runtime {
   projects() { return this.projection.projects(); }
   runLink(id: string) { return this.threadLink(id); }
   runMissing(id: string) { return this.threadMissing(id); }
-  async wakeForChecks(threadId: string, key: string, text: string) {
+  async wakeRun(threadId: string, key: string, text: string) {
     // Never steer or queue behind a native wake that won the race.
     await this.dispatch({ type: 'message.dispatch', commandId: key, threadId, messageId: key, text, attachments: [],
       createdBy: 'agent', creationSource: 'mcp', dispatchMode: { type: 'start_immediately' } });

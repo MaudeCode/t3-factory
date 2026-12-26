@@ -4,13 +4,14 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { StatementSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { Store, type Job, type Plan } from '../src/store.ts';
+import { providerFailureFixture } from './dispatch-fixture.ts';
 import { CowtailNotifier, cowtailSettings, type CowtailSettings } from '../src/cowtail.ts';
 import { configSchema, loadConfig } from '../src/config.ts';
 import { saveSettings } from '../src/settings.ts';
 import { createTempDir, createTestConfig, onCleanup, setEnv } from './test-env.ts';
 
 const PR = 'https://github.com/org/repo/pull/7', TOKEN = 'cts_fixture-token', URL_ = 'https://cowtail.example.com';
-const DEFAULTS = { needsYou: 'today', failed: 'today', quotaHold: 'today', noPr: 'today', finished: 'whenever', intake: 'whenever', intakeProblems: 'today', intakePromoted: 'whenever', intakeHeld: 'today', intakeNeedsYou: 'today' } as const;
+const DEFAULTS = { needsYou: 'today', failed: 'today', providerAuth: 'now', quotaHold: 'today', noPr: 'today', finished: 'whenever', intake: 'whenever', intakeProblems: 'today', intakePromoted: 'whenever', intakeHeld: 'today', intakeNeedsYou: 'today' } as const;
 const UNCONFIRMED = 'Dismissed because T3 could not confirm the launch';
 const job = (over: Partial<Job> = {}): Job => ({
   id: '11111111-1111-4111-8111-111111111111', kind: 'ticket', projectId: 'p', taskId: 't', ticketKey: 'APP-1', threadId: 'th', messageId: 'm',
@@ -147,7 +148,7 @@ test('a triage quota pause posts one fyi item for today', t => {
 });
 
 for (const urgency of ['off', 'whenever', 'today', 'now'] as const) test(`every event set to ${urgency} ${urgency === 'off' ? 'posts nothing while the test button still posts' : 'posts its fixed kind at that urgency'}`, async t => {
-  const events = { needsYou: urgency, failed: urgency, quotaHold: urgency, noPr: urgency, finished: urgency, intake: urgency, intakeProblems: urgency, intakePromoted: urgency, intakeHeld: urgency, intakeNeedsYou: urgency };
+  const events = { needsYou: urgency, failed: urgency, providerAuth: urgency, quotaHold: urgency, noPr: urgency, finished: urgency, intake: urgency, intakeProblems: urgency, intakePromoted: urgency, intakeHeld: urgency, intakeNeedsYou: urgency };
   const f = fixture(t, undefined, () => ({ url: URL_, token: TOKEN, events }));
   f.store.save(job());
   f.store.save(job({ state: 'waiting', reason: 'Question' }));
@@ -157,12 +158,13 @@ for (const urgency of ['off', 'whenever', 'today', 'now'] as const) test(`every 
   f.store.save(job({ id: '33333333-3333-4333-8333-333333333333', taskId: 't3' }));
   f.store.save(job({ id: '33333333-3333-4333-8333-333333333333', taskId: 't3', state: 'dismissed', reason: UNCONFIRMED }));
   f.store.record('dispatch.failed', 'Dispatch of APP-1 failed', { requestId: 'req-1', stage: 'queued', message: 'Deadline', state: 'failed' });
+  f.store.record('provider.auth_expired', 'Sign in to Codex', { holdId: 'codex:1', state: 'held', jobs: ['APP-1'] });
   quotaCheck(f.store, '2026-01-01T02:00:00.000Z');
   f.store.savePlan(plan());
   f.store.savePlan(plan({ state: 'done' }));
   for (const outcome of ['triaged', 'promotion-failed', 'promoted', 'promotion-queued', 'needs-owner']) f.store.record('triage', `INB-1 ${outcome}`, { ticket: 'INB-1', outcome, ticketId: 'report-1', verdict: 'actionable' });
   assert.deepEqual(f.sent.map(s => [s.body.kind, s.body.urgency]), urgency === 'off' ? []
-    : ['question', 'done', 'done', 'failure', 'failure', 'fyi', 'done', 'fyi', 'failure', 'done', 'fyi', 'question'].map(kind => [kind, urgency]));
+    : ['question', 'done', 'done', 'failure', 'failure', 'alert', 'fyi', 'done', 'fyi', 'failure', 'done', 'fyi', 'question'].map(kind => [kind, urgency]));
   if (urgency === 'off') assert.deepEqual(await f.notifier.test(), { ok: true }, 'the test button ignores the settings');
 });
 
@@ -251,4 +253,32 @@ test('an inbox held because the tracker refuses writes posts one intake problem'
   const f = fixture(t);
   f.store.record('triage.hold', 'Inbox INB triage held: Kanvil request failed (HTTP 403, insufficient_scope)', { holdId: 'tracker:inbox:2026-01-01T03:00:00.000Z', reason: 'Kanvil request failed (HTTP 403, insufficient_scope)', state: 'held', inboxId: 'inbox', cause: 'tracker' });
   assert.deepEqual(f.sent.map(s => [s.body.kind, s.body.urgency]), [['failure', 'today']]);
+});
+
+test('provider auth sends one immediate Cowtail alert per outage instead of individual failures', async t => {
+  const f = providerFailureFixture(t), { sent, notifier } = fixture(t);
+  f.store.onEvent = notifier.notify;
+  f.fail(3); f.fail(4);
+  await f.tick();
+  await f.tick();
+  assert.deepEqual(sent.map(s => [s.body.kind, s.body.urgency]), [['alert', 'now']]);
+  assert.match(sent[0].body.title, /codex/i);
+  assert.match(sent[0].body.body, /FIX-3.*FIX-4/);
+  assert.match(sent[0].body.dedupeKey, /provider.auth_expired:codex/);
+});
+
+test('a later sign-in outage has a new Cowtail dedupe key even for the same provider', async t => {
+  const f = providerFailureFixture(t), { sent, notifier } = fixture(t);
+  f.store.onEvent = notifier.notify;
+  f.fail(3);
+  await f.tick();
+  f.failedProvider.auth.status = 'authenticated';
+  f.failedProvider.checkedAt = new Date().toISOString();
+  await f.tick();
+  f.failedProvider.auth.status = 'unauthenticated';
+  f.fail(4);
+  await f.tick();
+  assert.equal(sent.length, 2);
+  assert.notEqual(sent[0].body.dedupeKey, sent[1].body.dedupeKey);
+  assert.equal(sent[1].body.body, 'Paused jobs: FIX-4');
 });

@@ -56,7 +56,7 @@ export function decisionText(result: { reason: string } & Record<string, unknown
 }
 
 // Metadata that automatic admission reads, beside jobs and plans: the prepared Up next list, plan order, project rotation, discovery cooldowns and upstream/repair source state.
-const ADMISSION_KEYS = /^(upNext|planOrder|lastProject)$|^(discoveryAfter|discoveryLast|repairWatch|repairExpect|upstreamReviewed|upstreamLatest|upstreamCandidate|upstreamCheckedAt|upstreamCheckError):/;
+const ADMISSION_KEYS = /^(upNext|planOrder|lastProject)$|^(providerAuth|discoveryAfter|discoveryLast|repairWatch|repairExpect|upstreamReviewed|upstreamLatest|upstreamCandidate|upstreamCheckedAt|upstreamCheckError):/;
 // The parts of a job and a plan admission reads. Everything else on a job (reason, the thread snapshot, PR links, progress
 // timestamps, cleanup bookkeeping) and a plan's hold notes are display or maintenance: rows still persist them, but they
 // leave the revision alone. Time policies that read them run on the quiet-pass deadline.
@@ -282,7 +282,15 @@ export class Store {
     if (this.statement('INSERT INTO jobs VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET task_id=excluded.task_id, data=excluded.data WHERE jobs.data != excluded.data OR jobs.task_id IS NOT excluded.task_id').run(job.id, ['complete', 'dismissed'].includes(job.state) ? null : job.taskId, JSON.stringify(row)).changes && (!before || jobInputs(before) !== jobInputs(row))) this.revision++;
     const label = jobLabel(job), detail = { ticketKey: job.ticketKey, projectId: job.projectId, kind: job.kind, state: job.state, model: job.modelSelection?.model, provider: job.providerDriver };
     if (!before) this.record('job.created', `${label} started on ${job.modelSelection?.model ?? 'the assigned model'}`, { ...detail, reason: job.modelReason }, job.id);
-    else if (before.state !== job.state) this.record('job.state', `${label} ${STATE_TEXT[job.state]}`, { ...detail, reason: job.reason, ...(job.reportMissing ? { reportMissing: true } : {}), ...(job.reason === 'T3 is awaiting human input' && job.thread?.pendingId && job.thread.pendingAt ? { requestId: job.thread.pendingId } : {}) }, job.id);
+    else if (before.state !== job.state || (before.authWait && !job.authWait && job.state === 'waiting')) {
+      // A human question replacing a sign-in wait needs its own notification even though both are waiting.
+      this.record('job.state', `${label} ${STATE_TEXT[job.state]}`, {
+        ...detail, reason: job.reason,
+        ...(job.authWait && job.state === 'waiting' ? { authHold: job.authWait.holdId } : {}),
+        ...(job.reportMissing ? { reportMissing: true } : {}),
+        ...(job.reason === 'T3 is awaiting human input' && job.thread?.pendingId && job.thread.pendingAt ? { requestId: job.thread.pendingId } : {}),
+      }, job.id);
+    }
     if (job.state === 'waiting' && job.reason === 'T3 is awaiting human input' && job.thread?.pendingId && job.thread.pendingAt &&
         (before?.thread?.pendingId !== job.thread.pendingId || before.state !== 'waiting')) {
       const { pending, pendingId, pendingAt } = job.thread;

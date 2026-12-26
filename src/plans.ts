@@ -452,7 +452,7 @@ export function createPlanRunner({ cycle, dispatchOne, dispatchModels, busyProvi
             t.launchBlock = refusal && { code: refusal.code, reason: refusal.reason, conflict: refusal.conflict, evidence: refusal.evidence };
             note(t, result.reason === 'dispatched' || result.reason === 'plan-provider-changed-before-dispatch' ? undefined : skipped?.[0] ?? decisionHold(result));
             if (plan.queued && result.reason === 'dispatched' && stored()?.state === 'active') { plan.state = 'done'; plan.finishedAt = new Date().toISOString(); store.savePlan(plan); }
-            if (!limitHold(result.reason) && !['quota-exhausted', 'codex-quota-exhausted'].includes(result.reason)) break;
+            if (!limitHold(result.reason) && !['provider-auth-expired', 'quota-exhausted', 'codex-quota-exhausted'].includes(result.reason)) break;
           }
         } catch (error) { const message = safeError(error); note(t, { code: 'start-failed', reason: message }); results.push({ reason: 'error', at: new Date().toISOString(), ticket: t.key, message }); }
       });

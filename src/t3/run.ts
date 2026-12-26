@@ -12,6 +12,8 @@ export const threadSchema = z.object({
   modelSelection: z.object({ instanceId: z.string(), model: z.string() }).passthrough(),
   branch: z.string().nullable(), worktreePath: z.string().nullable(),
   updatedAt: at, latestUserMessageAt: at.nullable(), archivedAt: z.string().nullable(),
+  lastError: z.string().nullish(), lastErrorCode: z.string().nullish(), lastErrorClass: z.string().nullish(),
+  latestRunStopRequested: z.boolean().optional(), snoozedUntil: at.nullish(), handoffBlocked: z.boolean().optional(),
   status: z.enum(['idle', ...activeStatuses, 'waiting', 'completed', ...stoppedStatuses]),
   activeRunId: z.string().nullable(), latestRunId: z.string().nullish(), latestRunStartedAt: at.nullish(), latestRunCompletedAt: at.nullish(),
   pendingRuntimeRequest: z.object({ kind: z.string(), id: z.string().optional(), createdAt: z.string() }).passthrough().nullable(),
@@ -29,6 +31,8 @@ export const threadSchema = z.object({
 export type Thread = z.infer<typeof threadSchema>;
 /** How long a thread must be unchanged before its active run is checked for stopped provider sessions. */
 export const ORPHANED_RUN_GRACE_MINUTES = 30;
+// Keep free-form provider errors (which can include credentials) inside the adapter.
+const authError = /\b(?:401|403|unauthenticated|unauthorized|auth(?:entication)?[_ -](?:failed|error|required|expired)|(?:oauth|session|token|credentials?)(?:[_ -]token)?(?: (?:has|is))?[_ -]expired|invalid[_ -](?:api[_ -]key|token|grant)|re-?auth(?:entication|enticate)?(?: required)?|(?:log|sign)[_ -]?in[_ -](?:required|again)|not (?:logged|signed) in|please (?:log|sign)[ -]?in)\b/i;
 const MIN_MERGE_WAIT_MINUTES = 360;
 const workerTask = (task: { kind: string }) => task.kind !== 'monitor' && task.kind !== 'command';
 function background(t: Thread): 'working' | 'monitoring' | null {
@@ -113,6 +117,12 @@ export function projectRuns(threads: readonly Thread[]): readonly RuntimeRun[] {
     const run: RuntimeRun = Object.freeze({
       id, projectId, title, providerInstanceId, branch, worktreePath, updatedAt, latestUserMessageAt, latestRunCompletedAt, archivedAt, status,
       latestTurnId: thread.latestRunId, latestTurnStartedAt: thread.latestRunStartedAt,
+      turnFailed: status === 'failed',
+      authFailure: thread.lastErrorClass !== 'usage_limit' &&
+        (authError.test(thread.lastErrorCode ?? '') || authError.test(thread.lastError ?? '')),
+      get resumeBlocked() {
+        return !!(thread.latestRunStopRequested || thread.handoffBlocked || thread.snoozedUntil && Date.parse(thread.snoozedUntil) > Date.now());
+      },
       parent: thread.lineage ? { id: thread.lineage.parentThreadId, relationship: thread.lineage.relationshipToParent } : null,
       pendingInput: thread.pendingRuntimeRequest && { kind: thread.pendingRuntimeRequest.kind, id: thread.pendingRuntimeRequest.id, createdAt: thread.pendingRuntimeRequest.createdAt },
       backgroundWork: thread.pendingBackgroundTasks.map(task => ({ id: task.taskId, kind: task.kind, childRunId: typeof task.childThreadId === 'string' ? task.childThreadId : undefined })),

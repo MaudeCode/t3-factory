@@ -44,6 +44,12 @@ Tests use fixtures and temporary state. They cover quota policy, provider routin
 - `test/runtime-boundary.test.ts` checks for cycles of relative imports in `src/**/*.ts` and `web/**/*.js`, including re-exports and literal dynamic imports. Only the registry and adapter may import T3 protocol code.
 - `test/docs.test.ts` checks every relative link and heading anchor in the root and `docs/` Markdown files, and that `config.example.jsonc` shows every setting and stays valid.
 
+### Provider sign-in
+
+A failed turn without a current report can signal authentication loss before the turn-end grace expires. Reconciliation groups those failures by driver and instance. The first batch opens a durable hold and journals `provider.auth_expired` with the instance, affected jobs and a fixed summary. Raw provider errors stay out of the journal. Cowtail sends one `alert` per hold, with `cowtail.events.providerAuth` defaulting to `now`. See [phone notifications](operations.md#phone-notifications-through-cowtail).
+
+Automatic selection and final reservation both check the hold. A healthy provider reading clears it and journals `provider.auth_restored`. Recovery checks the ticket, current report and fresh thread state before sending one continuation in the existing workspace. The attempt is recorded before the RPC. An uncertain reply requires inspection in T3.
+
 ## PR watches and publication
 
 The service reconciles native watch changes against the current GitHub check rollup. The existing maintenance pass also checks an unchanged watch after a minute in case a transition was missed. A successful required Actions check or `CI Gate` belongs to one repository, PR number, head SHA, workflow run ID and attempt. A draft result cannot satisfy a later ready run. Forge checks the waiting thread again before sending a notice and records delivery only after T3 accepts it. `test/pr-watch.test.ts` exercises this path with synthetic T3 and GitHub responses.
@@ -75,6 +81,7 @@ Both forms require each author and committer to match Git's configured name and 
 | `src/git-verify.ts` | Shared repository reads, commit signature, pull request and release verification, and branch evidence for duplicate detection |
 | `src/watches.ts` | Ready PR gates, upstream release comparisons, failed workflow watches and their status rows |
 | `src/reconcile.ts` | Reconciliation of runtime runs with jobs and completion reports, phase marks, stops and dismissal |
+| `src/provider-auth.ts` | Provider sign-in holds, grouped notifications and bounded recovery |
 | `src/inventory.ts` | Personal activity and idle deadlines, ticket eligibility, dependency checks and the Up next queue |
 | `src/plans.ts` | Blocker chains, Epic plans, queued starts, ordering and overrides. The scheduler passes its dispatch functions to `createPlanRunner` so plan starts use the same admission checks |
 | `src/status.ts` | On-demand status fields, cached snapshots and triage projections |

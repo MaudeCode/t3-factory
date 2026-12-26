@@ -12,6 +12,9 @@ export interface RuntimeRun {
   worktreePath: string | null;
   updatedAt: string;
   latestUserMessageAt: string | null;
+  turnFailed?: boolean;
+  authFailure?: boolean;
+  resumeBlocked?: boolean;
   latestTurnStartedAt?: string | null;
   latestTurnId?: string | null;
   latestRunCompletedAt?: string | null;
@@ -55,6 +58,7 @@ export interface ConversationItem {
 export interface RuntimeProvider {
   instanceId: string; driver: string; status: string; installed: boolean; enabled: boolean;
   models: { slug: string; aliases?: string[]; [key: string]: unknown }[];
+  auth?: { status?: string }; checkedAt?: string;
   usageLimits?: { checkedAt: string; unavailable?: unknown; windows: { id: string; usedPercent: number; resetsAt?: string; windowDurationMins?: number }[] };
   [key: string]: unknown;
 }
@@ -89,7 +93,7 @@ export interface Runtime {
   stop(id: string): Promise<void>;
   runMissing(id: string): Promise<boolean>;
   runLink(id: string): Promise<string>;
-  wakeForChecks?(id: string, key: string, text: string): Promise<void>;
+  wakeRun?(id: string, key: string, text: string): Promise<void>;
   settleRun(run: RuntimeRun): Promise<void>;
   detachWorkspace(run: Pick<RuntimeRun, 'id' | 'worktreePath'>): Promise<unknown>;
   verifyIdle(run: RuntimeRun, confirmedCommandStop?: boolean): Promise<string>;
