@@ -9,8 +9,8 @@ export type IntervalKind = 'agent' | 'local-test' | 'local-build' | 'git' | 'git
 /** One span of a run's local activity. Intervals may overlap; the report decides which bucket shared time goes to. */
 export interface LocalInterval { kind: IntervalKind; start: string; end: string; label?: string; phase: string; threadId: string; exitCode?: number }
 export type ReviewOutcome = 'completed' | 'timed-out' | 'rate-limited';
-/** A span GitHub spent on a PR head the run pushed: a check run, its queue time, or a requested review. `label` is the check name or reviewer. */
-export interface HostedInterval { kind: 'hosted-ci' | 'hosted-ci-queue' | 'hosted-review'; start: string; end: string; label: string; sha: string; conclusion?: string | null; outcome?: ReviewOutcome }
+/** A span GitHub spent on a PR head the run pushed: a check run, its queue time, a merge queue attempt or a requested review. */
+export interface HostedInterval { kind: 'hosted-ci' | 'hosted-ci-queue' | 'merge-queue' | 'hosted-review'; start: string; end: string; label: string; sha: string; conclusion?: string | null; outcome?: ReviewOutcome }
 export type Interval = LocalInterval | HostedInterval;
 
 // Checked in order against the whole command and each part between shell separators, so `cd repo && git status` is git.
@@ -113,7 +113,7 @@ const login = (author: string | null) => author?.replace(/\[bot\]$/i, '').toLowe
 const reviewCheck = (name: string, app?: string | null) => /coderabbit/i.test(name) || /coderabbit/i.test(app ?? '') || name === 'Review Gate';
 
 /**
- * Hosted CI and review time on every head of the run's PRs (`job.prUrls`, the report's `prUrls` and `supersededBy`), clipped to
+ * Hosted CI, merge queue and review time on every head of the run's PRs (`job.prUrls`, the report's `prUrls` and `supersededBy`), clipped to
  * the job's window. A PR GitHub cannot read adds an `errors` entry; the other PRs' intervals are kept and nothing throws.
  */
 export async function collectHosted(github: Pick<GitHub, 'prTimeline'>, job: Job, report: { prUrls?: string[]; supersededBy?: string }) {
@@ -138,6 +138,22 @@ export async function collectHosted(github: Pick<GitHub, 'prTimeline'>, job: Job
       const queued = Date.parse(suite.createdAt), started = run.startedAt ? Date.parse(run.startedAt) : undefined, completed = run.completedAt ? Date.parse(run.completedAt) : window.end;
       if ((started ?? completed) > queued) raw.push({ kind: 'hosted-ci-queue', start: queued, end: started ?? completed, label: run.name, sha: head.oid });
       if (started !== undefined) raw.push({ kind: 'hosted-ci', start: started, end: completed, label: run.name, sha: head.oid, conclusion: run.conclusion });
+    }
+    // An attempt belongs to the head at entry, even if another push causes its removal.
+    let queued: typeof raw[number] | undefined;
+    for (const event of pr.timelineItems) {
+      const at = Date.parse(event.createdAt);
+      if (at > window.end) break;
+      if (event.__typename === 'AddedToMergeQueueEvent') {
+        if (queued) continue;
+        const head = heads.findLast(commit => commit.at <= at);
+        queued = { kind: 'merge-queue', label: 'Merge queue', sha: head?.oid ?? 'unknown', start: at, end: window.end };
+        raw.push(queued);
+      } else if (queued) {
+        queued.end = at;
+        queued.conclusion = event.__typename === 'MergedEvent' ? 'MERGED' : event.reason;
+        queued = undefined;
+      }
     }
     const requests = pr.comments.flatMap(comment => {
       const match = REVIEW_REQUEST.exec(comment.body.trim());

@@ -92,6 +92,13 @@ const timelinePage = (more: Record<string, string | null>) => {
   return { commits: { nodes: [commit(more.commits ? 'first' : 'second')], pageInfo: info('commits') },
     comments: { nodes: [{ author: { login: 'reviewer' }, createdAt: '2026-03-01T10:03:00Z', body: '@codex review' }], pageInfo: info('comments') },
     reviews: { nodes: [{ author: null, submittedAt: null, body: '', commit: null }], pageInfo: info('reviews') },
+    timelineItems: { nodes: more.timelineItems ? [
+      { __typename: 'AddedToMergeQueueEvent', createdAt: '2026-03-01T10:10:00Z' },
+    ] : [
+      { __typename: 'MergedEvent', createdAt: '2026-03-01T10:30:00Z' },
+      { __typename: 'RemovedFromMergeQueueEvent', createdAt: '2026-03-01T10:15:00Z', reason: 'Checks failed' },
+      { __typename: 'AddedToMergeQueueEvent', createdAt: '2026-03-01T10:16:00Z' },
+    ], pageInfo: info('timelineItems') },
     reactions: { nodes: [{ user: { login: 'chatgpt-codex-connector' }, createdAt: '2026-03-01T10:07:00Z' }], pageInfo: info('reactions') } };
 };
 
@@ -99,13 +106,20 @@ test('prTimeline pages each connection on its own cursor and drops finished ones
   const variables: any[] = [];
   const f = await fixture(t, body => {
     variables.push(body.variables);
-    const pr = body.variables.commits ? timelinePage({}) : timelinePage({ commits: 'c2', reactions: 'x2' });
+    const pr = body.variables.commits ? timelinePage({}) : timelinePage({ commits: 'c2', reactions: 'x2', timelineItems: 'q2' });
     return { body: { data: { repository: { pullRequest: Object.fromEntries(Object.entries(pr).filter(([key]) => body.variables[`${key}Page`])) } } } };
   });
   const client = new GitHub(async () => 'fixture', undefined, f.endpoint); t.after(() => client.close());
   const timeline = await client.prTimeline('fixture/repo', 7);
   assert.deepEqual(variables.map(({ number, commits, comments, reviews, reactions, commitsPage, commentsPage, reviewsPage, reactionsPage }) => [number, commits, comments, reviews, reactions, commitsPage, commentsPage, reviewsPage, reactionsPage]),
     [[7, null, null, null, null, true, true, true, true], [7, 'c2', null, null, 'x2', true, false, false, true]]);
+  assert.deepEqual(timeline.timelineItems, [
+    { __typename: 'AddedToMergeQueueEvent', createdAt: '2026-03-01T10:10:00Z' },
+    { __typename: 'RemovedFromMergeQueueEvent', createdAt: '2026-03-01T10:15:00Z', reason: 'Checks failed' },
+    { __typename: 'AddedToMergeQueueEvent', createdAt: '2026-03-01T10:16:00Z' },
+    { __typename: 'MergedEvent', createdAt: '2026-03-01T10:30:00Z' },
+  ]);
+  assert.deepEqual(variables.map(v => [v.timelineItems, v.timelineItemsPage]), [[null, true], ['q2', true]]);
   assert.deepEqual(timeline.commits.map(commit => commit.oid), ['first', 'second']);
   assert.deepEqual(timeline.commits[0].suites, [{ createdAt: '2026-03-01T10:01:00Z', app: 'github-actions', runs: [{ name: 'CI', startedAt: '2026-03-01T10:02:00Z', completedAt: '2026-03-01T10:08:00Z', conclusion: 'SUCCESS' }] }]);
   assert.deepEqual(timeline.commits[0].statuses, [{ context: 'Review Gate', state: 'SUCCESS', createdAt: '2026-03-01T10:09:00Z' }]);

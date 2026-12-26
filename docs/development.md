@@ -50,6 +50,10 @@ A failed turn without a current report can signal authentication loss before the
 
 Automatic selection and final reservation both check the hold. A healthy provider reading clears it and journals `provider.auth_restored`. Recovery checks the ticket, current report and fresh thread state before sending one continuation in the existing workspace. The attempt is recorded before the RPC. An uncertain reply requires inspection in T3.
 
+## Merge queue timing
+
+The `merge-queue` bucket measures each stay in GitHub’s merge queue, including checks on the merge group. The PR timeline supplies entry, removal and merge events. A removal ends one attempt and a later entry starts another. An open attempt ends at the run boundary. The [time report](operations.md#time-reports) gives overlapping PR check time priority over merge queue time and shows the full duration of each activity in its totals.
+
 ## PR watches and publication
 
 The service reconciles native watch changes against the current GitHub check rollup. The existing maintenance pass also checks an unchanged watch after a minute in case a transition was missed. A successful required Actions check or `CI Gate` belongs to one repository, PR number, head SHA, workflow run ID and attempt. A draft result cannot satisfy a later ready run. Forge checks the waiting thread again before sending a notice and records delivery only after T3 accepts it. `test/pr-watch.test.ts` exercises this path with synthetic T3 and GitHub responses.
@@ -110,7 +114,7 @@ Both forms require each author and committer to match Git's configured name and 
 | `src/triage.ts` | Inbox snapshots, triage runs and admission, queue projections and owner decisions. See the [triage module map](triage-internals.md#inbox-triage) |
 | `src/triage-lint.ts`, `src/triage-repro.ts`, `src/triage-promote.ts`, `src/triage-matches.ts` | Proposal and comment checks, reproduction URL review, ticket promotion and match confirmation |
 | `src/triage-report.ts`, `src/triage-review.ts`, `src/triage-sandbox.ts`, `src/triage-feedback.ts`, `src/triage-releases.ts` | Shared report state and writes, review admission, sandboxed provider CLIs, feedback and release history |
-| `src/timeline.ts`, `src/time-report.ts` | A run's local activity, hosted CI and hosted review intervals, and the time report built from them |
+| `src/timeline.ts`, `src/time-report.ts` | A run's local activity, hosted CI, merge queue and hosted review intervals, and the time report built from them |
 | `src/cowtail.ts` | Phone notifications from journal events |
 | `src/web.ts` | HTTP server, JSON routes, typed scheduler commands and CLI fallback |
 | `src/web-auth.ts`, `src/oidc.ts` | Host and origin checks, pairing, sessions, OIDC, native sign-in and API tokens |

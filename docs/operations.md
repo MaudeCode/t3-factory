@@ -297,14 +297,15 @@ Stopping the service does not stop T3 work. Preserve the ledger, reports, tasks,
 
 Each completed run gets a time report, `reports/<jobId>.timing.json` beside its completion report. The scheduler's reconcile lane builds it for the 30 most recently completed runs whose file is missing or belongs to an earlier completion, so a restart, a resumed run that completes again and recent runs from before the feature all get one. Dismissed runs get none. During a scheduler session, the sweep remembers settled reports in that window by job ID and completion timestamp. It checks the files again after a restart.
 
-The report reads the run's T3 thread and its subagents, the journal's phase marks and human requests, and GitHub's check runs and review requests on the run's pull requests. It covers `createdAt` to `completedAt`. `wallClock` splits that time into buckets that do not overlap and sum to the whole run. Where intervals overlap, each moment goes to the first match in this order:
+The report reads the run's T3 thread and its subagents, the journal's phase marks and human requests, and GitHub's check runs, merge queue events and review requests on the run's pull requests. It covers `createdAt` to `completedAt`. `wallClock` splits that time into buckets that do not overlap and sum to the whole run. Where intervals overlap, each moment goes to the first match in this order:
 
 1. Local commands: `local-test`, `local-build`, `git`, `github-cli`, other `command`s, then MCP `tool` calls.
 2. Agent turns, by the phase marked when the turn started: `agent:implement`, `agent:local-review`, `agent:address-review`, `agent:fix-ci`, `agent:merge`, `agent:unmarked`.
 3. `awaiting-human`: a question or approval open in T3.
 4. `hosted-ci`, then `hosted-ci-queue`: a check running, or queued before it started.
-5. `hosted-review`: a requested Codex or CodeRabbit review, until its answer or the ten-minute review deadline.
-6. Anything else is `dispatch` before the first agent turn and `idle` after it.
+5. `merge-queue` covers each stay in the merge queue until removal, merge or the end of the run.
+6. `hosted-review`: a requested Codex or CodeRabbit review, until its answer or the ten-minute review deadline.
+7. Anything else is `dispatch` before the first agent turn and `idle` after it.
 
 `activity` adds each interval in full to its own bucket, so overlapping time counts more than once there. It also counts CI runs and failures per check, review rounds per reviewer by outcome, local test runs and failures (a non-zero exit), and human requests. A source the scheduler cannot read, such as a deleted thread or an unreachable pull request, is listed in `errors` and the rest of the report stands. A partial report is built again on later passes. Each partial or failed attempt is journaled as `job.timing-failed`, at most three per completion, and after the third the last report stands. A full report is journaled as `job.timing`, which also tells an open run page to show it. Building a report never changes the run.
 

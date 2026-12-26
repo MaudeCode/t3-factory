@@ -10,7 +10,7 @@ import type { PrTimeline } from '../src/github-client.ts';
 import type { ConversationItem, Runtime } from '../src/runtime.ts';
 import { Store, type Job } from '../src/store.ts';
 import type { Interval } from '../src/timeline.ts';
-import { buildTimeReport, readTiming, sweepTimeReports, timingDetail, timingPath } from '../src/time-report.ts';
+import { buildTimeReport, formatTimeReport, readTiming, sweepTimeReports, timingDetail, timingPath } from '../src/time-report.ts';
 
 // Fixed fixture intervals and a stub tracker, T3 and GitHub. No live services.
 const at = (minute: number) => new Date(Date.UTC(2026, 2, 1, 10, minute)).toISOString();
@@ -28,21 +28,24 @@ test('buildTimeReport gives each minute to the first matching bucket and sums to
     hosted('hosted-ci', 25, 32, { conclusion: 'FAILURE' }),
     local('agent', 30, 35, { phase: 'fix-ci' }),
     hosted('hosted-ci-queue', 36, 38), hosted('hosted-ci', 38, 40, { conclusion: 'SUCCESS' }),
+    hosted('merge-queue', 26, 47, { conclusion: 'MERGED' }),
     hosted('hosted-review', 39, 45, { label: 'codex', outcome: 'completed' }),
     hosted('hosted-review', 50, 52, { label: 'codex', outcome: 'timed-out' }),
   ], ['example/app#1: unavailable']);
   assert.equal(report.elapsedMs, min(60));
   assert.deepEqual(report.wallClock.map(({ bucket, ms }) => [bucket, ms / 60_000]), [
     ['local-test', 3], ['git', 1], ['agent:implement', 11], ['agent:fix-ci', 5], ['awaiting-human', 8],
-    ['hosted-ci', 4], ['hosted-ci-queue', 2], ['hosted-review', 7], ['dispatch', 5], ['idle', 14],
+    ['hosted-ci', 4], ['hosted-ci-queue', 2], ['merge-queue', 8], ['hosted-review', 2], ['dispatch', 5], ['idle', 11],
   ]);
+  assert.deepEqual(formatTimeReport(report).find(row => row.bucket === 'merge-queue'),
+    { bucket: 'merge-queue', label: 'Merge queue', ms: min(8), duration: '8 min', share: '13%' });
   assert.equal(report.wallClock.reduce((sum, row) => sum + row.ms, 0), report.elapsedMs);
   assert.deepEqual(report.activity, {
     totals: [
       { bucket: 'local-test', ms: min(3), count: 2 }, { bucket: 'git', ms: min(2), count: 1 },
       { bucket: 'agent:implement', ms: min(15), count: 1 }, { bucket: 'agent:local-review', ms: min(2), count: 1 }, { bucket: 'agent:fix-ci', ms: min(5), count: 1 },
       { bucket: 'awaiting-human', ms: min(8), count: 1 }, { bucket: 'hosted-ci', ms: min(9), count: 2 },
-      { bucket: 'hosted-ci-queue', ms: min(2), count: 1 }, { bucket: 'hosted-review', ms: min(8), count: 2 },
+      { bucket: 'hosted-ci-queue', ms: min(2), count: 1 }, { bucket: 'merge-queue', ms: min(21), count: 1 }, { bucket: 'hosted-review', ms: min(8), count: 2 },
     ],
     ci: [{ check: 'test', runs: 2, failures: 1 }],
     reviews: [{ reviewer: 'codex', rounds: 2, completed: 1, timedOut: 1, rateLimited: 0 }],
@@ -73,7 +76,7 @@ function fixture(t: test.TestContext) {
   ];
   const runtime = { snapshot: async () => ({ runs: [] }), readConversation: async () => ({ items, cursor: null, more: false }) } as unknown as Runtime;
   let githubDown = false;
-  const github = { prTimeline: async (): Promise<PrTimeline> => { if (githubDown) throw new Error('GitHub unavailable'); return { commits: [], comments: [], reviews: [], reactions: [] }; } };
+  const github = { prTimeline: async (): Promise<PrTimeline> => { if (githubDown) throw new Error('GitHub unavailable'); return { commits: [], comments: [], reviews: [], reactions: [], timelineItems: [] }; } };
   const comments: { projectId: string; ticketId: string; body: string; requestId: string }[] = [];
   let trackerDown = false;
   const requests: string[] = [];
