@@ -14,6 +14,7 @@ import { UNCONFIRMED_LAUNCH, jobLabel, type Store, type Job } from './store.ts';
 import { stableRequestId, type Tracker } from './tracker.ts';
 import type { GitHub } from './github-client.ts';
 import { reviewedCandidate, pendingGateWake } from './watches.ts';
+import { captureTimeReport } from './time-report.ts';
 import { git } from './workspace.ts';
 
 const TURN_END_GRACE_MS = 60_000;
@@ -37,7 +38,7 @@ export const unconfirmedLaunchDismissed = (job: Pick<Job, 'state' | 'reason'>) =
 export const lateLaunchHasWork = (thread: RuntimeRun, timeout: number) =>
   thread.phase(timeout) === 'executing' || thread.phase() === 'waiting-on-human' || thread.backgroundWork.length > 0;
 
-async function dismissJob(store: Store, job: Job, reason: string, at?: { branch: string | null; worktreePath: string | null }) {
+async function dismissJob(c: Config, store: Store, runtime: Runtime, job: Job, reason: string, at?: { branch: string | null; worktreePath: string | null }, github?: GitHub) {
   job.state = 'dismissed'; job.reason = reason;
   job.dismissedBranch = at?.branch ?? undefined; job.dismissedWorktreePath = at?.worktreePath ?? undefined;
   if (at?.worktreePath && existsSync(at.worktreePath)) {
@@ -46,6 +47,7 @@ async function dismissJob(store: Store, job: Job, reason: string, at?: { branch:
   // Stamped with the save, after the await: history deltas select by change time, so a time taken before another job's later save would fall behind the page's cursor.
   job.dismissedAt = new Date().toISOString();
   store.save(job); log('job-dismissed', { jobId: job.id, threadId: job.threadId });
+  await captureTimeReport(c, store, runtime, job, github);
 }
 
 export async function reconcile(c: Config, store: Store, runtime: Runtime, tracker: Tracker, threads: readonly RuntimeRun[], allowMonitorStop = true, allowCleanup = true, github?: GitHub) {
@@ -84,13 +86,14 @@ export async function reconcile(c: Config, store: Store, runtime: Runtime, track
           if (job.state !== 'complete') { await verifyCompletionReport(c, tracker, job, t, report); await recordVerifiedReport(c, store, job, report); }
         }
       } catch (error) { waitForReport(job, t, store, error); store.save(job); return; }
-      await dismissJob(store, job, 'Dismissed by settling the task in T3', t); return;
+      job.lastExecutionAt ??= t.latestRunCompletedAt ?? t.updatedAt;
+      await dismissJob(c, store, runtime, job, 'Dismissed by settling the task in T3', t, github); return;
     }
     if (job.state === 'complete') { if (t && allowMonitorStop && job.workspaceCleanedAt) await settleFinished(runtime, job, t); return; }
     if (!t) {
       // A thread T3 has shown before and no longer lists, even among archived threads, was deleted: its run cannot resume.
       if (job.thread && !(await (listed ??= runtime.snapshot(true).then(s => s.runs))).some(x => x.id === job.threadId)) {
-        await dismissJob(store, job, 'Dismissed because its T3 thread was deleted', job.thread); return;
+        await dismissJob(c, store, runtime, job, 'Dismissed because its T3 thread was deleted', job.thread, github); return;
       }
       const age = Date.now() - Date.parse(job.createdAt);
       if (!job.thread && job.state === 'dispatching' && job.reason === 'T3 accepted dispatch') return;
@@ -100,7 +103,7 @@ export async function reconcile(c: Config, store: Store, runtime: Runtime, track
         try {
           if (await runtime.runMissing(job.threadId) !== true) return;
           if (job.taskId) await returnTicketToReady(c, tracker, job, UNCONFIRMED_LAUNCH);
-          await dismissJob(store, job, UNCONFIRMED_LAUNCH);
+          await dismissJob(c, store, runtime, job, UNCONFIRMED_LAUNCH);
           store.record('job.dismiss', UNCONFIRMED_LAUNCH, { ticketKey: job.ticketKey, projectId: job.projectId }, job.id);
         } catch (error) { log('unconfirmed-launch-reconcile-failed', { jobId: job.id, error: safeError(error) }); }
         finally { release?.(); }
@@ -175,6 +178,7 @@ export async function reconcile(c: Config, store: Store, runtime: Runtime, track
       } catch (error) { waitForReport(job, t, store, error); }
     }
     store.save(job);
+    if (job.state === 'complete') await captureTimeReport(c, store, runtime, job, github);
   })));
   if (allowMonitorStop) await auth.finish(c, tracker);
 }
@@ -237,7 +241,7 @@ export async function dismissDeletedJob(c: Config, store: Store, runtime: Runtim
     catch (error) { throw new Error(`T3 did not confirm the thread is deleted; nothing changed: ${safeError(error)}`); }
     if (!missing) throw new Error('T3 still has this run\'s thread; stop it with job-stop or settle it in T3');
     const ticket = resetTicket ? await returnTicketToReady(c, await tracker(), job) : undefined;
-    await dismissJob(store, job, 'Dismissed by job-dismiss because its T3 thread was deleted', job.thread);
+    await dismissJob(c, store, runtime, job, 'Dismissed by job-dismiss because its T3 thread was deleted', job.thread);
     return { ok: true, jobId, ...ticket ? { ticket } : {} };
   });
 }

@@ -53,6 +53,7 @@ export interface ConversationItem {
   id: string; type: string; ordinal: number; startedAt: string; updatedAt?: string | null; completedAt?: string | null;
   // The turn (T3 run) the item belongs to.
   runId?: string | null; messageId?: string | null;
+  commandCompletion?: { input: string; sourceRunId?: string; exitCode?: number };
   role?: 'user' | 'assistant'; text?: string | null; tool?: RuntimeToolCall; command?: { input: string; exitCode?: number | null };
 }
 export interface RuntimeProvider {

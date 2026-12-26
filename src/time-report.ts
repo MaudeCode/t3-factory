@@ -7,7 +7,7 @@ import { writeAtomic } from './operations.ts';
 import type { Runtime } from './runtime.ts';
 import { log, safeError } from './log.ts';
 import { jobLabel, type Job, type Store } from './store.ts';
-import { collectHosted, collectTimeline, type Interval } from './timeline.ts';
+import { collectHosted, collectTimeline, type Interval, type LocalInterval } from './timeline.ts';
 import { stableRequestId, type Tracker } from './tracker.ts';
 
 // Wall-clock priority: a slice of time where intervals overlap goes to the first bucket here. `dispatch` and `idle` take what nothing covers.
@@ -37,6 +37,7 @@ export interface TimeReport {
     reviews: { reviewer: string; rounds: number; completed: number; timedOut: number; rateLimited: number }[];
     localTests: { runs: number; failures: number };
     humanRequests: number;
+    runner?: { lockWaitMs: number; buildMs: number; simulatorMs: number };
   };
   /** Sources a collector could not read. The report covers the rest. */
   errors: string[];
@@ -73,8 +74,14 @@ export function buildTimeReport(job: Pick<Job, 'id' | 'createdAt' | 'completedAt
   const totals = new Map<string, { ms: number; count: number }>(), ci = new Map<string, { runs: number; failures: number }>();
   const reviews = new Map<string, { rounds: number; completed: number; timedOut: number; rateLimited: number }>();
   const localTests = { runs: 0, failures: 0 };
+  let runner: TimeReport['activity']['runner'];
   let humanRequests = 0;
   for (const { interval, bucket, start, end } of spans) {
+    if ('runnerPhase' in interval && interval.runnerPhase) {
+      runner ??= { lockWaitMs: 0, buildMs: 0, simulatorMs: 0 };
+      runner[interval.runnerPhase] += end - start;
+      continue;
+    }
     const total = totals.get(bucket) ?? { ms: 0, count: 0 };
     totals.set(bucket, { ms: total.ms + end - start, count: total.count + 1 });
     if (interval.kind === 'hosted-ci') {
@@ -99,7 +106,7 @@ export function buildTimeReport(job: Pick<Job, 'id' | 'createdAt' | 'completedAt
       totals: byRank(totals).map(([bucket, total]) => ({ bucket, ...total })),
       ci: byName(ci).map(([check, counts]) => ({ check, ...counts })),
       reviews: byName(reviews).map(([reviewer, counts]) => ({ reviewer, ...counts })),
-      localTests, humanRequests,
+      localTests, humanRequests, ...runner ? { runner } : {},
     },
     errors: [...errors],
   };
@@ -127,16 +134,16 @@ export function timeReportComment(report: TimeReport) {
 // From the run and its completion, so a retry or rebuild repeats the same comment request instead of posting again.
 export const commentRequestId = (job: Pick<Job, 'id' | 'completedAt'>) => stableRequestId(`time-report:${job.id}:${job.completedAt}`);
 
-export type TimingFile = TimeReport & { commentPostedAt?: string };
+export type TimingFile = TimeReport & { commentPostedAt?: string; runnerIntervals?: LocalInterval[] };
 /** `reports/<id>.timing.json`, beside the completion report. */
 export const timingPath = (job: Pick<Job, 'reportPath'>) => job.reportPath.replace(/\.json$/, '') + '.timing.json';
 export function readTiming(job: Pick<Job, 'reportPath'>): TimingFile | undefined {
   try { return JSON.parse(readFileSync(timingPath(job), 'utf8')); } catch { return undefined; }
 }
 /** The run page's and report endpoint's view: the current completion's timing file with the formatter's rows. */
-export function timingDetail(job: Pick<Job, 'reportPath' | 'completedAt'>) {
+export function timingDetail(job: Pick<Job, 'reportPath' | 'completedAt' | 'dismissedAt'>) {
   const timing = readTiming(job);
-  if (!timing || timing.completedAt !== job.completedAt) return null;
+  if (!timing || timing.completedAt !== (job.completedAt ?? job.dismissedAt)) return null;
   return { ...timing, rows: formatTimeReport(timing) };
 }
 const writeTiming = (job: Pick<Job, 'reportPath'>, timing: TimingFile) => writeAtomic(timingPath(job), JSON.stringify(timing) + '\n');
@@ -147,14 +154,17 @@ const reported = new WeakMap<Store, Map<string, string>>();
 // No GitHub client (a GitHub Enterprise host): every PR the run names becomes an `errors` entry.
 const noGitHub: Pick<GitHub, 'prTimeline'> = { prTimeline: async () => { throw new Error('GitHub is not available'); } };
 
-async function build(c: Config, store: Store, runtime: Runtime, github: Pick<GitHub, 'prTimeline'>, job: Omit<Job, 'command'>): Promise<TimeReport> {
+async function build(c: Config, store: Store, runtime: Runtime, github: Pick<GitHub, 'prTimeline'>, job: Job, previous?: TimingFile): Promise<TimingFile> {
   const errors: string[] = [];
-  const local = await collectTimeline(runtime, store, job, c.projects.find(p => p.trackerProjectId === job.projectId)?.timing)
-    .catch(error => { errors.push(`T3 thread: ${safeError(error)}`); return []; });
+  const local = await collectTimeline(runtime, store, job, c.projects.find(p => p.trackerProjectId === job.projectId)?.timing, errors);
+  // A hosted retry can run after cleanup. Keep only phase evidence, never command text or receipt contents.
+  if (previous?.runnerIntervals && !local.some(i => i.runnerPhase)) local.push(...previous.runnerIntervals);
   let report: { prUrls?: string[]; supersededBy?: string } = {};
   try { report = JSON.parse(readFileSync(job.reportPath, 'utf8')); } catch { /* A run without a readable report names its PRs on the job. */ }
   const hosted = await collectHosted(github, job, report);
-  return buildTimeReport(job, [...local, ...hosted.intervals], [...errors, ...hosted.errors]);
+  const timing: TimingFile = buildTimeReport(job, [...local, ...hosted.intervals], [...errors, ...hosted.errors]);
+  if (timing.errors.length && timing.activity.runner) timing.runnerIntervals = local.filter(i => i.runnerPhase);
+  return timing;
 }
 
 /**
@@ -168,37 +178,47 @@ export async function sweepTimeReports(c: Config, store: Store, runtime: Runtime
   reported.set(store, settled);
   const window = new Set(jobs.map(job => job.id));
   for (const id of settled.keys()) if (!window.has(id)) settled.delete(id);
-  for (const job of jobs) {
-    if (!job.completedAt || settled.get(job.id) === job.completedAt) continue;
-    const existing = readTiming(job), current = existing?.completedAt === job.completedAt ? existing : undefined;
-    if (current && !current.errors.length && (current.commentPostedAt || !job.taskId)) {
-      settled.set(job.id, job.completedAt);
-      continue;
-    }
-    const attempts = store.events(Number.MAX_SAFE_INTEGER, job.id).filter(event => event.kind === 'job.timing-failed' && event.data.completedAt === job.completedAt).length;
-    if (attempts >= MAX_ATTEMPTS) { settled.set(job.id, job.completedAt); continue; }
-    const attempt = attempts + 1;
-    try {
-      let timing: TimingFile = current && !current.errors.length ? current : { ...await build(c, store, runtime, github, job), ...current?.commentPostedAt ? { commentPostedAt: current.commentPostedAt } : {} };
-      if (timing !== current) {
-        writeTiming(job, timing);
-        // A journal entry for the run is what makes an open run page read its report again.
-        if (!timing.errors.length) store.record('job.timing', `${jobLabel(job)} time report written`, { completedAt: job.completedAt }, job.id);
-      }
-      // A partial report waits for a fuller one before it is posted, unless this is its last attempt.
-      if (job.taskId && !timing.commentPostedAt && (!timing.errors.length || attempt === MAX_ATTEMPTS)) {
-        const project = c.projects.find(p => p.trackerProjectId === job.projectId);
-        if (!project) throw new Error('Project is not configured');
-        await tracker.addComment(project.trackerProjectId, job.taskId, timeReportComment(timing), commentRequestId(job));
-        timing = { ...timing, commentPostedAt: new Date().toISOString() };
-        writeTiming(job, timing);
-      }
-      if (!timing.errors.length) settled.set(job.id, job.completedAt);
-      else store.record('job.timing-failed', `${jobLabel(job)} time report is partial`, { completedAt: job.completedAt, attempt, errors: timing.errors }, job.id);
-    } catch (error) {
-      log('timing-failed', { jobId: job.id, attempt, error: safeError(error) });
-      store.record('job.timing-failed', `${jobLabel(job)} time report failed`, { completedAt: job.completedAt, attempt, reason: safeError(error) }, job.id);
-    }
-    if (attempt === MAX_ATTEMPTS) settled.set(job.id, job.completedAt);
+  for (const job of jobs) await captureTimeReport(c, store, runtime, job, github, tracker);
+}
+
+// Reconciliation captures the file under the job lock, before cleanup. Only the sweep posts comments.
+// Use a timing-only end for dismissal: assigning job.completedAt would bypass cleanup verification.
+export async function captureTimeReport(c: Config, store: Store, runtime: Runtime, source: Job, github: Pick<GitHub, 'prTimeline'> = noGitHub, tracker?: Pick<Tracker, 'addComment'>) {
+  if (source.state === 'dismissed' && !source.completedAt && !source.prUrls.length && !source.lastExecutionAt && !source.thread) return;
+  const job = { ...source, completedAt: source.completedAt ?? source.dismissedAt ?? null };
+  const settled = reported.get(store);
+  if (!job.completedAt || settled?.get(job.id) === job.completedAt) return;
+  const existing = readTiming(job), current = existing?.completedAt === job.completedAt ? existing : undefined;
+  if (!tracker && current) return;
+  const commentTask = job.state === 'complete' ? job.taskId : null;
+  if (current && !current.errors.length && (current.commentPostedAt || !commentTask)) {
+    settled?.set(job.id, job.completedAt);
+    return;
   }
+  const attempts = store.events(Number.MAX_SAFE_INTEGER, job.id).filter(event => event.kind === 'job.timing-failed' && event.data.completedAt === job.completedAt).length;
+  if (attempts >= MAX_ATTEMPTS) { settled?.set(job.id, job.completedAt); return; }
+  const attempt = attempts + 1;
+  try {
+    let timing: TimingFile = current && !current.errors.length ? current : { ...await build(c, store, runtime, github, job, current), ...current?.commentPostedAt ? { commentPostedAt: current.commentPostedAt } : {} };
+    if (timing !== current) {
+      writeTiming(job, timing);
+      // A journal entry for the run is what makes an open run page read its report again.
+      if (!timing.errors.length) store.record('job.timing', `${jobLabel(job)} time report written`, { completedAt: job.completedAt }, job.id);
+    }
+    // A partial report waits for a fuller one before it is posted, unless this is its last attempt.
+    if (tracker && commentTask && !timing.commentPostedAt && (!timing.errors.length || attempt === MAX_ATTEMPTS)) {
+      const project = c.projects.find(p => p.trackerProjectId === job.projectId);
+      if (!project) throw new Error('Project is not configured');
+      await tracker.addComment(project.trackerProjectId, commentTask, timeReportComment(timing), commentRequestId(job));
+      timing = { ...timing, commentPostedAt: new Date().toISOString() };
+      writeTiming(job, timing);
+    }
+    if (!timing.errors.length) {
+      if (tracker) settled?.set(job.id, job.completedAt);
+    } else store.record('job.timing-failed', `${jobLabel(job)} time report is partial`, { completedAt: job.completedAt, attempt, errors: timing.errors }, job.id);
+  } catch (error) {
+    log('timing-failed', { jobId: job.id, attempt, error: safeError(error) });
+    store.record('job.timing-failed', `${jobLabel(job)} time report failed`, { completedAt: job.completedAt, attempt, reason: safeError(error) }, job.id);
+  }
+  if (attempt === MAX_ATTEMPTS) settled?.set(job.id, job.completedAt);
 }

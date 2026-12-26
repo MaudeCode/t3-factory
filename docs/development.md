@@ -54,6 +54,12 @@ Automatic selection and final reservation both check the hold. A healthy provide
 
 The `merge-queue` bucket measures each stay in GitHub’s merge queue, including checks on the merge group. The PR timeline supplies entry, removal and merge events. A removal ends one attempt and a later entry starts another. An open attempt ends at the run boundary. The [time report](operations.md#time-reports) gives overlapping PR check time priority over merge queue time and shows the full duration of each activity in its totals.
 
+## Run timing
+
+The [timeline collector](scheduler-internals.md#run-timeline) checks project patterns first. Its defaults recognize npm, pnpm and Yarn test and build scripts with optional `run` and script suffixes such as `pnpm test:focus` and `yarn run build:web`. It matches T3 background command notifications across history pages and reads compatible runner phase durations before workspace cleanup.
+
+Use `node --test test/timeline.test.ts test/time-report.test.ts` to check command classification, background completion, runner receipts and [time report](operations.md#time-reports) persistence. Both normal completion and T3 settlement write the report. A dismissed job keeps its own dismissal timestamp so cleanup still verifies its completion evidence.
+
 ## PR watches and publication
 
 The service reconciles native watch changes against the current GitHub check rollup. The existing maintenance pass also checks an unchanged watch after a minute in case a transition was missed. A successful required Actions check or `CI Gate` belongs to one repository, PR number, head SHA, workflow run ID and attempt. A draft result cannot satisfy a later ready run. Forge checks the waiting thread again before sending a notice and records delivery only after T3 accepts it. `test/pr-watch.test.ts` exercises this path with synthetic T3 and GitHub responses.

@@ -50,8 +50,8 @@ export const unsettled = `json_extract(data, '$.state') NOT IN ('complete', 'dis
 export const jobThread = "json_extract(data, '$.threadId')";
 export const workspacePaths = ["json_extract(data, '$.workspaceCleanup.path')", "json_extract(data, '$.dismissedWorktreePath')", "json_extract(data, '$.thread.worktreePath')"];
 export const hasWorkspace = workspacePaths.map(path => `${path} IS NOT NULL`).join(' OR ');
-export const jobCompleted = "json_extract(data, '$.completedAt')";
-export const complete = "json_extract(data, '$.state') = 'complete'";
+export const jobCompleted = "coalesce(json_extract(data, '$.completedAt'), json_extract(data, '$.dismissedAt'))";
+export const terminal = "json_extract(data, '$.state') IN ('complete', 'dismissed')";
 export const statusJobs = {
   capacity: `json_extract(data, '$.state') IN (${LIVE_STATES}) OR (json_extract(data, '$.state') = 'dismissed' AND json_extract(data, '$.reason') = '${UNCONFIRMED_LAUNCH}')`,
   upstream: "json_extract(data, '$.upstream') IS NOT NULL",
@@ -166,13 +166,14 @@ export function initializeSchema(store: Pick<Store, 'db' | 'get' | 'set'>) {
     db.exec(`CREATE TRIGGER IF NOT EXISTS session_meta_${action} AFTER ${action} ON metadata
       WHEN ${row}.key GLOB 'sessionTickets:*' BEGIN ${bumpStatus('sessionMeta', '1')} END`);
   }
-  // SQLite appends rowid to each index key. A reverse scan gives completedAt DESC, rowid DESC.
+  // SQLite appends rowid to each index key. A reverse scan gives the newest finish first, then rowid DESC.
   db.exec(`DROP INDEX IF EXISTS jobs_status_unsettled;
     CREATE INDEX IF NOT EXISTS jobs_unsettled ON jobs((${unsettled}), id) WHERE (${unsettled}) = 1;
     CREATE INDEX IF NOT EXISTS jobs_thread ON jobs(${jobThread}, id);
     CREATE INDEX IF NOT EXISTS jobs_workspaces ON jobs(${workspacePaths.join(', ')}, id) WHERE ${hasWorkspace};
     CREATE INDEX IF NOT EXISTS jobs_uncleaned ON jobs((${uncleaned})) WHERE (${uncleaned}) = 1;
-    CREATE INDEX IF NOT EXISTS jobs_completion_order ON jobs(${jobCompleted}) WHERE ${complete};
+    DROP INDEX IF EXISTS jobs_completion_order;
+    CREATE INDEX IF NOT EXISTS jobs_terminal_order ON jobs(${jobCompleted}) WHERE ${terminal};
     CREATE INDEX IF NOT EXISTS events_kind ON events(kind);
     CREATE INDEX IF NOT EXISTS plans_state_finish ON plans(${planState}, ${planFinished});
     CREATE INDEX IF NOT EXISTS session_refresh_project ON session_tickets(${sessionProject}) WHERE ${refreshableSession};

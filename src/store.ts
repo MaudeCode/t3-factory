@@ -5,7 +5,7 @@ import { mkdirSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import {
-  initializeSchema, statementCache, uncleaned, unsettled, jobThread, workspacePaths, hasWorkspace, jobCompleted, complete, decisionKeys, STATE_TEXT, LIVE_STATES, statusJobs, jobInstance, jobCreated, jobChanged,
+  initializeSchema, statementCache, uncleaned, unsettled, jobThread, workspacePaths, hasWorkspace, jobCompleted, terminal, decisionKeys, STATE_TEXT, LIVE_STATES, statusJobs, jobInstance, jobCreated, jobChanged,
   planState, planFinished, excludedSession, refreshableSession, sessionProject, listedSessionTicket,
 } from './store-schema.ts';
 import type {
@@ -161,9 +161,9 @@ export class Store {
     const row = this.statement("SELECT data FROM jobs WHERE json_extract(data, '$.requestId') = ? ORDER BY rowid LIMIT 1").get(requestId);
     return row && JSON.parse(row.data as string);
   }
-  // The newest completed (not dismissed) jobs, oldest first: newest by start, or by completion for a job that ran long.
+  // Oldest first. Status lists completed jobs by start. Timing includes dismissals and orders by finish.
   finishedJobs(limit = 30, by: 'started' | 'completed' = 'started'): Omit<Job, 'command'>[] {
-    const source = by === 'completed' ? `WHERE ${complete} ORDER BY ${jobCompleted} DESC, rowid DESC` : "WHERE state = 'complete' ORDER BY rowid DESC";
+    const source = by === 'completed' ? `WHERE ${terminal} ORDER BY ${jobCompleted} DESC, rowid DESC` : "WHERE state = 'complete' ORDER BY rowid DESC";
     return this.statement(`SELECT data FROM jobs ${source} LIMIT ?`).all(limit).map(row => JSON.parse(row.data as string)).toReversed();
   }
   statusRevisions(): Record<string, number> {

@@ -5,6 +5,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { reconcile } from '../src/reconcile.ts';
+import type { Tracker } from '../src/tracker.ts';
+import { projectRuns, v2Thread } from './v2-fixture.ts';
 import type { Config } from '../src/config.ts';
 import type { PrTimeline } from '../src/github-client.ts';
 import type { ConversationItem, Runtime } from '../src/runtime.ts';
@@ -81,10 +84,10 @@ function fixture(t: test.TestContext) {
   let trackerDown = false;
   const requests: string[] = [];
   const tracker = { addComment: async (projectId: string, ticketId: string, body: string, requestId: string) => { requests.push(requestId); if (trackerDown) throw new Error('Kanvil unavailable'); comments.push({ projectId, ticketId, body, requestId }); } };
-  const c = { projects: [{ trackerProjectId: 'p' }] } as unknown as Config;
+  const c = { discovery: { emptyCooldownHours: 1 }, projects: [{ trackerProjectId: 'p' }] } as unknown as Config;
   const sweep = () => sweepTimeReports(c, store, runtime, tracker, github);
   const failures = (id: string) => store.events(100, id).filter(event => event.kind === 'job.timing-failed').map(event => event.data.attempt);
-  return { store, job, comments, requests, sweep, failures, setGitHub: (down: boolean) => { githubDown = down; }, setTracker: (down: boolean) => { trackerDown = down; } };
+  return { dir, c, runtime, tracker, store, job, comments, requests, sweep, failures, setGitHub: (down: boolean) => { githubDown = down; }, setTracker: (down: boolean) => { trackerDown = down; } };
 }
 
 test('the sweep writes a partial report, completes it on a later pass, and comments once per completion', async t => {
@@ -147,4 +150,56 @@ test('a failing comment is journaled and tried at most three times per completio
   f.setTracker(false);
   await f.sweep();
   assert.equal(f.comments.length, 0, 'a completion out of attempts is not retried');
+});
+
+test('runner phases fill gaps once and survive cleanup on a partial report retry', async t => {
+  const f = fixture(t), job = f.job('phases', { workspaceCleanup: { path: f.dir, branch: 'work', head: 'abc' } });
+  const root = join(f.dir, '.build', 'xenon-results');
+  const receipt = (name: string, data: string, end: number) => {
+    const path = join(root, 'run-' + name, 'run.json');
+    fs.mkdirSync(join(root, 'run-' + name), { recursive: true });
+    fs.writeFileSync(path, data);
+    fs.utimesSync(path, new Date(at(end)), new Date(at(end)));
+  };
+  const phases = JSON.stringify({ lockWaitSeconds: 60, buildSeconds: 120, simulatorSeconds: 240 });
+  receipt('good', phases, 18);
+  receipt('stale', phases, -1);
+  receipt('old-format', '{"action":"test-without-building"}', 24);
+  receipt('partial', '{', 25);
+  f.store.save(job);
+  f.setGitHub(true);
+  await f.sweep();
+  fs.rmSync(root, { recursive: true });
+  f.setGitHub(false);
+  await f.sweep();
+  const report = readTiming(job)!;
+  assert.deepEqual(report.wallClock.filter(row => row.bucket.startsWith('local-')), [
+    { bucket: 'local-test', ms: min(8) }, { bucket: 'local-build', ms: min(2) },
+  ]);
+  assert.deepEqual(report.activity.runner, { lockWaitMs: min(1), buildMs: min(2), simulatorMs: min(4) });
+  assert.equal(report.activity.localTests.runs, 1, 'runner phases are supplementary evidence, not more commands');
+});
+
+test('settlement writes timing before cleanup even when the first reconciliation sees a settled run', async t => {
+  const f = fixture(t), job = f.job('settle', { state: 'running', kind: 'discovery', taskId: null, completedAt: null, prUrls: [] });
+  f.store.save(job);
+  fs.writeFileSync(job.reportPath, JSON.stringify({ jobId: job.id, status: 'no-work', reason: 'Nothing new' }));
+  const runs = projectRuns([v2Thread({ id: job.threadId, settledOverride: 'settled', latestRunCompletedAt: at(12) })]);
+  await reconcile(f.c, f.store, f.runtime, f.tracker as unknown as Tracker, runs);
+  const saved = f.store.job(job.id)!;
+  assert.equal(saved.state, 'dismissed');
+  assert.equal(readTiming(job)?.completedAt, saved.dismissedAt);
+  assert.equal(timingDetail(saved)?.activity.localTests.runs, 1);
+  assert.equal(saved.completedAt, null, 'cleanup still has to verify the completion report');
+});
+
+test('the sweep recovers dismissed history with evidence and skips unstarted dispatches', async t => {
+  const f = fixture(t), job = f.job('merged', { state: 'dismissed', completedAt: null, dismissedAt: at(30) });
+  const unseen = { ...job, id: 'unseen', reportPath: join(f.dir, 'unseen.json'), prUrls: [] };
+  f.store.save(job);
+  f.store.save(unseen);
+  await f.sweep();
+  assert.equal(timingDetail(job)?.completedAt, at(30));
+  assert.equal(readTiming(unseen), undefined);
+  assert.equal(f.store.job(job.id)?.completedAt, null);
 });

@@ -1,3 +1,6 @@
+import { lstat, readdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { z } from 'zod';
 import type { Project } from './config.ts';
 import { pullRequestRef, type GitHub, type PrTimeline } from './github-client.ts';
 import { safeError } from './log.ts';
@@ -7,7 +10,7 @@ import type { Job, Store } from './store.ts';
 
 export type IntervalKind = 'agent' | 'local-test' | 'local-build' | 'git' | 'github-cli' | 'command' | 'tool' | 'awaiting-human';
 /** One span of a run's local activity. Intervals may overlap; the report decides which bucket shared time goes to. */
-export interface LocalInterval { kind: IntervalKind; start: string; end: string; label?: string; phase: string; threadId: string; exitCode?: number }
+export interface LocalInterval { kind: IntervalKind; start: string; end: string; label?: string; phase: string; threadId: string; exitCode?: number; runnerPhase?: 'lockWaitMs' | 'buildMs' | 'simulatorMs' }
 export type ReviewOutcome = 'completed' | 'timed-out' | 'rate-limited';
 /** A span GitHub spent on a PR head the run pushed: a check run, its queue time, a merge queue attempt or a requested review. */
 export interface HostedInterval { kind: 'hosted-ci' | 'hosted-ci-queue' | 'merge-queue' | 'hosted-review'; start: string; end: string; label: string; sha: string; conclusion?: string | null; outcome?: ReviewOutcome }
@@ -15,8 +18,8 @@ export type Interval = LocalInterval | HostedInterval;
 
 // Checked in order against the whole command and each part between shell separators, so `cd repo && git status` is git.
 const DEFAULT_COMMANDS: [RegExp, IntervalKind][] = [
-  [/\b(npm (run )?test|node --test|vitest|jest|pytest|cargo (test|nextest)|go test|swift test|xcodebuild\b.*\btest|blaze check)\b/, 'local-test'],
-  [/\b(npm run build|tsc|cargo (build|check|clippy)|swift build|xcodebuild)\b/, 'local-build'],
+  [/\b((?:npm|pnpm|yarn) (?:run )?test(?::[\w-]+)?|node --test|vitest|jest|pytest|cargo (test|nextest)|go test|swift test|xcodebuild\b.*\btest|blaze check)\b/, 'local-test'],
+  [/\b((?:npm|pnpm|yarn) (?:run )?build(?::[\w-]+)?|tsc|cargo (build|check|clippy)|swift build|xcodebuild)\b/, 'local-build'],
   [/^git\b/, 'git'],
   [/^gh\b/, 'github-cli'],
 ];
@@ -47,36 +50,103 @@ async function readAll(runtime: Runtime, threadId: string) {
   let cursor: string | undefined;
   do {
     const page = await runtime.readConversation(threadId, cursor);
-    for (const item of page.items) items.set(item.id, item);
+    for (const item of page.items) {
+      const previous = items.get(item.id);
+      if (!previous || Date.parse(item.updatedAt ?? item.startedAt) > Date.parse(previous.updatedAt ?? previous.startedAt)) items.set(item.id, item);
+    }
     cursor = page.more && page.cursor ? page.cursor : undefined;
     if (cursor && seen.has(cursor)) break;
     if (cursor) seen.add(cursor);
   } while (cursor);
-  return [...items.values()];
+  // A wake can be in a newer turn and on a different page from the launch. Match within this thread only.
+  const ordered = [...items.values()].sort((a, b) => a.ordinal - b.ordinal);
+  const commands = new Map<string, ConversationItem[]>();
+  const completions = new Map<string, ConversationItem>();
+  for (const item of ordered) {
+    if (item.command) {
+      const input = item.command.input.trim(), launches = commands.get(input) ?? [];
+      launches.push(item);
+      commands.set(input, launches);
+    }
+    const wake = item.commandCompletion;
+    if (!wake) continue;
+    const launch = commands.get(wake.input)?.findLast(candidate => !completions.has(candidate.id) &&
+      (!wake.sourceRunId || candidate.runId === wake.sourceRunId) && Date.parse(candidate.startedAt) <= Date.parse(item.startedAt));
+    if (launch) completions.set(launch.id, item);
+  }
+  return { items: ordered, completions };
+}
+
+const seconds = z.number().nonnegative().max(Number.MAX_SAFE_INTEGER / 1000);
+const receipt = z.object({
+  lockWaitSeconds: seconds.default(0), buildSeconds: seconds.default(0), simulatorSeconds: seconds.default(0),
+  completedAt: z.iso.datetime({ offset: true }).optional(),
+});
+type RawInterval = Omit<LocalInterval, 'phase' | 'start' | 'end'> & { start: number; end: number };
+
+// Durations without a finish timestamp are relative to the final receipt write. Only read ordinary
+// files inside this worktree, never output paths named by a receipt or links to other checkouts.
+async function runnerIntervals(job: Job, window: ReturnType<typeof jobWindow>): Promise<RawInterval[]> {
+  const tree = job.workspaceCleanup?.path ?? job.dismissedWorktreePath ?? job.thread?.worktreePath;
+  if (!tree || job.workspaceCleanedAt) return [];
+  const build = join(tree, '.build'), root = join(build, 'xenon-results');
+  const intervals: RawInterval[] = [];
+  try {
+    if (!(await lstat(tree)).isDirectory() || !(await lstat(build)).isDirectory() || !(await lstat(root)).isDirectory()) return [];
+    for (const entry of await readdir(root, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !entry.name.startsWith('run-')) continue;
+      try {
+        const path = join(root, entry.name, 'run.json'), stat = await lstat(path);
+        if (!stat.isFile() || stat.size > 1024 * 1024) continue;
+        const data = receipt.parse(JSON.parse(await readFile(path, 'utf8')));
+        let end = data.completedAt ? Date.parse(data.completedAt) : Math.round(stat.mtimeMs);
+        if (end <= window.start || end > window.end) continue;
+        for (const [runnerPhase, duration] of [['simulatorMs', data.simulatorSeconds], ['buildMs', data.buildSeconds], ['lockWaitMs', data.lockWaitSeconds]] as const) {
+          const start = end - Math.round(duration * 1000);
+          if (start < end) intervals.push({ kind: runnerPhase === 'buildMs' ? 'local-build' : 'local-test', runnerPhase, start, end, threadId: job.threadId });
+          end = start;
+        }
+      } catch { /* An incomplete or incompatible receipt says nothing about the other runs. */ }
+    }
+  } catch { /* Runner output is optional. */ }
+  return intervals;
 }
 
 /**
  * The job's local activity from its thread, every subagent thread under it and the journal, clipped to createdAt–completedAt
  * (now while it runs). Each interval carries the `job.phase` mark in effect at its start, or `unmarked` before the first.
  */
-export async function collectTimeline(runtime: Runtime, store: Store, job: Job, timing?: Project['timing']): Promise<LocalInterval[]> {
+export async function collectTimeline(runtime: Runtime, store: Store, job: Job, timing?: Project['timing'], errors?: string[]): Promise<LocalInterval[]> {
   const window = jobWindow(job), windowEnd = window.end, rules = commandRules(timing);
-  const raw: { kind: IntervalKind; start: number; end: number; label?: string; threadId: string; exitCode?: number }[] = [];
-  const threads = [job.threadId, ...subagentDescendants((await runtime.snapshot(true)).runs, job.threadId).map(run => run.id)];
+  const raw = await runnerIntervals(job, window);
+  const failed = (error: unknown) => {
+    if (!errors) throw error;
+    errors.push(`T3 thread: ${safeError(error)}`);
+  };
+  const threads = [job.threadId];
+  try { threads.push(...subagentDescendants((await runtime.snapshot(true)).runs, job.threadId).map(run => run.id)); }
+  catch (error) { failed(error); }
   for (const threadId of threads) {
     const turns = new Map<string, { start: number; end: number }>();
-    for (const item of await readAll(runtime, threadId)) {
+    const page = await readAll(runtime, threadId).catch(failed);
+    if (!page) continue;
+    const { items, completions } = page;
+    for (const item of items) {
+      if (item.commandCompletion) continue;
       const start = Date.parse(item.startedAt);
-      // An item without completedAt is still open; it ends at completion.
-      const end = item.completedAt ? Date.parse(item.completedAt) : windowEnd;
+      const wake = completions.get(item.id);
+      const end = item.completedAt ? Date.parse(item.completedAt) : wake ? Date.parse(wake.startedAt) : windowEnd;
       if (item.runId) {
         // Unfinished work keeps its turn open; a message ends at its last update.
         const work = item.type === 'command_execution' || item.type === 'dynamic_tool';
         const last = work ? end : Date.parse(item.completedAt ?? item.updatedAt ?? item.startedAt), turn = turns.get(item.runId);
         turns.set(item.runId, turn ? { start: Math.min(turn.start, start), end: Math.max(turn.end, last) } : { start, end: last });
       }
-      if (item.command) raw.push({ kind: classifyCommand(item.command.input, rules), start, end, label: item.command.input, threadId, ...item.command.exitCode != null ? { exitCode: item.command.exitCode } : {} });
-      else if (item.tool) raw.push({ kind: 'tool', start, end, label: item.tool.server ?? item.tool.name ?? undefined, threadId });
+      if (item.command) {
+        const exitCode = wake?.commandCompletion?.exitCode ?? item.command.exitCode;
+        const finished = wake ? Math.max(Date.parse(wake.startedAt), end) : end;
+        raw.push({ kind: classifyCommand(item.command.input, rules), start, end: finished, label: item.command.input, threadId, ...exitCode != null ? { exitCode } : {} });
+      } else if (item.tool) raw.push({ kind: 'tool', start, end, label: item.tool.server ?? item.tool.name ?? undefined, threadId });
     }
     for (const turn of turns.values()) raw.push({ kind: 'agent', ...turn, threadId });
   }
