@@ -67,7 +67,7 @@ function fixture(t: test.TestContext) {
   store.record('job.phase', 'implement', { phase: 'implement' }, job.id, at(3));
   store.record('job.phase', 'merge', { phase: 'merge' }, job.id, at(31));
   store.record('thread.needs_input', 'another run', { requestId: 'q3', threadId: 'other' }, 'job-2', at(10));
-  return { t3, store, job, routes };
+  return { t3, store, job, routes, recent: bounded.job.items, older };
 }
 
 test('collectTimeline reads every interval of the job thread and its subagents, tagged and clipped', async t => {
@@ -94,6 +94,34 @@ test('collectTimeline reads every interval of the job thread and its subagents, 
     ['job', 'awaiting-human', '10:58:00', '11:00:00', '', 'merge'],
   ]);
   assert.ok(!f.routes.some(route => route.includes('/other/')), 'threads outside the job are not read');
+});
+
+test('package scripts follow project overrides before built-in test and build rules', async t => {
+  const { t3, store, job, recent } = fixture(t);
+  const scripts = ['pnpm test', 'pnpm run test', 'pnpm test:focus', 'pnpm test:phone', 'pnpm test:failed', 'pnpm test:fast',
+    'yarn test', 'yarn run test:unit-js', 'pnpm build', 'pnpm run build:ios', 'yarn run build', 'yarn build:web',
+    'pnpm install', 'yarn testing', 'npm build', 'pnpm test:custom', 'yarn build:verify'];
+  recent.push(...scripts.map((input, i) => command('job', input, input, 35 + i, 36 + i)));
+  const intervals = await collectTimeline(t3, store, job, { test: ['^yarn build:verify$'], build: ['^pnpm test:custom$'] });
+  assert.deepEqual(intervals.filter(i => scripts.includes(i.label!)).map(i => i.kind), [
+    ...Array(8).fill('local-test'), ...Array(4).fill('local-build'), 'command', 'command', 'local-build', 'local-build', 'local-test',
+  ]);
+});
+
+test('background completions join the originating command across pages and preserve the real exit', async t => {
+  const { t3, store, job, recent, older } = fixture(t);
+  older.push(command('job', 'async', 'npm test -- async', 11, 12), command('job', 'compile', 'swift build', 13, 14));
+  recent.push(
+    item('job', 'fail', 'notification', 29, 29, { runId: 'resume', sourceRunId: 'job-turn', source: { kind: 'background_command', commandCount: 1 },
+      outcome: 'failed', summary: 'Command "npm test -- async" failed (exit 2)', detail: 'npm test -- async' }),
+    item('job', 'built', 'notification', 33, 33, { runId: 'resume', source: { kind: 'command' }, outcome: 'completed', summary: 'Command "swift build" finished' }),
+    item('job', 'wrong', 'notification', 45, 45, { sourceRunId: 'different', source: { kind: 'command' }, outcome: 'completed', detail: 'npm test' }),
+  );
+  const intervals = await collectTimeline(t3, store, job);
+  assert.deepEqual(intervals.filter(i => ['npm test', 'npm test -- async', 'swift build'].includes(i.label!))
+    .map(i => [i.label, i.start, i.end, i.exitCode]), [
+    ['npm test', at(1), at(2), 0], ['npm test -- async', at(11), at(29), 2], ['swift build', at(13), at(33), 0],
+  ]);
 });
 
 test('timeline pagination stops before revisiting a history cursor', async t => {
