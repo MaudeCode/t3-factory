@@ -220,16 +220,36 @@ test('an old passive monitor is not execution, but a live run or background work
   assert.equal(executing(t), false); assert.equal(stalledMonitor(t), false, 'a stopped thread has nothing left to stop');
   t.status = 'idle'; assert.equal(stalledMonitor(t), true, 'a watch on a thread without runs can stall too');
 });
-test('a pull request still running CI keeps its watch past the idle timeout', () => {
-  const old = new Date(Date.now() - 2 * 3_600_000).toISOString();
-  const watch = (checksPending: boolean) => ({ url: 'https://github.com/o/r/pull/1', source: 'created', watch: { headSha: 'abc', checksPending, until: 'merged' } });
-  const t = v2Thread({ status: 'completed', updatedAt: old, latestRunCompletedAt: old, pullRequests: [watch(true)],
-    pendingBackgroundTasks: [{ taskId: 'pull-request-watch:1', description: 'Watching pull request #1', kind: 'monitor' }] });
-  assert.equal(stalledMonitor(t), false, 'running CI is progress, so the watch is not stopped');
-  assert.equal(executing(t), true, 'running CI keeps the watch active');
-  t.pullRequests = [watch(false)];
-  assert.equal(stalledMonitor(t), true, 'a watch with finished checks and no turn since still times out');
+test('pull request watches respect CI and merge wait deadlines', ctx => {
+  const monitor = { taskId: 'pull-request-watch:1', kind: 'monitor' };
+  const other = { taskId: 'log-stream', kind: 'monitor' };
+  const pr = (checksPending: boolean, until?: string) => ({ url: 'https://github.com/o/r/pull/1', source: 'created', watch: { checksPending, until } });
+  const t = v2Thread({ pullRequests: [pr(false, 'merged')], pendingBackgroundTasks: [monitor] });
+  let idleMinutes = 92;
+  ctx.mock.method(Date, 'now', () => Date.parse(t.updatedAt) + idleMinutes * 60_000);
+  assert.equal(stalledMonitor(t, 30), false, 'a merge watch must survive 92 idle minutes after head CI finishes');
+  assert.equal(executing(t, 30), true);
+  assert.equal(executing(t, 30, false), false, 'the watch is passive');
+  idleMinutes = 359;
+  assert.equal(stalledMonitor(t), false);
+  idleMinutes = 360;
+  assert.equal(stalledMonitor(t), true);
   assert.equal(executing(t), false);
+  assert.equal(stalledMonitor(t, 480), false, 'a longer configured timeout wins');
+  idleMinutes = 480;
+  assert.equal(stalledMonitor(t, 480), true);
+  t.pullRequests = [pr(true)];
+  assert.equal(stalledMonitor(t), false, 'running CI is progress at any age');
+  assert.equal(executing(t), true);
+
+  idleMinutes = 30;
+  t.pullRequests = [pr(false)];
+  assert.equal(stalledMonitor(t), true, 'finished checks alone do not extend the timeout');
+  t.pullRequests = [pr(false, 'merged')];
+  t.pendingBackgroundTasks = [monitor, other];
+  assert.equal(stalledMonitor(t), true, 'a merge watch cannot keep an unrelated monitor alive');
+  t.pendingBackgroundTasks = [other];
+  assert.equal(stalledMonitor(t), true, 'a linked PR alone does not make a monitor a PR watch');
 });
 test('ticket ownership matches exact numbers in branches and titles', () => {
   assert.equal(mentionsTicket('fix/APP-13-bug', 'APP-13'), true);
