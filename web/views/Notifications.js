@@ -8,6 +8,7 @@ import { Button, Field, Section, Segmented, Page } from "../ui/index.js";
 const NOTIFICATIONS = [
   ["needsYou", "Run needs you", "A run is waiting for your answer."],
   ["failed", "Failures", "A launch or a dispatch failed."],
+  ["providerAuth", "Provider sign-in", "Runs paused until you sign in again."],
   ["quotaHold", "Quota holds", "Queued work is waiting for quota."],
   ["noPr", "Finished without a PR", "A run ended without opening a PR."],
   ["finished", "Finished runs", "A run finished with PRs, or an Epic, chain or queued run finished."],

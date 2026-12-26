@@ -5,6 +5,7 @@ import { readCompletionReport, verifyCompletionReport, waitForReport, currentRep
 import type { Config } from './config.ts';
 import { jobPhases, type ControlCommand, type ControlResult } from './control.ts';
 import { log, safeError } from './log.ts';
+import { providerAuthPass } from './provider-auth.ts';
 import { writeAtomic } from './operations.ts';
 import { readAll, backgroundCheckpoint } from './read-context.ts';
 import type { RuntimeRun, Runtime } from './runtime.ts';
@@ -46,6 +47,7 @@ async function dismissJob(store: Store, job: Job, reason: string, at?: { branch:
 }
 
 export async function reconcile(c: Config, store: Store, runtime: Runtime, tracker: Tracker, threads: readonly RuntimeRun[], allowMonitorStop = true, allowCleanup = true) {
+  const auth = providerAuthPass(store, runtime);
   let listed: Promise<readonly RuntimeRun[]> | undefined;
   const byId = new Map(threads.map(t => [t.id, t]));
   // Listed threads include late launches even after cleanup found no workspace.
@@ -54,6 +56,7 @@ export async function reconcile(c: Config, store: Store, runtime: Runtime, track
     const job = store.job(id, 'branch')!;
     delete job.reportMissing;
     const t = byId.get(job.threadId);
+    if (t && job.authWait && (t.latestTurnId !== job.authWait.turnId || t.phase() !== 'settled' || t.settlement === 'settled' || currentReport(job, t))) delete job.authWait;
     if (t && unconfirmedLaunchDismissed(job) && lateLaunchHasWork(t, c.monitoringTimeoutMinutes)) {
       if (allowMonitorStop) {
         try { await runtime.stop(job.threadId); }
@@ -134,6 +137,8 @@ export async function reconcile(c: Config, store: Store, runtime: Runtime, track
     }
     // An unfinished turn yielded to its commands; their notification resumes it. A current report is still verified below.
     else if (t.waitingForCommands(c.monitoringTimeoutMinutes) && !currentReport(job, t)) { job.state = 'running'; job.reason = 'Waiting for background commands'; }
+    // An explicit auth failure needs attention even during the normal turn-end grace.
+    else if (await auth.pause(job, t, allowMonitorStop)) { store.save(job); return; }
     // A provider can end a turn and start the next moments later (T3 lists background work only once the run settles),
     // so a turn that just ended without a report is not yet a human wait. The poll after the grace decides.
     else if (Date.now() - Date.parse(t.latestRunCompletedAt ?? '') < TURN_END_GRACE_MS && !currentReport(job, t)) { job.state = 'running'; job.reason = 'Turn just ended; waiting to see whether it resumes'; }
@@ -151,6 +156,7 @@ export async function reconcile(c: Config, store: Store, runtime: Runtime, track
     }
     store.save(job);
   })));
+  if (allowMonitorStop) await auth.finish(c, tracker);
 }
 
 // A verified finished run leaves the owner's T3 list on its own once its workspace is cleaned up, whatever its kind and

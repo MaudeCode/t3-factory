@@ -18,6 +18,7 @@ const ORCHESTRATION_PROTOCOL_HEADER = 'x-t3-orchestration-protocol', ORCHESTRATI
 
 const providerPayloadSchema = z.object({ providers: z.array(z.object({
       instanceId: z.string(), driver: z.string(), status: z.string(), installed: z.boolean(), enabled: z.boolean(),
+      auth: z.object({ status: z.string().optional() }).passthrough().optional(), checkedAt: z.string().optional(),
       models: z.array(z.object({ slug: z.string(), aliases: z.array(z.string()).optional() }).passthrough()),
       usageLimits: z.object({ checkedAt: z.string(), unavailable: z.unknown().optional(), windows: z.array(z.object({
         id: z.string(), usedPercent: z.number(), resetsAt: z.string().optional(), windowDurationMins: z.number().optional(),
@@ -188,6 +189,11 @@ export class T3 implements Runtime {
   projects() { return this.projection.projects(); }
   runLink(id: string) { return this.threadLink(id); }
   runMissing(id: string) { return this.threadMissing(id); }
+  async resume(threadId: string, messageId: string) {
+    await this.dispatch({ type: 'message.dispatch', commandId: randomUUID(), threadId, messageId,
+      createdBy: 'agent', creationSource: 'server', attachments: [], dispatchMode: { type: 'start_immediately' },
+      text: 'Forge detected restored provider sign-in. Continue the same assigned job in this thread. Preserve all holds, approval requirements and ownership checks.' });
+  }
   async settleRun({ id, updatedAt }: RuntimeRun) {
     await this.dispatch({ type: 'thread.auto-settle', commandId: randomUUID(), threadId: id, snapshotAt: updatedAt });
   }

@@ -29,6 +29,8 @@ export interface Job {
   // When reconciliation last saw the job resume from waiting; an awaiting-human report written earlier has been answered.
   resumedAt?: string;
   reportMissing?: true;
+  authWait?: { turnId: string; holdId: string };
+  authResumeAttempted?: true;
   automationMessageIds?: string[];
   dismissedAt?: string;
   dismissedHead?: string;

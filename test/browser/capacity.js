@@ -327,7 +327,7 @@ async function scheduleStatus() {
   assert(auto().dataset.tip === 'Automation on', 'no timer leaves the plain state');
   return { passed: true, viewport: [innerWidth, innerHeight] };
 }
-const COWTAIL = { url: 'https://cowtail.example.test', events: { needsYou: 'today', failed: 'today', quotaHold: 'today', noPr: 'today', finished: 'whenever', intake: 'whenever', intakeProblems: 'today', intakePromoted: 'whenever', intakeHeld: 'today', intakeNeedsYou: 'today' } };
+const COWTAIL = { url: 'https://cowtail.example.test', events: { needsYou: 'today', failed: 'today', providerAuth: 'now', quotaHold: 'today', noPr: 'today', finished: 'whenever', intake: 'whenever', intakeProblems: 'today', intakePromoted: 'whenever', intakeHeld: 'today', intakeNeedsYou: 'today' } };
 const notificationSection = () => [...root.querySelectorAll('section.section')].find(el => el.querySelector('h2')?.textContent.startsWith('Phone notifications'));
 const chosenDelivery = label => notificationSection().querySelector(`[role="radiogroup"][aria-label="${label}"] [aria-checked="true"]`).textContent.trim();
 const NOTIFICATIONS = '/settings/notifications';
@@ -339,13 +339,13 @@ async function notificationsOff() {
   assert(notificationSection().querySelectorAll('button[aria-label="Send a test notification"]').length === 1, 'the test button is still offered');
   return { passed: true, viewport: [innerWidth, innerHeight] };
 }
-// Nine Off/Whenever/Today/Now groups through the real Segmented control, Save and reload.
+// Off/Whenever/Today/Now groups through the real Segmented control, Save and reload.
 async function notificationChoices() {
   await showNotifications();
   const groups = [...notificationSection().querySelectorAll('[role="radiogroup"]')];
-  assert(groups.map(g => g.getAttribute('aria-label')).join() === 'Run needs you,Failures,Quota holds,Finished without a PR,Finished runs,New intake,Intake problems,Intake promoted,Intake held,Intake needs you', 'one group per event type');
+  assert(groups.map(g => g.getAttribute('aria-label')).join() === 'Run needs you,Failures,Provider sign-in,Quota holds,Finished without a PR,Finished runs,New intake,Intake problems,Intake promoted,Intake held,Intake needs you', 'one group per event type');
   assert(groups.every(g => [...g.querySelectorAll('[role="radio"]')].map(b => b.textContent.trim()).join() === 'Off,Whenever,Today,Now'), 'each group offers Off, Whenever, Today and Now');
-  assert(chosenDelivery('Finished runs') === 'Whenever' && chosenDelivery('Quota holds') === 'Today', 'the saved choices are selected');
+  assert(chosenDelivery('Provider sign-in') === 'Now' && chosenDelivery('Finished runs') === 'Whenever' && chosenDelivery('Quota holds') === 'Today', 'the saved choices are selected');
   [...notificationSection().querySelectorAll('[role="radiogroup"][aria-label="Quota holds"] [role="radio"]')].find(b => b.textContent.trim() === 'Now').click(); await settle();
   await store.actions.save(); await mount(NOTIFICATIONS);
   assert(writes.at(-1).config.cowtail.events.quotaHold === 'now' && chosenDelivery('Quota holds') === 'Now', 'a choice survives Save and reload');

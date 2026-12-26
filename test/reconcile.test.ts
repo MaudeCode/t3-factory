@@ -8,7 +8,7 @@ import { T3 } from '../src/t3/clients.ts';
 import type { OverrideLimits } from '../src/config.ts';
 import type { ReconcileEvidence } from '../src/store.ts';
 import { projectRuns, v2Thread } from './v2-fixture.ts';
-import { dispatchFixture } from './dispatch-fixture.ts';
+import { dispatchFixture, providerFailureFixture } from './dispatch-fixture.ts';
 
 test('an answered wait gets turn-end grace and then a missing report without losing linked PRs', async t => {
   const f = dispatchFixture(t), now = Date.parse('2026-02-01T12:00:00Z');
@@ -128,4 +128,77 @@ for (const [name, refusal] of Object.entries(refusals)) test(`a reconcile reques
   if (refusal.message) assert.match(result.message ?? '', refusal.message);
   assert.equal(f.launches.length, 0);
   assert.deepEqual(f.store.plans(), []);
+});
+
+test('provider auth groups failed turns immediately and keeps error details private', async t => {
+  const f = providerFailureFixture(t);
+  f.failedProvider.auth.status = 'unknown';
+  f.fail(3, 'HTTP 401: OAuth token expired (private-data)');
+  f.fail(4, '403 Forbidden');
+  for (const thread of f.threads) thread.latestRunCompletedAt = new Date().toISOString();
+  await f.tick();
+  await f.tick();
+  const events = f.store.events(10, undefined, 'provider.auth_expired');
+  assert.deepEqual(events.map(e => [e.data.providerDriver, e.data.instanceId, e.data.jobs]), [['codex', 'codex', ['FIX-3', 'FIX-4']]]);
+  assert.doesNotMatch(JSON.stringify(events), /private-data/);
+  for (const job of f.store.jobs()) {
+    assert.equal(job.state, 'waiting');
+    assert.match(job.reason, /sign in/i);
+  }
+});
+
+test('provider auth resumes only the failed thread once after confirmed recovery', async t => {
+  const f = providerFailureFixture(t);
+  const job = f.fail(3);
+  const question = f.fail(4), held = f.fail(5);
+  await f.tick();
+  f.failedProvider.auth.status = 'unknown';
+  await f.tick();
+  assert.equal(f.dispatch.mock.callCount(), 0);
+  writeFileSync(question.reportPath, JSON.stringify({ jobId: question.id, status: 'awaiting-human', reason: 'Confirm merge?', prUrls: [] }));
+  f.tasks.find(task => task.id === held.taskId)!.holdReason = 'Owner paused';
+  f.failedProvider.auth.status = 'authenticated';
+  f.failedProvider.checkedAt = new Date().toISOString();
+  await f.tick();
+  await f.tick();
+  assert.deepEqual(f.dispatch.mock.calls.map(call => {
+    const command = call.arguments[0] as { type: string; threadId: string; messageId: string };
+    return [command.type, command.threadId, f.store.job(job.id)?.automationMessageIds?.includes(command.messageId)];
+  }), [['message.dispatch', job.threadId, true]]);
+  assert.equal(f.store.job(question.id)?.reason, 'Confirm merge?');
+  assert.equal(f.store.job(job.id)?.thread?.branch, 'feat/example');
+  assert.equal(f.launches.length, 0);
+});
+
+test('provider auth ignores ordinary simultaneous failures and stale healthy snapshots', async t => {
+  const f = providerFailureFixture(t);
+  f.failedProvider.auth.status = 'authenticated';
+  f.fail(3, 'connection closed'); f.fail(4, 'provider overloaded');
+  await f.tick();
+  assert.equal(f.store.events(10, undefined, 'provider.auth_expired').length, 0);
+  f.fail(5, 'Login required');
+  await f.tick();
+  await f.tick();
+  assert.equal(f.store.events(10, undefined, 'provider.auth_expired').length, 1);
+  assert.equal(f.dispatch.mock.callCount(), 0);
+});
+
+test('a failed settlement milestone with a signed-out provider pauses before the generic wait', async t => {
+  const f = providerFailureFixture(t), job = f.fail(3);
+  f.threads[0].status = 'idle';
+  f.store.record('thread.run_settled', 'Failed', { milestoneId: 'settled', runId: 'turn-3', outcome: 'failed' }, job.id);
+  await f.tick();
+  assert.match(f.store.job(job.id)!.reason, /sign in/i);
+});
+
+test('an uncertain auth resume is visible and never replayed', async t => {
+  const f = providerFailureFixture(t), job = f.fail(3);
+  await f.tick();
+  f.failedProvider.auth.status = 'authenticated';
+  f.failedProvider.checkedAt = new Date().toISOString();
+  f.dispatch.mock.mockImplementation(async () => { throw new Error('Connection closed'); });
+  await f.tick();
+  await f.tick();
+  assert.equal(f.dispatch.mock.callCount(), 1);
+  assert.match(f.store.job(job.id)!.reason, /not confirmed/i);
 });

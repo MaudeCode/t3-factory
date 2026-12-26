@@ -48,6 +48,12 @@ Any other report goes through the usual verifier: valid complete or no-work repo
 
 Stopped and orphaned runs, and a turn whose command roster has emptied without a report, then surface the missing-report diagnostic. Human requests, runtime handoffs and non-command workers retain their existing protection. Passive monitors still use the monitoring timeout; a mixed monitor/command roster never authorizes timeout cancellation. A watched pull request whose watch reports `checksPending` is progressing (`checksRunning` in `src/t3/run.ts`): its monitor never expires, so it keeps watching without holding a slot and is never stopped as stalled, and the admission fingerprint includes the flag so CI finishing re-evaluates the slot. T3 wakes the thread when those checks finish, and that turn restarts the idle clock.
 
+### Provider authentication
+
+Forge checks a failed shell turn or its matching settlement milestone against the provider catalog. A signed-out instance or an authentication error in `lastErrorCode` or `lastError` opens a [sign-in hold](development.md#provider-sign-in). Concurrent generic failures alone can also mean a transport outage and keep the ordinary missing-report path.
+
+The same enabled, installed instance must report `ready` and `auth.status` of `authenticated` after signing out. When only the turn indicated expiry, the provider's `checkedAt` must advance. Recovery uses `message.dispatch` in the original thread, once per job, without changing the model, workspace or approvals. Human requests, current reports, stopped or settled threads and ticket holds prevent recovery.
+
 ## Stopping runs
 
 Stop is shared by operator requests, stalled-monitor recovery, and verified-completion monitor cleanup through `T3.stop`. It reads fresh bounded control state, interrupts the newest preparing, starting, running, or waiting run with `holdQueue: true`, or the latest settled run when provider background tasks or active background turn items remain. Queued runs, persistent dynamic tools, rolled-back items, and inactive provider rosters do not supply work to interrupt. With no owning run it disables visible linked PR watches; no work is a successful no-op. It uses the public RPC commands, never internal `thread.stop`, provider-session detachment, or queue resumption.

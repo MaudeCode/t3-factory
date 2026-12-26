@@ -7,9 +7,10 @@ import { T3 } from '../src/t3/clients.ts';
 import { Kanvil } from '../src/kanvil.ts';
 import type { Ticket, Tracker } from '../src/tracker.ts';
 import { Store } from '../src/store.ts';
-import { cycle } from '../src/scheduler.ts';
+import { cycle, reconcile } from '../src/scheduler.ts';
 import { FactoryService } from '../src/service.ts';
 import type { Thread } from '../src/t3/run.ts';
+import { projectRuns, v2Thread } from './v2-fixture.ts';
 import { createTempGitRepo, createTestConfig, installFakeGh, installTestConfig, onCleanup, quotaWindows } from './test-env.ts';
 
 export * from './test-env.ts';
@@ -85,4 +86,25 @@ export function serviceFixture(t: TestContext, options: { liveT3?: boolean; open
     else { internal.stopped = true; clearTimeout(internal.timer); await internal.queue; }
   });
   return { ...f, service, internal };
+}
+
+// Real failed shell turns and provider snapshots, with no live provider or thread mutations.
+export function providerFailureFixture(t: TestContext) {
+  const f = dispatchFixture(t);
+  const provider = { ...f.provider(), auth: { status: 'unauthenticated' }, checkedAt: '2026-01-01T00:00:00Z' };
+  t.mock.method(f.t3, 'providers', async () => [provider]);
+  t.mock.method(f.t3, 'detail', async () => ({ messages: [], responses: [] }));
+  const dispatch = t.mock.method(f.t3, 'dispatch', async () => ({}));
+  function fail(number: number, lastError = 'Provider request failed') {
+    const id = 'job-' + number, threadId = 'thread-' + number, taskId = 'task-' + number;
+    f.tasks.push(f.task(taskId, number, 'in_progress'));
+    f.threads.push(v2Thread({ id: threadId, providerInstanceId: 'codex', modelSelection: f.c.models[0].model,
+      branch: 'feat/example', status: 'failed', latestRunId: 'turn-' + number, lastError }));
+    f.store.save({ id, kind: 'ticket', projectId: 'FIX', taskId, ticketKey: 'FIX-' + number, threadId, messageId: 'initial',
+      providerDriver: 'codex', modelSelection: f.c.models[0].model, createdAt: provider.checkedAt, state: 'running',
+      reason: 'Running', lastPersonalActivity: null, reportPath: join(f.dir, id + '.json'), prUrls: [], completedAt: null });
+    return f.store.job(id)!;
+  }
+  return { ...f, failedProvider: provider, dispatch, fail,
+    tick: () => reconcile(f.c, f.store, f.t3, f.kanvil, projectRuns([...f.threads])) };
 }

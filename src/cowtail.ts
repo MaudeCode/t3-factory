@@ -20,14 +20,16 @@ export function cowtailSettings(c: Pick<Config, 'cowtail'>, token = process.env.
 const prLinks = (urls: string[]) => urls.map(url => ({ label: url.replace(/^https:\/\/github\.com\//, ''), url }));
 
 // Each setting in cowtail.events, with the fixed kind of the items it covers. The setting picks their urgency or turns them off.
-const KINDS = { needsYou: 'question', failed: 'failure', quotaHold: 'fyi', noPr: 'done', finished: 'done', intake: 'fyi', intakeProblems: 'failure', intakePromoted: 'done', intakeHeld: 'fyi', intakeNeedsYou: 'question' } as const satisfies Record<keyof CowtailEvents, CowtailItem['kind']>;
+const KINDS = { needsYou: 'question', failed: 'failure', providerAuth: 'alert', quotaHold: 'fyi', noPr: 'done', finished: 'done', intake: 'fyi', intakeProblems: 'failure', intakePromoted: 'done', intakeHeld: 'fyi', intakeNeedsYou: 'question' } as const satisfies Record<keyof CowtailEvents, CowtailItem['kind']>;
 
 // The journal events that reach the owner's phone and the setting each one belongs to. Every other event posts nothing.
 function eventSetting(event: FactoryEvent, events: CowtailEvents, urls: () => string[]): { key: keyof CowtailEvents; title?: string; body?: string } | undefined {
   const { state, reason, stage, message } = event.data;
+  if (event.kind === 'provider.auth_expired' && Array.isArray(event.data.jobs))
+    return { key: 'providerAuth', body: `Paused jobs: ${event.data.jobs.join(', ')}` };
   if (event.kind === 'thread.needs_input' && !event.data.inactive) return { key: 'needsYou' };
   if (event.kind === 'job.state' && event.jobId) {
-    if (state === 'waiting' && event.data.requestId) return; // The request owns its Cowtail item.
+    if (state === 'waiting' && (event.data.requestId || event.data.authHold)) return; // The request or provider owns the Cowtail item.
     if (state === 'waiting' && event.data.reportMissing === true) return { key: 'failed' };
     if (state === 'waiting') return { key: 'needsYou' };
     if (state === 'complete' && (events.finished !== 'off' || events.noPr !== 'off'))

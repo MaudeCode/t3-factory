@@ -12,6 +12,9 @@ export interface RuntimeRun {
   worktreePath: string | null;
   updatedAt: string;
   latestUserMessageAt: string | null;
+  turnFailed?: boolean;
+  authFailure?: boolean;
+  resumeBlocked?: boolean;
   latestTurnId?: string | null;
   latestRunCompletedAt?: string | null;
   archivedAt: string | null;
@@ -54,6 +57,7 @@ export interface ConversationItem {
 export interface RuntimeProvider {
   instanceId: string; driver: string; status: string; installed: boolean; enabled: boolean;
   models: { slug: string; aliases?: string[]; [key: string]: unknown }[];
+  auth?: { status?: string }; checkedAt?: string;
   usageLimits?: { checkedAt: string; unavailable?: unknown; windows: { id: string; usedPercent: number; resetsAt?: string; windowDurationMins?: number }[] };
   [key: string]: unknown;
 }
@@ -85,6 +89,7 @@ export interface Runtime {
   subscribeChanges(callback: (change: 'providers' | 'runs') => void, signal: AbortSignal, onError?: (error: unknown) => void): Promise<void>;
   close(): Promise<void>;
   prepareRun(): Promise<PreparedRun>;
+  resume?(id: string, messageId: string): Promise<void>;
   stop(id: string): Promise<void>;
   runMissing(id: string): Promise<boolean>;
   runLink(id: string): Promise<string>;

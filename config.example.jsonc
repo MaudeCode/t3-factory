@@ -38,7 +38,7 @@
   },
   // Optional phone notifications. Set together with COWTAIL_TOKEN in .env, or leave both out.
   // Each event type is "off", "whenever", "today" or "now"; omitted ones take the defaults shown.
-  // "cowtail": { "url": "https://cowtail.example.com", "events": { "needsYou": "today", "failed": "today", "quotaHold": "today", "noPr": "today", "finished": "whenever", "intake": "whenever", "intakeProblems": "today", "intakePromoted": "whenever", "intakeHeld": "today", "intakeNeedsYou": "today" } },
+  // "cowtail": { "url": "https://cowtail.example.com", "events": { "needsYou": "today", "failed": "today", "providerAuth": "now", "quotaHold": "today", "noPr": "today", "finished": "whenever", "intake": "whenever", "intakeProblems": "today", "intakePromoted": "whenever", "intakeHeld": "today", "intakeNeedsYou": "today" } },
   "models": [
     {
       "id": "default-model",

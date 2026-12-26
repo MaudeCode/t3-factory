@@ -66,7 +66,7 @@ test('shell and webhook deliveries share a request, while a second approval gets
   using f = fixture();
   const hook = f.hooks(), at = '2026-11-02T01:10:00.000Z', phone: ReturnType<typeof cowtailItem>[] = [];
   f.store.onEvent = event => {
-    const item = cowtailItem(event, () => [], { failed: 'now', needsYou: 'now', quotaHold: 'off', noPr: 'off', finished: 'off', intake: 'off', intakeProblems: 'off', intakePromoted: 'off', intakeHeld: 'off', intakeNeedsYou: 'off' }, 'https://example.org');
+    const item = cowtailItem(event, () => [], { failed: 'now', providerAuth: 'now', needsYou: 'now', quotaHold: 'off', noPr: 'off', finished: 'off', intake: 'off', intakeProblems: 'off', intakePromoted: 'off', intakeHeld: 'off', intakeNeedsYou: 'off' }, 'https://example.org');
     if (item) phone.push(item);
   };
   const deliver = (type: string, requestId: string, threadId = f.job.threadId) => {

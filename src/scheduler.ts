@@ -2,6 +2,7 @@ import { createHash, randomUUID, randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { join } from 'node:path';
 import { githubRepoPattern, PROVIDERS, ticketKeyPattern, formatBytes } from '../web/lib/format.js';
+import { authHeld } from './provider-auth.ts';
 import { SUPPORTED_DRIVERS, providerKey, providerMeta, loadConfig, type Config, type OverrideLimits, type DispatchProvider, type ProviderConfigKey, type Project } from './config.ts';
 import { setGitHubClient, openPullRequests, repositoryRefs, ticketArtifacts, branchConflict } from './git-verify.ts';
 import type { GitHub } from './github-client.ts';
@@ -345,6 +346,11 @@ async function cycleNow(c: Config, store: Store, options: CycleOptions, clients:
       await backgroundCheckpoint();
       const stream = streams.find(s => s.driver === driver);
       if (!stream || busy.has(driver!)) continue;
+      if (authHeld(store, stream.driver, preset.model.instanceId)) {
+        stream.models.push({ id: preset.id, name: preset.name, reason: 'provider-auth-expired' });
+        if (stream.reason !== 'ready') stream.reason = 'provider-auth-expired';
+        continue;
+      }
       let reason = 'ready';
       try {
         const quota = await backgroundRead(() => readModelQuota(runtime, c, store.instanceReservations(preset.model.instanceId), preset.id, !!options.manual));
@@ -555,6 +561,10 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
     const parked = jobs.filter(j => j.state === 'waiting');
     const planDismissed = new Set(activePlanId ? store.plan(activePlanId)?.dismissed : undefined);
     const driver = plan?.driver ?? instances.get(preset.model.instanceId);
+    // A direct owner start with an explicit preset still uses its ordinary live provider checks.
+    const automatic = !options.manual || options.auto || options.agent || options.continuation || activePlanId || previewPlan;
+    const authBlocked = (driver: string) => automatic && authHeld(store, driver, preset.model.instanceId);
+    if (driver && authBlocked(driver)) return decision('provider-auth-expired', { driver });
     const queued = ticketKey && queuedPlan(store, ticketKey);
     if (queued && queued.id !== activePlanId) return decision('ticket-queued', { ticket: ticketKey, planId: queued.id, message: 'Ticket has a queued run. Cancel it before starting with different choices.' });
     const providerBusy = driver && busyProviders(jobs, shell.runs, instances, c.monitoringTimeoutMinutes, c.concurrency, undefined, options).has(driver);
@@ -716,6 +726,7 @@ async function dispatchOne(c: Config, store: Store, options: CycleOptions, plan?
         return decision(refusal.reason, refusal);
       }
       if (plan && currentQuota.driver !== plan.driver || options.provider && currentQuota.driver !== options.provider) return decision('provider-mapping-changed');
+      if (authBlocked(currentQuota.driver)) return decision('provider-auth-expired');
       const currentManualCodex = manualPolicy && currentQuota.provider === 'Codex';
       if (!currentQuota.hasAllowance && !spendCredits) return decision(currentManualCodex ? 'codex-quota-exhausted' : 'quota-exhausted', { quota: currentQuota });
       const liveWaitLimit = waitingGate(c, currentJobs, fresh.runs);
@@ -868,7 +879,8 @@ export async function refreshQuota(c: Config, store: Store, runtime: Runtime, cu
     });
     stream.models = presets.map(preset => {
       const result = results.find(result => result.id === preset.id)!;
-      const reason = 'error' in result ? safeError(result.error) : !result.quota!.hasAllowance ? 'quota-exhausted' : !result.quota!.allowed ? 'quota-budget' : constraint ?? (!preset.automatic ? 'no-eligible-model' : activity ?? 'ready');
+      const reason = authHeld(store, stream.driver, preset.model.instanceId) ? 'provider-auth-expired'
+        : 'error' in result ? safeError(result.error) : !result.quota!.hasAllowance ? 'quota-exhausted' : !result.quota!.allowed ? 'quota-budget' : constraint ?? (!preset.automatic ? 'no-eligible-model' : activity ?? 'ready');
       return { id: preset.id, name: preset.name, reason };
     });
     const quota = results.find(result => result.quota)?.quota;
