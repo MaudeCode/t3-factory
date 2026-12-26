@@ -21,6 +21,28 @@ export type Release = z.infer<typeof releasesSchema>['repository']['releases']['
 const author = z.object({ login: z.string() }).nullable().transform(actor => actor?.login ?? null);
 const truncated = z.object({ hasNextPage: z.boolean() });
 const checkRun = z.object({ name: z.string(), startedAt: z.string().nullable(), completedAt: z.string().nullable(), conclusion: z.string().nullable() });
+// The rollup selects current checks, unlike the historical suites used by time reports.
+const gateQuery = `query($owner:String!,$repo:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){
+  state isDraft headRefOid timelineItems(last:1,itemTypes:[READY_FOR_REVIEW_EVENT]){nodes{...on ReadyForReviewEvent{createdAt}}}
+  commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{
+    ...on CheckRun{name status conclusion completedAt isRequired(pullRequestNumber:$number) checkSuite{status workflowRun{id runAttempt createdAt}}}
+    ...on StatusContext{state isRequired(pullRequestNumber:$number)}
+  }}}}}}
+}}}`;
+const gateContext = z.union([
+  checkRun.omit({ startedAt: true }).extend({ status: z.string(), isRequired: z.boolean(), checkSuite: z.object({
+    status: z.string(), workflowRun: z.object({ id: z.string().min(1), runAttempt: z.number().int().positive(), createdAt: z.iso.datetime() }).nullable(),
+  }) }),
+  z.object({ state: z.string(), isRequired: z.boolean() }),
+]);
+const gateSchema = z.object({ repository: z.object({ pullRequest: z.object({
+  state: z.string(), isDraft: z.boolean(), headRefOid: z.string(),
+  timelineItems: z.object({ nodes: z.array(z.object({ createdAt: z.iso.datetime() })) }),
+  commits: z.object({ nodes: z.array(z.object({ commit: z.object({ oid: z.string(), statusCheckRollup: z.object({
+    contexts: z.object({ nodes: z.array(gateContext), pageInfo }),
+  }).nullable() }) })) }),
+}) }) });
+
 const commitSchema = z.object({
   oid: z.string(), committedDate: z.string(),
   checkSuites: z.object({ nodes: z.array(z.object({ createdAt: z.string(), app: z.object({ slug: z.string() }).nullable(), checkRuns: z.object({ nodes: z.array(checkRun), pageInfo: truncated }).nullable() })), pageInfo: truncated }).nullable(),
@@ -102,11 +124,11 @@ export class GitHub {
     return payload.data;
   }
   /** Every page of one connection of a repository. */
-  private async pages<T>(repository: string, text: string, page: (data: unknown) => { nodes: T[]; pageInfo: z.infer<typeof pageInfo> }, what: string, signal?: AbortSignal) {
+  private async pages<T>(repository: string, text: string, page: (data: unknown) => { nodes: T[]; pageInfo: z.infer<typeof pageInfo> }, what: string, signal?: AbortSignal, variables = {}) {
     const { owner, repo, stop } = this.read(repository, signal);
     const rows: T[] = [], cursors = new Set<string>(); let cursor: string | null = null;
     for (;;) {
-      const { nodes, pageInfo } = page(await this.graphql(text, { owner, repo, cursor }, stop));
+      const { nodes, pageInfo } = page(await this.graphql(text, { owner, repo, cursor, ...variables }, stop));
       rows.push(...nodes);
       if (rows.length > 1000 || pageInfo.hasNextPage && rows.length >= 1000) throw new Error(`GitHub ${what} inventory exceeds its verified limit`);
       if (!pageInfo.hasNextPage) return rows;
@@ -118,6 +140,23 @@ export class GitHub {
   pullRequests(repository: string, signal = readContext()?.signal) { return this.pages(repository, query, data => pageSchema.parse(data).repository.pullRequests, 'pull request', signal); }
   /** Every release with its notes, drafts included. */
   releases(repository: string, signal = readContext()?.signal) { return this.pages(repository, releasesQuery, data => releasesSchema.parse(data).repository.releases, 'release', signal); }
+  /** A ready PR's current rollup. Discard the whole read if the PR changes beneath pagination. */
+  async prGates(repository: string, number: number, head: string, signal = readContext()?.signal) {
+    let readyAt: string | undefined, changed = false;
+    const checks = await this.pages(repository, gateQuery, data => {
+      const pr = gateSchema.parse(data).repository.pullRequest;
+      const commit = pr.commits.nodes[0]?.commit, contexts = commit?.statusCheckRollup?.contexts;
+      const ready = pr.timelineItems.nodes[0]?.createdAt ?? '';
+      if (pr.state !== 'OPEN' || pr.isDraft || head !== pr.headRefOid || head !== commit?.oid || !contexts ||
+          (readyAt !== undefined && readyAt !== ready)) {
+        changed = true;
+        return { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
+      }
+      readyAt = ready;
+      return contexts;
+    }, 'pull request check', signal, { number });
+    return { checks: changed ? [] : checks, ready: Date.parse(readyAt ?? '') || 0 };
+  }
   /** A pull request's commits with their check runs and timestamped statuses, its top-level comments, reviews and thumbs-up reactions, every page. */
   async prTimeline(repository: string, number: number, signal = readContext()?.signal): Promise<PrTimeline> {
     const { owner, repo, stop } = this.read(repository, signal);

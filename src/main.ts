@@ -11,6 +11,7 @@ import { cycle, stopJob, dismissDeletedJob, cancelPlan, dismissPlanTicket, setPl
 import { log, safeError } from './log.ts';
 import { FactoryService } from './service.ts';
 import { callControl, commandFor, dispatchOptions, localCommand, readAnswer, refuseRunCaller, type ControlCommand } from './control.ts';
+import { verifyCommits } from './git-verify.ts';
 import { codexApprovalCommand } from './codex-approval.ts';
 import { dismissSessionTicket } from './session-tickets.ts';
 import { saveSettings, editConfig, modelCatalog, sourceCatalog } from './settings.ts';
@@ -305,6 +306,12 @@ if (command === 'web') {
     const result = command === 'config-get' ? loadConfig(configPath) : saveSettings(JSON.parse(readFileSync(0, 'utf8')), configPath);
     console.log(JSON.stringify(result));
   } catch (e) { console.error(e instanceof ZodError ? e.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('; ') : safeError(e)); process.exitCode = 1; }
+} else if (command === 'verify-commits') {
+  try {
+    const [, , , base, repository] = process.argv;
+    if (!base || process.argv.length > 5) throw new Error('Usage: forge verify-commits BASE [OWNER/REPO]');
+    console.log(JSON.stringify({ commits: await verifyCommits(process.cwd(), base, repository), repository }));
+  } catch (e) { console.error(safeError(e)); process.exitCode = 1; }
 } else if (command === 'approval-record' || command === 'approval-check') {
   try {
     const [, , , repository, number, file] = process.argv;
@@ -347,6 +354,6 @@ if (command === 'web') {
     process.exitCode = result.code;
   }
 } else {
-  console.error('Usage: forge status | doctor | once [--dry-run] | run | pause | resume | queue-pause | queue-resume | upstream-pause | upstream-resume | repair-pause | repair-resume | triage-pause | triage-resume | triage-run [TICKET_ID] | triage-retry TICKET_ID [--override-limits] | triage-promote TICKET_ID [--override-limits] | triage-close TICKET_ID [--reason cannot_reproduce|out_of_scope|no_action] | ticket KEY | epic EPIC_ID | config-get | config-save | model-catalog | sources | cowtail-test | web | web-pair | mcp | job-stop JOB_ID | phase JOB_ID PHASE_KEY PHASE | job-dismiss JOB_ID [--reset-ticket] | plan-cancel PLAN_ID | plan-dismiss PLAN_ID TASK_ID | plan-order PLAN_ID... | plan-override PLAN_ID [--override-limits | --override idle,reserve,labels,providers] | plan-provider PLAN_ID [--model auto|MODEL_ID] [--provider codex|claudeAgent|antigravity] | session-dismiss TASK_ID | cleanup [OPERATOR] < REQUEST_JSON | cleanup-cancel INSPECTION_ID | approval-record OWNER/REPO PR_NUMBER PROOF_FILE | approval-check OWNER/REPO PR_NUMBER PROOF_FILE | dispatch [--ticket KEY [--answer-file PATH] | --reconcile KEY | --upstream OWNER/REPO | --epic EPIC_ID] [--model auto|MODEL_ID] [--provider codex|claudeAgent|antigravity] [--override-limits | --override idle,reserve,labels,providers] [--chain first|all] [--dry-run]');
+  console.error('Usage: forge status | doctor | once [--dry-run] | run | pause | resume | queue-pause | queue-resume | upstream-pause | upstream-resume | repair-pause | repair-resume | triage-pause | triage-resume | triage-run [TICKET_ID] | triage-retry TICKET_ID [--override-limits] | triage-promote TICKET_ID [--override-limits] | triage-close TICKET_ID [--reason cannot_reproduce|out_of_scope|no_action] | ticket KEY | epic EPIC_ID | config-get | config-save | model-catalog | sources | cowtail-test | web | web-pair | mcp | job-stop JOB_ID | phase JOB_ID PHASE_KEY PHASE | job-dismiss JOB_ID [--reset-ticket] | plan-cancel PLAN_ID | plan-dismiss PLAN_ID TASK_ID | plan-order PLAN_ID... | plan-override PLAN_ID [--override-limits | --override idle,reserve,labels,providers] | plan-provider PLAN_ID [--model auto|MODEL_ID] [--provider codex|claudeAgent|antigravity] | session-dismiss TASK_ID | cleanup [OPERATOR] < REQUEST_JSON | cleanup-cancel INSPECTION_ID | verify-commits BASE [OWNER/REPO] | approval-record OWNER/REPO PR_NUMBER PROOF_FILE | approval-check OWNER/REPO PR_NUMBER PROOF_FILE | dispatch [--ticket KEY [--answer-file PATH] | --reconcile KEY | --upstream OWNER/REPO | --epic EPIC_ID] [--model auto|MODEL_ID] [--provider codex|claudeAgent|antigravity] [--override-limits | --override idle,reserve,labels,providers] [--chain first|all] [--dry-run]');
   process.exitCode = 2;
 }

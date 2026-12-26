@@ -188,6 +188,11 @@ export class T3 implements Runtime {
   projects() { return this.projection.projects(); }
   runLink(id: string) { return this.threadLink(id); }
   runMissing(id: string) { return this.threadMissing(id); }
+  async wakeForChecks(threadId: string, key: string, text: string) {
+    // Never steer or queue behind a native wake that won the race.
+    await this.dispatch({ type: 'message.dispatch', commandId: key, threadId, messageId: key, text, attachments: [],
+      createdBy: 'agent', creationSource: 'mcp', dispatchMode: { type: 'start_immediately' } });
+  }
   async settleRun({ id, updatedAt }: RuntimeRun) {
     await this.dispatch({ type: 'thread.auto-settle', commandId: randomUUID(), threadId: id, snapshotAt: updatedAt });
   }

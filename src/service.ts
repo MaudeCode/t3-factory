@@ -188,7 +188,7 @@ export class FactoryService {
     this.timer ??= setTimeout(() => { this.timer = undefined; this.wake('timer'); }, this.pollSeconds * 1000);
     this.runLane('reconcile', async () => {
       const c = this.configure(), tracker = await this.ensureTracker(c);
-      await reconcile(c, this.store, this.runtime, tracker, (await this.runtime.snapshot()).runs, true, false);
+      await reconcile(c, this.store, this.runtime, tracker, (await this.runtime.snapshot()).runs, true, false, this.github);
       if (!this.stopped) this.scheduleAdmissions(reason, 'tickets');
       await sweepTimeReports(c, this.store, this.runtime, tracker, this.github);
     });

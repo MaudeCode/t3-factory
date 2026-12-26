@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import type { CompletionReport } from './completion.ts';
 import type { Project, Config } from './config.ts';
-import { gh } from './github-client.ts';
+import type { RuntimeRun } from './runtime.ts';
+import { stableRequestId } from './tracker.ts';
+import { gh, pullRequestRef, type GitHub } from './github-client.ts';
 import { safeError, log } from './log.ts';
 import { backgroundRead, readAll, backgroundCheckpoint } from './read-context.ts';
 import type { Job, Store } from './store.ts';
@@ -87,6 +89,49 @@ export async function reviewedCandidate(job: Job, report: CompletionReport): Pro
   if (compared.relation === 'forward') return range.candidate;
   log('upstream-range-not-forward', { jobId: job.id, repo: u.repo, base: range.base, candidate: range.candidate, relation: compared.relation });
   return undefined;
+}
+
+// Native PR watches report check changes, but a name that passed on a draft can pass again
+// without a native wake. Re-read on a changed watch and on the maintenance pass if T3 missed it.
+function terminalRuns(pr: Awaited<ReturnType<GitHub['prGates']>>, head: string, since: number) {
+  const runs = new Set<string>();
+  // GitHub timestamps have second precision. A gate can finish as the waiting turn starts.
+  const earliest = Math.floor(since / 1000) * 1000;
+  for (const check of pr.checks) {
+    if ('state' in check) {
+      if (check.isRequired && check.state !== 'SUCCESS') return [];
+      continue;
+    }
+    if (!check.isRequired && check.name !== 'CI Gate') continue;
+    if (check.status !== 'COMPLETED' || check.conclusion !== 'SUCCESS' || check.checkSuite.status !== 'COMPLETED') return [];
+    const run = check.checkSuite.workflowRun;
+    if (run && Date.parse(run.createdAt) >= pr.ready && Date.parse(check.completedAt ?? '') >= earliest) {
+      runs.add(JSON.stringify([head, run.id, run.runAttempt]));
+    }
+  }
+  return [...runs].sort();
+}
+
+export async function pendingGateWake(store: Store, github: GitHub, job: Job, thread: RuntimeRun) {
+  for (const link of thread.pullRequests) {
+    if (!link.watching || link.source === 'stack-dismissed' || !link.headSha) continue;
+    const head = link.headSha, ref = pullRequestRef(link.url);
+    if (!ref) continue;
+    const key = `prGate:${job.id}:${ref.repo}#${ref.number}`;
+    const saved: { revision?: string; nextRead?: number; delivered?: string[] } = JSON.parse(store.get(key) ?? '{}');
+    if (saved.revision === link.checkRevision && Date.now() < (saved.nextRead ?? 0)) continue;
+    const state = { revision: link.checkRevision, nextRead: Date.now() + 60_000, delivered: saved.delivered ?? [] };
+    store.set(key, JSON.stringify(state));
+    const pr = await backgroundRead(() => github.prGates(ref.repo, Number(ref.number), head));
+    const runs = terminalRuns(pr, head, Date.parse(thread.latestTurnStartedAt ?? job.createdAt));
+    const news = runs.filter(run => !state.delivered.includes(run));
+    if (!news.length) continue;
+    return {
+      request: stableRequestId(JSON.stringify([key, news])),
+      text: `Automated Forge CI notice for ${ref.repo}#${ref.number} at ${link.headSha}. A ready workflow gate passed. Resume this job and refresh all checks and merge gates. This is not approval or permission to bypass a hold.`,
+      delivered: () => store.set(key, JSON.stringify({ ...state, delivered: runs })),
+    };
+  }
 }
 
 // CI repair --------------------------------------------------------------------------------------

@@ -13,7 +13,7 @@ export const threadSchema = z.object({
   branch: z.string().nullable(), worktreePath: z.string().nullable(),
   updatedAt: at, latestUserMessageAt: at.nullable(), archivedAt: z.string().nullable(),
   status: z.enum(['idle', ...activeStatuses, 'waiting', 'completed', ...stoppedStatuses]),
-  activeRunId: z.string().nullable(), latestRunId: z.string().nullish(), latestRunCompletedAt: at.nullish(),
+  activeRunId: z.string().nullable(), latestRunId: z.string().nullish(), latestRunStartedAt: at.nullish(), latestRunCompletedAt: at.nullish(),
   pendingRuntimeRequest: z.object({ kind: z.string(), id: z.string().optional(), createdAt: z.string() }).passthrough().nullable(),
   // T3 lists background work only once the latest run settles. Monitors include pull request watches.
   pendingBackgroundTasks: z.array(z.object({ taskId: z.string(), kind: z.string() }).passthrough()).default([]),
@@ -42,7 +42,7 @@ function active(t: Thread): boolean {
   return t.pendingRuntimeRequest != null || t.activeRunId != null || t.status === 'waiting' || (activeStatuses as readonly string[]).includes(t.status);
 }
 export function waiting(t: Thread): boolean { return awaitingInput(t) && background(t) !== 'working'; }
-function watchField(watch: unknown, field: 'checksPending' | 'until'): unknown {
+function watchField(watch: unknown, field: 'checksPending' | 'until' | 'headSha' | 'isDraft' | 'checksState'): unknown {
   return watch != null && typeof watch === 'object' ? Reflect.get(watch, field) : undefined;
 }
 /** T3 still awaits CI on the head of a pull request it watches for this thread. */
@@ -112,12 +112,18 @@ export function projectRuns(threads: readonly Thread[]): readonly RuntimeRun[] {
     let revision: string | undefined;
     const run: RuntimeRun = Object.freeze({
       id, projectId, title, providerInstanceId, branch, worktreePath, updatedAt, latestUserMessageAt, latestRunCompletedAt, archivedAt, status,
-      latestTurnId: thread.latestRunId,
+      latestTurnId: thread.latestRunId, latestTurnStartedAt: thread.latestRunStartedAt,
       parent: thread.lineage ? { id: thread.lineage.parentThreadId, relationship: thread.lineage.relationshipToParent } : null,
       pendingInput: thread.pendingRuntimeRequest && { kind: thread.pendingRuntimeRequest.kind, id: thread.pendingRuntimeRequest.id, createdAt: thread.pendingRuntimeRequest.createdAt },
       backgroundWork: thread.pendingBackgroundTasks.map(task => ({ id: task.taskId, kind: task.kind, childRunId: typeof task.childThreadId === 'string' ? task.childThreadId : undefined })),
       modelProviderId: thread.modelSelection.instanceId,
-      pullRequests: thread.pullRequests.map(pr => ({ url: pr.url, source: pr.source, watching: pr.watch != null })),
+      pullRequests: thread.pullRequests.map(pr => {
+        const headSha = watchField(pr.watch, 'headSha');
+        const link = { url: pr.url, source: pr.source, watching: pr.watch != null };
+        if (typeof headSha !== 'string' || !/^[a-f0-9]{40,64}$/.test(headSha)) return link;
+        const checkRevision = JSON.stringify([headSha, checksRunning(pr), watchField(pr.snapshot, 'isDraft'), watchField(pr.snapshot, 'checksState')]);
+        return { ...link, headSha, checkRevision };
+      }),
       isSubagent: thread.lineage?.relationshipToParent === 'subagent',
       subagentOf: thread.lineage?.relationshipToParent === 'subagent' ? thread.lineage.parentThreadId ?? null : null,
       settlement: thread.settledOverride,
