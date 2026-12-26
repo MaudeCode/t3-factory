@@ -111,6 +111,22 @@ export function initializeSchema(store: Pick<Store, 'db' | 'get' | 'set'>) {
     CREATE INDEX IF NOT EXISTS history_recent ON job_history(coalesce(json_extract(data, '$.completedAt'), json_extract(data, '$.dismissedAt'), json_extract(data, '$.createdAt')) DESC) WHERE json_extract(data, '$.state') IN ('complete', 'dismissed');
     CREATE TABLE IF NOT EXISTS job_commands(id TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS job_phase_keys(id TEXT PRIMARY KEY, key TEXT NOT NULL);`);
+  // Keep only timing facts the durable milestone receipts do not already cover.
+  // The delete trigger also catches journal entries from before this schema was installed.
+  db.exec(`CREATE VIEW IF NOT EXISTS timing_journal AS
+      SELECT id, job_id, time, kind,
+        CASE WHEN kind='job.phase' THEN json_extract(data, '$.phase') END AS phase,
+        CASE WHEN kind='thread.run_settled' THEN json_extract(data, '$.outcome') END AS outcome,
+        CASE WHEN kind='thread.needs_input' THEN json_extract(data, '$.requestId') END AS request_id
+      FROM events WHERE job_id IS NOT NULL AND (kind IN ('job.created','job.phase') OR
+        (kind IN ('thread.needs_input','thread.run_settled') AND NOT EXISTS (
+          SELECT 1 FROM milestones m WHERE m.job_id=events.job_id AND m.id=json_extract(events.data, '$.milestoneId'))));
+    CREATE TABLE IF NOT EXISTS timing_history(id INTEGER PRIMARY KEY, job_id TEXT NOT NULL, time TEXT NOT NULL,
+      kind TEXT NOT NULL, phase TEXT, outcome TEXT, request_id TEXT);
+    CREATE INDEX IF NOT EXISTS timing_history_job ON timing_history(job_id);
+    CREATE TRIGGER IF NOT EXISTS retain_run_timing BEFORE DELETE ON events WHEN old.job_id IS NOT NULL BEGIN
+      INSERT INTO timing_history SELECT * FROM timing_journal WHERE id=old.id;
+    END;`);
   if (store.get('jobSourcesVersion') !== '2') {
     db.exec('BEGIN IMMEDIATE');
     try {

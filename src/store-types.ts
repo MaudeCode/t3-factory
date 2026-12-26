@@ -2,11 +2,12 @@ import type { CleanupReasonCode, HoldCode } from '../web/lib/format.js';
 import type { ModelSelection, OverrideLimits, DispatchProvider } from './config.ts';
 import type { Difficulty } from './policy.ts';
 
+export const jobKinds = ['ticket', 'discovery', 'upstream', 'repair', 'reconcile'] as const;
 export interface Job {
   historyOnly?: boolean;
   sourceIdentity?: { backend: 'kaneo'; projectId: string; taskId: string | null; ticketKey: string | null };
   requestId?: string;
-  id: string; kind: 'ticket' | 'discovery' | 'upstream' | 'repair' | 'reconcile'; projectId: string; taskId: string | null;
+  id: string; kind: typeof jobKinds[number]; projectId: string; taskId: string | null;
   // An upstream review covers base..candidate of one watched repository; the commits are those the scheduler verified forward.
   upstream?: { name: string; repo: string; base: string; candidate: string; baseCommit?: string; candidateCommit?: string };
   // A repair covers one failed run of a watched workflow; its report fills in the failed jobs it repaired and those it did not.

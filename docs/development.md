@@ -60,6 +60,24 @@ The [timeline collector](scheduler-internals.md#run-timeline) checks project pat
 
 Use `node --test test/timeline.test.ts test/time-report.test.ts` to check command classification, background completion, runner receipts and [time report](operations.md#time-reports) persistence. Both normal completion and T3 settlement write the report. A dismissed job keeps its own dismissal timestamp so cleanup still verifies its completion evidence.
 
+### Query run timings over MCP
+
+Use `run_timings` over stdio or with the HTTP `read` permission. For example, to find the five finished runs that spent the most wall-clock time in the merge queue, send this argument object.
+
+```json
+{"project":"example/app","state":"finished","hasTiming":true,"sortBy":"bucket","sortBucket":"merge-queue","limit":5}
+```
+
+- Filter by `project` (tracker project ID, ticket prefix or `owner/repo`), `ticket` (such as `APP-42`), `jobId`, `kind`, `hasTiming` or `hasPhaseMarks`. The inclusive `since` and `until` bounds apply to creation time and take ISO timestamps with a time zone.
+- `state` defaults to `all`. Use `active` for dispatching, running and waiting jobs, `finished` for complete and dismissed jobs, or any one of those five states. A dismissal ends the clock at `dismissedAt` if the run has no completion timestamp. Older finished runs missing both timestamps contribute zero elapsed time. Active runs use the query time.
+- `sortBy` defaults to `createdAt`. It also accepts `completedAt`, `elapsedMs`, `bucket` with `sortBucket`, or `phase` with `sortPhase`. Missing bucket or phase durations count as zero. `order` defaults to `desc` and accepts `asc`. Page with `offset` (default 0) and `limit` (1–100, default 25).
+
+`total` and `aggregate` cover every match before paging. Each aggregate row gives milliseconds and a fractional `share` of its own breakdown. `wallClock` sums [saved time reports](operations.md#time-reports) for the current completion. `phaseDurations` covers all matching runs, including time before the first mark (`pre-mark`) and repeated visits to a phase.
+
+Forge keeps phase timestamps when the journal rolls over and reads input requests and failed turns from durable milestone receipts. If the start of a run was already missing, `historyComplete` is false. The interval before the earliest surviving mark is `unknown` and the counts reflect available evidence. A run with incomplete history and no surviving marks matches neither value of `hasPhaseMarks`.
+
+Each row in `runs` includes the job and thread IDs, project name and ID, ticket key, kind, state, timestamps, elapsed milliseconds, PR URLs, failed turn and input request counts, ordered `phaseMarks`, `phaseDurationsMs` and `wallClock`. Without a current report, `hasTiming` is false and `wallClock` is empty. Set `includeActivity` to true to add overlapping activity totals and counts, or null when unavailable. The tool omits commands, phase keys, raw journal payloads and collector errors.
+
 ## PR watches and publication
 
 The service reconciles native watch changes against the current GitHub check rollup. The existing maintenance pass also checks an unchanged watch after a minute in case a transition was missed. A successful required Actions check or `CI Gate` belongs to one repository, PR number, head SHA, workflow run ID and attempt. A draft result cannot satisfy a later ready run. Forge checks the waiting thread again before sending a notice and records delivery only after T3 accepts it. `test/pr-watch.test.ts` exercises this path with synthetic T3 and GitHub responses.

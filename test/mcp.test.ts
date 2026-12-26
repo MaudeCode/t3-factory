@@ -210,7 +210,7 @@ async function httpEndpoint(t: import('node:test').TestContext, origin = 'https:
   };
   return { post, send, seen, webSecret: settings.secret, tokens, db, clock, full, as, owner };
 }
-const toolNames = ['forge_status', 'get_ticket', 'dispatch', 'mark_phase', 'stop_run', 'dismiss_run', 'cancel_plan', 'dismiss_plan_ticket', 'order_plans'];
+const toolNames = ['forge_status', 'get_ticket', 'run_timings', 'dispatch', 'mark_phase', 'stop_run', 'dismiss_run', 'cancel_plan', 'dismiss_plan_ticket', 'order_plans'];
 const callAs = async (f: Fixture, secret: string, name: string) => {
   const args = { get_ticket: { key: 'FIX-7' }, mark_phase: { jobId: 'job-1', phaseKey: 'key', phase: 'implement' }, stop_run: { jobId: 'job-1' }, dismiss_run: { jobId: 'job-1' }, cancel_plan: { planId: 'plan-1' }, dismiss_plan_ticket: { planId: 'plan-1', taskId: 'task-1' }, order_plans: { planIds: ['plan-1'] } }[name] ?? {};
   const response = await f.post(rpc(1, 'tools/call', { name, arguments: args }), f.as(secret));
@@ -229,6 +229,43 @@ test('HTTP status reuses the open web store across calls', async t => {
   }
   assert.equal(reads.mock.callCount(), 2, 'both status reads use the existing connection');
   assert.ok(f.store.db.isOpen);
+});
+
+test('run_timings returns only safe run metadata over stdio and reads the shared HTTP store', async t => {
+  const f = dispatchFixture(t);
+  await f.run();
+  const [job] = f.store.jobs(), key = f.store.phaseKey(job.id)!;
+  assert.ok(key);
+  f.store.record('job.phase', 'private command', { phase: 'implement', phaseKey: key }, job.id);
+  const local = await call(f.c.stateDir, 'run_timings', { ticket: job.ticketKey!.toLowerCase() }, f.c);
+  const body = local.result.content[0].text;
+  assert.equal(local.result.isError, undefined, body);
+  assert.ok(!body.includes(key));
+  assert.doesNotMatch(body, /phaseKey|private command|command|reportPath/);
+  const { total, runs } = JSON.parse(body);
+  assert.equal(total, 1);
+  assert.deepEqual([runs[0].jobId, runs[0].threadId, runs[0].phaseMarks[0].phase], [job.id, job.threadId, 'implement']);
+
+  const http = await httpEndpoint(t, undefined, f.c.stateDir, f);
+  const reads = t.mock.method(f.store, 'history');
+  const remote = await callAs(http, http.tokens.create({ name: 'timing', permissions: ['read'] }).secret, 'run_timings');
+  assert.equal(remote.isError, undefined, remote.content[0].text);
+  assert.equal(JSON.parse(remote.content[0].text).runs[0].jobId, job.id);
+  assert.equal(reads.mock.callCount(), 1);
+  assert.ok(f.store.db.isOpen);
+});
+
+test('run_timings rejects invalid filters, sorting and page bounds before reading the store', async () => {
+  for (const args of [
+    { project: ' ' }, { ticket: 'bad' }, { jobId: '' }, { state: 'closed' }, { kind: 'epic' }, { since: 'yesterday' },
+    { since: '2026-03-02T00:00:00Z', until: '2026-03-01T00:00:00Z' }, { hasTiming: 1 }, { hasPhaseMarks: 'true' },
+    { sortBy: 'bucket' }, { sortBy: 'phase' }, { sortBy: 'bucket', sortBucket: 'invalid' }, { sortBy: 'phase', sortPhase: 'invalid' },
+    { order: 'newest' }, { limit: 0 }, { limit: 101 }, { offset: -1 }, { offset: 1.5 }, { includeActivity: 1 }, { unknown: true },
+  ]) {
+    const { result } = await call('', 'run_timings', args);
+    assert.equal(result.isError, true, JSON.stringify(args));
+    assert.match(result.content[0].text, /Invalid|Unrecognized|Too |required|must/, JSON.stringify(args));
+  }
 });
 
 test('tool lists reuse separate schemas for stdio and HTTP', async () => {
@@ -292,7 +329,7 @@ test('a token lists every tool and calls only the tools its permissions grant', 
   const none = f.tokens.create({ name: 'none', permissions: [] });
   const listed = await (await f.post(rpc(1, 'tools/list'), f.as(none.secret))).json();
   assert.deepEqual(listed.result.tools.map((tool: { name: string }) => tool.name), toolNames);
-  const grants: Record<string, string[]> = { read: ['forge_status', 'get_ticket'], dispatch: ['dispatch', 'mark_phase'], stop: ['stop_run'], dismiss: ['dismiss_run'], plans: ['cancel_plan', 'dismiss_plan_ticket', 'order_plans'] };
+  const grants: Record<string, string[]> = { read: ['forge_status', 'get_ticket', 'run_timings'], dispatch: ['dispatch', 'mark_phase'], stop: ['stop_run'], dismiss: ['dismiss_run'], plans: ['cancel_plan', 'dismiss_plan_ticket', 'order_plans'] };
   assert.deepEqual(Object.keys(grants), [...PERMISSIONS]);
   const labels: Record<string, string> = { read: 'Read', dispatch: 'Dispatch', stop: 'Stop runs', dismiss: 'Dismiss runs', plans: 'Epic plans' };
   const { permissions } = await (await (await f.owner())('/api/tokens')).json();
